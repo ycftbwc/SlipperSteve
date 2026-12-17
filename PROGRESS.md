@@ -131,6 +131,20 @@ Current Milestone: **All 7 Milestones + Complete 1.8.9 PvP Gameplay & Scaled FBO
 - **Live `play.pika-network.net:25565` (`--chunks=4 --render-scale=0.8 --fov=90 --hit-delay-fix --always-sprint --sens=0.8`)**: `state=3`, `entities=28`, `quads=6`, `setbacks=0`, **1273.5 FPS avg**, 354.6 1% low, `p50=0.785 ms`, launch `175.35 ms`, RSS `58.42 MiB`.
 - **M1 8-chunk regression (`--chunks 8`, 3s) & AVX audit**: **1349.9 FPS avg**, 610.4 1% low, `p50=0.725 ms`, CPU `0.136 ms`, launch `122.96 ms`, RSS `54.12 MiB`, `AVX_COUNT=0`.
 
+### Exact-Hitbox Blobbies, 1.8.9 Protocol 47 & Physics Parity, Aggressive Caching, Prediction & Hit-Reg (`f36436a`, CI `50140047241`, 535,688 B)
+- **Changes**:
+  - **Exact-Hitbox Blobbies** (`src/render/entity_renderer.cpp`): Axis-aligned `0.60×1.80×0.60` player silhouettes (torso + head, sneaking tint without shrinking hitbox), eye-height visor (`1.54f`/`1.62f`), held item still rendered on invisible players, and axis-aligned `2*half_width × height × 2*half_width` mobs/items/projectiles.
+  - **Aggressive Runtime & Disk Caching**: 4-slot `ChunkWorld` pointer cache (`chunk_world.hpp/.cpp`), 4096-entry `StaticCollisionTable` + stack `SmallBoxList` (`collision.hpp/.cpp`, `combat.cpp`), `ItemTextureAtlas::fast_slot_[512]` (`item_atlas.hpp/.cpp`), and atomic XDG binary caches (`src/core/disk_cache.hpp`, `src/render/shader_cache.hpp`) for `palette_v2.bin`, `item_atlas_v2.bin`, and `sh_*.bin` GL program binaries (`glProgramBinary`).
+  - **Vanilla 1.8.9 Physics & Protocol 47 Parity** (`keenable-search` audit of MCP 1.8.9 Java sources): **0-tick** ToggleSprint + vanilla `on_attack_hit()` `0.6×` damping, 1-tick lagged `jumpMovementFactor`, 20-tick `positionUpdateTicks` heartbeat, exact water/lava AABB + swim-hop `0.30000001192092896`, soul sand `doBlockCollisions`, `[-90, 90]` pitch clamp, `C02 INTERACT_AT`, `[0, 16]` `C08` cursor offsets, `ItemBucket` `C08(-1,-1,-1,255)`, `C07` `dig_progress=0` + abort face `0`, tick-queued releases, `S32` window check, `C19 DECLINED`, signed entity pitch, and cobweb/ladder/Ghast fireball raycasting.
+  - **Prediction & Hit-Reg Hardening**: `PendingBlockEdit` ring with `S22`/`S23` & 16-tick auto-reconciliation, stairs/log/double-slab placement prediction, bucket/throwable/food/potion/Infinity-bow consumption prediction, instant melee hurt-flash prediction, `NetClient::send_packet_pair` atomic TCP flush (`C0A+C02`, `C02 INTERACT_AT+INTERACT`, `C08+C0A`, `C0A+C07`), 4-click/tick LMB drain, and click-frame aim/alpha reconciliation under strict `3.0` survival reach.
+- **Cold vs Warm Cache Launch (`abb9eb3` / `f36436a`, `--menu`)**: Cold `4337.44 ms` (`58.07 MiB` RSS) → Warm **94.92 ms** (**45.7× faster**), **1591.6 FPS avg**, **49.86 MiB** RSS (`palette_v2.bin`, `item_atlas_v2.bin`, 4 `sh_*.bin` files in `~/.cache/slippersteve`).
+- **Mock E2E (`tools/mock_server_189.py`) at `render-scale=0.8`**:
+  - `--auto-combat` (`25624`): `[auto-combat] PASS`, `combat_seq=[('C0A',), ('C02', 200, 1)]`, **630.0 FPS avg**, `461.0` 1% low, `launch=101.59 ms`, RSS `52.84 MiB`.
+  - `--auto-menu-test` (`25625`): `[auto-menu] PASS`, `menu_clicks=[(1, 11, 0, 1, 0, 355)]`, `setbacks=0`, **742.0 FPS avg**, `launch=109.40 ms`, RSS `54.11 MiB`.
+  - `--auto-walk` (`25626`): `pos_moves=63`, `entity_actions=[3, 4]`, `setbacks=0`, **655.8 FPS avg**, `launch=119.21 ms`, RSS `52.85 MiB`.
+- **Live `play.pika-network.net:25565` (`--chunks=4 --render-scale=0.8 --fov=90 --hit-delay-fix --always-sprint --sens=0.8`)**: `state=3`, `entities=28`, `quads=6`, `setbacks=0`, **1780.3 FPS avg**, `p50=0.406 ms`, `51.42 MiB` RSS.
+- **M1 8-chunk regression (`--chunks 8`, 3s) & ABI/AVX audit**: **793.7 FPS avg**, `327.3` 1% low, `p50=1.248 ms`, `cpu=0.179 ms`, `launch=185.21 ms`, `48.03 MiB` RSS, `ldd` clean, `AVX_COUNT=0`.
+
 ---
 
 ## 4. Verification Status
