@@ -38,10 +38,6 @@ inline bool is_stairs_id(uint16_t id) {
            id == 134 || id == 135 || id == 136 || id == 156 || id == 163 || id == 164 || id == 180;
 }
 
-inline bool is_slab_id(uint16_t id) {
-    return id == 44 || id == 126 || id == 182;
-}
-
 inline bool is_door_id(uint16_t id) {
     return id == 64 || id == 71 || (id >= 193 && id <= 197);
 }

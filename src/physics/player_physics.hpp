@@ -118,7 +118,6 @@ private:
     float jump_movement_factor_ = 0.02f;
     bool server_sprint_state_ = false;
     bool server_sneak_state_ = false;
-    bool attack_sprint_reset_ = false;
     int pos_update_ticks_ = 0;
 };
 

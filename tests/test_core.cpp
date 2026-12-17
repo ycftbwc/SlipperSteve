@@ -570,7 +570,7 @@ void test_physics_and_collisions() {
     const double use_step = p.pos_z - p.prev_pos_z;
     SS_CHECK(use_step > 0.0 && use_step < 0.10);
 
-    // 6. Attack hit sprint reset (0.6x motion damping + tick T C0B STOP_SPRINTING + tick T+1 C0B START_SPRINTING)
+    // 6. Attack hit sprint reset (0.6x motion damping + 0-tick ToggleSprint + W-tap C0B STOP/START)
     p.reset_spawn(8.5, 64.0, 8.5, 0.0f, 0.0f);
     p.on_ground = true;
     in = ss::PlayerInput{};
@@ -583,10 +583,18 @@ void test_physics_and_collisions() {
     p.motion_z = 0.5;
     p.on_attack_hit();
     SS_CHECK(!p.is_sprinting && std::abs(p.motion_z - 0.3) < 1e-9);
+    // Holding W+toggle_sprint re-engages sprint immediately in onLivingUpdate (0-tick delay, no fake C0B)
+    p.tick(in, world);
+    SS_CHECK(p.is_sprinting);
+    const ss::MotionPacketOut mp_cont = p.build_walking_packet();
+    SS_CHECK(!mp_cont.send_sprint_change);
+    // W-tap: releasing forward sends STOP_SPRINTING, pressing forward again immediately sends START_SPRINTING (0-tick delay)
+    in.forward = false;
     p.tick(in, world);
     SS_CHECK(!p.is_sprinting);
     const ss::MotionPacketOut mp_stop = p.build_walking_packet();
     SS_CHECK(mp_stop.send_sprint_change && !mp_stop.sprint_state);
+    in.forward = true;
     p.tick(in, world);
     SS_CHECK(p.is_sprinting);
     const ss::MotionPacketOut mp_resume = p.build_walking_packet();
@@ -613,14 +621,14 @@ void test_physics_and_collisions() {
         }
     }
 
-    // 9. Exact 20-tick position heartbeat in build_walking_packet (fires on tick 20, not 1..19)
+    // 9. Exact 20-tick position heartbeat in build_walking_packet (20 FLYING packets, POSITION on 21st call)
     p.reset_spawn(8.5, 64.0, 8.5, 0.0f, 0.0f);
-    for (int t = 1; t <= 19; ++t) {
+    for (int t = 1; t <= 20; ++t) {
         const ss::MotionPacketOut mp_hb = p.build_walking_packet();
         SS_CHECK(mp_hb.motion_type == ss::MotionPacketOut::FLYING);
     }
-    const ss::MotionPacketOut mp_hb20 = p.build_walking_packet();
-    SS_CHECK(mp_hb20.motion_type == ss::MotionPacketOut::POSITION);
+    const ss::MotionPacketOut mp_hb21 = p.build_walking_packet();
+    SS_CHECK(mp_hb21.motion_type == ss::MotionPacketOut::POSITION);
 
     // 10. 1-tick lagged jumpMovementFactor on sprint start + water swim-hop (motion_y == 0.30000001192092896)
     SS_CHECK(world.set_block_state(8, 64, 8, 0u));
@@ -634,13 +642,13 @@ void test_physics_and_collisions() {
     SS_CHECK(std::abs(dz1 - 0.02 * 0.98) < 1e-4);
     p.tick(in, world);  // tick 2: now uses lagged 0.026f!
     const double dz2 = p.pos_z - p.prev_pos_z;
-    SS_CHECK(dz2 > dz1 + 0.02 * 0.91);
+    SS_CHECK(std::abs(dz2 - (dz1 * 0.91 + 0.026 * 0.98)) < 1e-4);
 
     // Water swim-hop against solid block at z=9, air above at (8,65,9)
     SS_CHECK(world.set_block_state(8, 64, 8, 9 << 4));
     SS_CHECK(world.set_block_state(8, 64, 9, 1 << 4));
     SS_CHECK(world.set_block_state(8, 65, 9, 0u));
-    p.reset_spawn(8.5, 64.0, 8.65, 0.0f, 0.0f);
+    p.reset_spawn(8.5, 64.5, 8.65, 0.0f, 0.0f);
     p.motion_z = 0.25;
     in = ss::PlayerInput{};
     in.forward = true;

@@ -877,7 +877,7 @@ void GameSession::handle_packet(const IncomingPacket& pkt, const Config& cfg) {
         case p47::kS_ResourcePackSend: {
             std::string url, hash;
             if (r.read_string(url) && r.read_string(hash)) {
-                net_.send_packet(p47::build_resource_pack_status(hash, 2));
+                net_.send_packet(p47::build_resource_pack_status(hash, 1));  // DECLINED
             }
             break;
         }
