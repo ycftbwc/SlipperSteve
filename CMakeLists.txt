@@ -21,9 +21,12 @@ if(SLIPPERSTEVE_BUILD_TESTS)
         tests/test_core.cpp
         src/render/greedy_mesher.cpp
         src/net/packet_framer.cpp
+        src/world/block_palette.cpp
+        src/world/chunk_world.cpp
+        src/world/chunk_mesher.cpp
     )
     target_include_directories(slippersteve_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-    target_link_libraries(slippersteve_tests PRIVATE ZLIB::ZLIB)
+    target_link_libraries(slippersteve_tests PRIVATE ZLIB::ZLIB pthread)
 endif()
 
 if(SLIPPERSTEVE_BUILD_CLIENT)
@@ -74,6 +77,9 @@ if(SLIPPERSTEVE_BUILD_CLIENT)
         src/net/packet_framer.cpp
         src/net/net_client.cpp
         src/game/session.cpp
+        src/world/block_palette.cpp
+        src/world/chunk_world.cpp
+        src/world/chunk_mesher.cpp
         src/bench/arena_scene.cpp
         ${PROTO_SRCS}
     )

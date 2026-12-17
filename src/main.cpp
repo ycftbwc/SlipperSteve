@@ -8,6 +8,9 @@
 #include "render/gl_loader.hpp"
 #include "render/hud_renderer.hpp"
 #include "render/world_renderer.hpp"
+#include "world/block_palette.hpp"
+#include "world/chunk_mesher.hpp"
+#include "world/chunk_world.hpp"
 
 #include <linux/input-event-codes.h>
 
@@ -32,7 +35,10 @@ int main(int argc, char** argv) {
 
     const bool online_mode = !cfg.connect_host.empty();
     ss::ArenaBuildResult arena;
-    if (!online_mode) {
+    ss::BlockPalette palette;
+    if (online_mode) {
+        palette.load_from_local_packs(cfg.pack_dir, cfg.jar_path, cfg.remove_ground_foliage);
+    } else {
         arena = ss::build_pvp_arena(cfg.render_distance);
     }
 
@@ -44,9 +50,11 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    const uint32_t max_sections = std::max<uint32_t>(64u, static_cast<uint32_t>(arena.sections.size()) + 64u);
+    const uint32_t max_sections = online_mode
+        ? 16384u
+        : std::max<uint32_t>(64u, static_cast<uint32_t>(arena.sections.size()) + 64u);
     ss::WorldRenderer renderer;
-    if (!renderer.init(window.width(), window.height(), cfg.render_scale, max_sections)) {
+    if (!renderer.init(window.width(), window.height(), cfg.render_scale, max_sections, online_mode)) {
         return 1;
     }
 
@@ -55,7 +63,7 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    const uint64_t total_quads = arena.quads.size();
+    uint64_t static_quads = arena.quads.size();
     if (!online_mode) {
         renderer.upload_static_world(arena.quads, arena.sections);
         std::vector<ss::PackedQuad>().swap(arena.quads);
@@ -88,8 +96,23 @@ int main(int argc, char** argv) {
         pitch_deg = -std::asin(std::clamp(dir.y, -0.999f, 0.999f)) / kDegToRad;
     };
 
+    ss::ChunkWorld world;
+    ss::ChunkMesherPool mesher;
     ss::GameSession session;
+    std::vector<ss::ChunkWorld::DirtySnapshot> dirty_snaps;
+    std::vector<ss::CompletedMesh> done_meshes;
+
     if (online_mode) {
+        mesher.start(&palette, 2);
+        session.set_world_callbacks(
+            [&]() {
+                mesher.clear_queues();
+                world.clear();
+                renderer.clear_sections();
+            },
+            [&](int32_t id, const uint8_t* data, size_t size) {
+                world.handle_packet(id, data, size);
+            });
         session.start(cfg);
     }
 
@@ -100,26 +123,27 @@ int main(int argc, char** argv) {
         eval_bench_camera(0.0, eye, yaw_deg, pitch_deg);
     }
 
-    renderer.render_frame(eye, build_view_proj(eye, yaw_deg, pitch_deg));
+    renderer.render_frame(eye, build_view_proj(eye, yaw_deg, pitch_deg), cfg.occlusion_culling);
     window.swap_buffers();
     const double launch_ms = static_cast<double>(ss::now_ns() - t_launch_start) * 1e-6;
 
     if (!cfg.json_output) {
         std::printf(
-            "SlipperSteve M2 | user=%s | %ux%u (scale=%.2f) | fullscreen=%d vsync=%d tearing=%d (active=%d)\n"
+            "SlipperSteve M3 | user=%s | %ux%u (scale=%.2f) | fullscreen=%d vsync=%d tearing=%d (active=%d) occ=%d\n"
             "GL: %s | %s | %s\n",
             cfg.username.c_str(), window.width(), window.height(), cfg.render_scale,
             cfg.fullscreen ? 1 : 0, cfg.vsync ? 1 : 0, cfg.tearing ? 1 : 0,
-            window.is_tearing_active() ? 1 : 0,
+            window.is_tearing_active() ? 1 : 0, cfg.occlusion_culling ? 1 : 0,
             gl_vendor ? gl_vendor : "?", gl_renderer ? gl_renderer : "?", gl_version ? gl_version : "?");
         if (online_mode) {
-            std::printf("Connecting to %s:%u | launch=%.2f ms\n",
-                        cfg.connect_host.c_str(), cfg.connect_port, launch_ms);
+            std::printf("Connecting to %s:%u | pack_textures=%u | launch=%.2f ms\n",
+                        cfg.connect_host.c_str(), cfg.connect_port,
+                        palette.loaded_pack_textures, launch_ms);
         } else {
             std::printf(
                 "World: chunks=%d (%u non-empty sections, %llu greedy quads, meshed in %.2f ms) | launch=%.2f ms\n",
                 cfg.render_distance, renderer.total_sections(),
-                static_cast<unsigned long long>(total_quads), arena.mesh_time_ms, launch_ms);
+                static_cast<unsigned long long>(static_quads), arena.mesh_time_ms, launch_ms);
         }
     }
 
@@ -158,6 +182,39 @@ int main(int argc, char** argv) {
                 exit_code = 1;
                 break;
             }
+
+            // Stream chunk unloads, empty air connectivity, dirty meshing, and GPU uploads
+            if (!world.take_unloaded_sections().empty()) {
+                for (const ss::SectionKey& k : world.take_unloaded_sections()) {
+                    renderer.remove_section(k);
+                }
+                world.clear_unloaded_sections();
+            }
+            if (!world.air_sections().empty()) {
+                for (const ss::SectionKey& k : world.air_sections()) {
+                    renderer.upsert_empty_air_section(k);
+                }
+                world.clear_air_sections();
+            }
+
+            const size_t snap_budget = (renderer.total_quads() == 0u) ? 64u : 24u;
+            world.pop_dirty_snapshots(snap_budget, dirty_snaps);
+            const uint32_t gen = world.generation();
+            for (auto& snap : dirty_snaps) {
+                ss::MeshJob job;
+                job.key = snap.key;
+                job.generation = gen;
+                job.padded = snap.padded;
+                mesher.enqueue(std::move(job));
+            }
+
+            mesher.drain_completed(64u, done_meshes);
+            for (const auto& dm : done_meshes) {
+                if (dm.generation == gen) {
+                    renderer.upsert_section(dm.key, dm.opaque_quads, dm.translucent_quads, dm.vis_mask);
+                }
+            }
+
             if (session.has_spawned) {
                 eye = {
                     static_cast<float>(session.pos_x),
@@ -249,7 +306,7 @@ int main(int argc, char** argv) {
         }
 
         const ss::Mat4 vp = build_view_proj(eye, yaw_deg, pitch_deg);
-        const ss::RenderFrameMetrics rm = renderer.render_frame(eye, vp);
+        const ss::RenderFrameMetrics rm = renderer.render_frame(eye, vp, cfg.occlusion_culling);
         if (rm.draw_calls > last_draw_calls) last_draw_calls = rm.draw_calls;
 
         const bool draw_hud = (!cfg.benchmark || cfg.show_hud_in_bench || online_mode);
@@ -257,13 +314,15 @@ int main(int argc, char** argv) {
             hud.begin_frame();
             hud.push_crosshair(window.width(), window.height());
 
-            char line[192];
+            char line[224];
             if (online_mode) {
                 const ss::NetStats ns = session.net_stats();
-                std::snprintf(line, sizeof(line), "FPS %.0f | %s | KA:%llu TX:%llu | XYZ %.1f %.1f %.1f",
+                std::snprintf(line, sizeof(line),
+                              "FPS %.0f | %s | C:%zu Q:%llu V:%u | XYZ %.1f %.1f %.1f",
                               live_fps, ns.status_text.c_str(),
-                              static_cast<unsigned long long>(ns.keepalives_echoed),
-                              static_cast<unsigned long long>(session.tx_confirm_count),
+                              world.chunk_count(),
+                              static_cast<unsigned long long>(renderer.total_quads()),
+                              rm.visible_sections,
                               eye.x, eye.y - 1.62f, eye.z);
             } else {
                 std::snprintf(line, sizeof(line), "FPS %.0f | gpu %.2f ms | vis %u | XYZ %.1f %.1f %.1f",
@@ -278,20 +337,20 @@ int main(int argc, char** argv) {
                 const float chat_bottom = static_cast<float>(window.height()) - 38.0f;
                 if (show_n > 0) {
                     const float box_h = static_cast<float>(show_n) * 12.0f + 6.0f;
-                    hud.push_rect(8.0f, chat_bottom - box_h, 520.0f, box_h, 0x66000000u);
+                    hud.push_rect(8.0f, chat_bottom - box_h, 560.0f, box_h, 0x66000000u);
                     size_t idx = clog.size() - show_n;
                     for (size_t row = 0; row < show_n; ++row, ++idx) {
                         std::string_view txt = clog[idx];
-                        if (txt.size() > 62u) txt = txt.substr(0, 62u);
+                        if (txt.size() > 68u) txt = txt.substr(0, 68u);
                         hud.push_text(12.0f, chat_bottom - box_h + 4.0f + static_cast<float>(row) * 12.0f,
                                       1.0f, 0xFFEEEEEEu, txt);
                     }
                 }
                 if (session.is_chat_open()) {
                     const float iy = static_cast<float>(window.height()) - 28.0f;
-                    hud.push_rect(8.0f, iy, 520.0f, 20.0f, 0xAA000000u);
+                    hud.push_rect(8.0f, iy, 560.0f, 20.0f, 0xAA000000u);
                     std::string prompt = "> " + session.chat_input() + "_";
-                    if (prompt.size() > 62u) prompt = prompt.substr(prompt.size() - 62u);
+                    if (prompt.size() > 68u) prompt = prompt.substr(prompt.size() - 68u);
                     hud.push_text(12.0f, iy + 6.0f, 1.0f, 0xFF88FF88u, prompt);
                 }
             }
@@ -317,8 +376,10 @@ int main(int argc, char** argv) {
             live_gpu_ms = static_cast<double>(rm.gpu_elapsed_ns) * 1e-6;
             if (!cfg.benchmark) {
                 const double rss_mib = static_cast<double>(ss::read_rss_kib()) / 1024.0;
-                std::printf("[live] %.1f FPS | vis=%u | gpu=%.3f ms | RSS=%.1f MiB\n",
-                            live_fps, rm.visible_sections, live_gpu_ms, rss_mib);
+                std::printf("[live] %.1f FPS | chunks=%zu quads=%llu vis=%u | gpu=%.3f ms | RSS=%.1f MiB\n",
+                            live_fps, world.chunk_count(),
+                            static_cast<unsigned long long>(renderer.total_quads()),
+                            rm.visible_sections, live_gpu_ms, rss_mib);
             }
             t_last_report = t_frame_end;
             report_frames = 0;
@@ -326,10 +387,11 @@ int main(int argc, char** argv) {
     }
 
     if (online_mode) {
+        mesher.stop();
         const ss::NetStats ns = session.net_stats();
         std::printf(
             "[net summary] state=%d (%s) | rx=%llu tx=%llu | keepalives=%llu tx_confirms=%llu | "
-            "joins=%llu respawns=%llu poslooks=%llu ticks=%llu chats=%llu\n",
+            "joins=%llu respawns=%llu poslooks=%llu ticks=%llu chats=%llu | chunks=%zu quads=%llu\n",
             static_cast<int>(ns.state), ns.status_text.c_str(),
             static_cast<unsigned long long>(ns.rx_packets),
             static_cast<unsigned long long>(ns.tx_packets),
@@ -339,7 +401,9 @@ int main(int argc, char** argv) {
             static_cast<unsigned long long>(session.respawn_count),
             static_cast<unsigned long long>(session.poslook_count),
             static_cast<unsigned long long>(session.ticks_sent),
-            static_cast<unsigned long long>(session.chat_count));
+            static_cast<unsigned long long>(session.chat_count),
+            world.chunk_count(),
+            static_cast<unsigned long long>(renderer.total_quads()));
         session.stop();
     }
 
@@ -347,8 +411,9 @@ int main(int argc, char** argv) {
         const double actual_elapsed_s = static_cast<double>(
             std::max<int64_t>(1, static_cast<int64_t>(ss::now_ns() - t_loop_start - warmup_ns))) * 1e-9;
         const double rss_mib = static_cast<double>(ss::read_rss_kib()) / 1024.0;
+        const uint64_t rep_quads = online_mode ? renderer.total_quads() : static_quads;
         const ss::BenchStats stats = bench.finalize(
-            actual_elapsed_s, launch_ms, rss_mib, last_draw_calls, total_quads, arena.mesh_time_ms);
+            actual_elapsed_s, launch_ms, rss_mib, last_draw_calls, rep_quads, arena.mesh_time_ms);
         ss::BenchRecorder::print_summary(stats, cfg.json_output);
     }
 

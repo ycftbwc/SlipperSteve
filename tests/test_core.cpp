@@ -6,12 +6,18 @@
 #include "net/packet_framer.hpp"
 #include "render/frustum.hpp"
 #include "render/greedy_mesher.hpp"
+#include "render/quad_pool.hpp"
+#include "world/block_palette.hpp"
+#include "world/chunk_mesher.hpp"
+#include "world/chunk_world.hpp"
+#include "world/zip_png.hpp"
 
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <vector>
+#include <zlib.h>
 
 #define SS_CHECK(cond)                                                               \
     do {                                                                             \
@@ -208,6 +214,138 @@ void test_protocol47_codec_and_framer() {
     std::printf("[PASS] test_protocol47_codec_and_framer\n");
 }
 
+void test_png_and_palette() {
+    // Build a valid 2x2 RGBA PNG in memory (filters: None + Sub)
+    uint8_t raw_scanlines[2 * (1 + 8)]{};
+    // Row 0: filter=0, px0=(10,20,30,255), px1=(30,40,50,255)
+    raw_scanlines[0] = 0;
+    raw_scanlines[1] = 10; raw_scanlines[2] = 20; raw_scanlines[3] = 30; raw_scanlines[4] = 255;
+    raw_scanlines[5] = 30; raw_scanlines[6] = 40; raw_scanlines[7] = 50; raw_scanlines[8] = 255;
+    // Row 1: filter=2 (Up), delta=(0,0,0,0) -> identical to Row 0
+    raw_scanlines[9] = 2;
+
+    uLongf zlen = compressBound(sizeof(raw_scanlines));
+    std::vector<uint8_t> idat(zlen);
+    SS_CHECK(compress2(idat.data(), &zlen, raw_scanlines, sizeof(raw_scanlines), Z_DEFAULT_COMPRESSION) == Z_OK);
+    idat.resize(zlen);
+
+    std::vector<uint8_t> png;
+    auto push_be32 = [&](uint32_t v) {
+        png.push_back(static_cast<uint8_t>(v >> 24));
+        png.push_back(static_cast<uint8_t>(v >> 16));
+        png.push_back(static_cast<uint8_t>(v >> 8));
+        png.push_back(static_cast<uint8_t>(v));
+    };
+    auto push_chunk = [&](const char* type, const uint8_t* data, uint32_t len) {
+        push_be32(len);
+        for (int i = 0; i < 4; ++i) png.push_back(static_cast<uint8_t>(type[i]));
+        png.insert(png.end(), data, data + len);
+        push_be32(0u);  // dummy CRC (not checked by decode_png_rgba)
+    };
+    const uint8_t sig[8] = {137, 80, 78, 71, 13, 10, 26, 10};
+    png.insert(png.end(), sig, sig + 8);
+    const uint8_t ihdr[13] = {0,0,0,2, 0,0,0,2, 8, 6, 0, 0, 0};
+    push_chunk("IHDR", ihdr, 13);
+    push_chunk("IDAT", idat.data(), static_cast<uint32_t>(idat.size()));
+    push_chunk("IEND", nullptr, 0);
+
+    uint32_t w = 0, h = 0;
+    std::vector<uint8_t> rgba;
+    SS_CHECK(ss::decode_png_rgba(png.data(), png.size(), w, h, rgba));
+    SS_CHECK(w == 2 && h == 2 && rgba.size() == 16);
+    const uint32_t avg = ss::average_png_rgba(rgba.data(), w, h, true);
+    SS_CHECK((avg & 0xFFu) == 20u);
+    SS_CHECK(((avg >> 8) & 0xFFu) == 30u);
+    SS_CHECK(((avg >> 16) & 0xFFu) == 40u);
+    SS_CHECK(((avg >> 24) & 0xFFu) == 255u);
+
+    ss::BlockPalette pal;
+    pal.init_defaults(true);
+    SS_CHECK(pal.kind_for_state(0) == ss::BLK_KIND_AIR);
+    SS_CHECK(pal.kind_for_state(1 << 4) == ss::BLK_KIND_OPAQUE);
+    SS_CHECK(pal.kind_for_state(95 << 4) == ss::BLK_KIND_TRANSLUCENT);
+    SS_CHECK(pal.kind_for_state(31 << 4) == ss::BLK_KIND_AIR);  // tallgrass removed
+    pal.init_defaults(false);
+    SS_CHECK(pal.kind_for_state(31 << 4) == ss::BLK_KIND_OPAQUE);
+
+    std::printf("[PASS] test_png_and_palette\n");
+}
+
+void test_chunk_world_mesher_and_pool() {
+    ss::BlockPalette pal;
+    pal.init_defaults(true);
+    ss::ChunkWorld world;
+
+    // Build synthetic S26 MapChunkBulk for chunk (0,0) with section sy=4 (bitmask=1<<4)
+    ss::ByteWriter bulk;
+    bulk.write_bool(true);  // skyLightSent
+    bulk.write_varint(1);   // 1 column
+    bulk.write_i32(0);
+    bulk.write_i32(0);
+    bulk.write_u16(1u << 4);
+    std::vector<uint8_t> sec_blocks(8192, 0);
+    // Put solid stone at (2, 2, 2) and glass at (3, 2, 2) in sy=4 (world y=66)
+    auto set_le = [&](int x, int y, int z, uint16_t st) {
+        const size_t off = static_cast<size_t>((y * 16 + z) * 16 + x) * 2u;
+        sec_blocks[off] = static_cast<uint8_t>(st & 0xFFu);
+        sec_blocks[off + 1] = static_cast<uint8_t>((st >> 8) & 0xFFu);
+    };
+    set_le(2, 2, 2, 1 << 4);   // stone
+    set_le(3, 2, 2, 20 << 4);  // glass
+    bulk.write_bytes(sec_blocks.data(), sec_blocks.size());
+    bulk.buf.resize(bulk.buf.size() + 2048 + 2048 + 256, 0xFFu);  // blockLight + skyLight + biomes
+
+    SS_CHECK(world.apply_map_chunk_bulk(bulk.buf.data(), bulk.buf.size()));
+    SS_CHECK(world.chunk_count() == 1);
+    SS_CHECK(world.get_block_state(2, 66, 2) == (1 << 4));
+    SS_CHECK(world.get_block_state(3, 66, 2) == (20 << 4));
+
+    // Apply S23 BlockChange at (4, 66, 2) -> wool red (35:14)
+    ss::ByteWriter bc;
+    bc.write_position(4, 66, 2);
+    bc.write_varint((35 << 4) | 14);
+    SS_CHECK(world.apply_block_change(bc.buf.data(), bc.buf.size()));
+    SS_CHECK(world.get_block_state(4, 66, 2) == ((35 << 4) | 14));
+
+    std::vector<ss::ChunkWorld::DirtySnapshot> snaps;
+    world.pop_dirty_snapshots(16, snaps);
+    SS_CHECK(snaps.size() == 1);
+
+    std::vector<ss::PackedQuad> op_q, tr_q;
+    ss::greedy_mesh_section_world(snaps[0].padded, pal, op_q, tr_q);
+    SS_CHECK(op_q.size() == 12);  // stone (6 faces) + red wool (6 faces)
+    SS_CHECK(tr_q.size() == 4);   // glass (6 faces minus 2 occluded by stone on -X and wool on +X!)
+
+    // Test visibility BFS: solid y=8 wall blocks +Y <-> -Y, allows +X <-> -X above
+    ss::PaddedSection vsec;
+    vsec.clear();
+    SS_CHECK(ss::compute_section_visibility(vsec, pal) == 0xFFFFFFFFFULL);
+    for (int z = 0; z < 16; ++z)
+        for (int x = 0; x < 16; ++x)
+            vsec.set_local(x, 8, z, 1 << 4);
+    const uint64_t vm = ss::compute_section_visibility(vsec, pal);
+    SS_CHECK((vm & (1ULL << (ss::FACE_POS_Y * 6 + ss::FACE_NEG_Y))) == 0ULL);
+
+    // Unload chunk via S21 groundUp=true bitmask=0
+    ss::ByteWriter unl;
+    unl.write_i32(0); unl.write_i32(0); unl.write_bool(true); unl.write_u16(0); unl.write_varint(0);
+    SS_CHECK(world.apply_map_chunk(unl.buf.data(), unl.buf.size()));
+    SS_CHECK(world.chunk_count() == 0);
+
+    // Test QuadPool alloc / free / reuse / buddy split
+    ss::QuadPool pool(1024);
+    auto a1 = pool.alloc(50);   // 64
+    auto a2 = pool.alloc(200);  // 256
+    SS_CHECK(a1.valid() && a1.capacity == 64 && a2.valid() && a2.capacity == 256);
+    pool.free(a1);
+    auto a3 = pool.alloc(60);   // reuses a1
+    SS_CHECK(a3.offset == a1.offset);
+    pool.reset();
+    SS_CHECK(pool.used_quads() == 0 && pool.bump_cursor() == 0);
+
+    std::printf("[PASS] test_chunk_world_mesher_and_pool\n");
+}
+
 }  // namespace
 
 int main() {
@@ -216,6 +354,8 @@ int main() {
     test_frustum();
     test_config_and_bench();
     test_protocol47_codec_and_framer();
-    std::printf("All SlipperSteve M1/M2 tests passed.\n");
+    test_png_and_palette();
+    test_chunk_world_mesher_and_pool();
+    std::printf("All SlipperSteve M1/M2/M3 tests passed.\n");
     return 0;
 }

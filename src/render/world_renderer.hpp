@@ -1,8 +1,11 @@
 #pragma once
 
 #include "core/types.hpp"
+#include "render/quad_pool.hpp"
+#include "world/chunk_world.hpp"
 
 #include <cstdint>
+#include <unordered_map>
 #include <vector>
 
 typedef struct __GLsync* GLsync;
@@ -47,21 +50,64 @@ public:
     WorldRenderer(const WorldRenderer&) = delete;
     WorldRenderer& operator=(const WorldRenderer&) = delete;
 
-    bool init(uint32_t win_w, uint32_t win_h, float render_scale, uint32_t max_sections);
+    bool init(uint32_t win_w, uint32_t win_h, float render_scale, uint32_t max_sections, bool streaming_pool = false);
     void destroy();
 
     void resize(uint32_t win_w, uint32_t win_h);
+
+    // M1 static world upload
     void upload_static_world(const std::vector<PackedQuad>& quads, const std::vector<SectionMeshInfo>& sections);
 
-    RenderFrameMetrics render_frame(const Vec3& eye, const Mat4& view_proj);
+    // M3 streaming world updates
+    void upsert_section(
+        const SectionKey& key,
+        const std::vector<PackedQuad>& opaque_quads,
+        const std::vector<PackedQuad>& translucent_quads,
+        uint64_t vis_mask);
+    void upsert_empty_air_section(const SectionKey& key);
+    void remove_section(const SectionKey& key);
+    void clear_sections();
+
+    RenderFrameMetrics render_frame(const Vec3& eye, const Mat4& view_proj, bool occlusion_culling = true);
 
     uint64_t total_quads() const { return total_quads_; }
-    uint32_t total_sections() const { return static_cast<uint32_t>(sections_.size()); }
+    uint32_t total_sections() const { return active_sections_; }
 
 private:
+    struct SectionRecord {
+        SectionKey key{};
+        int32_t origin_x = 0;
+        int32_t origin_y = 0;
+        int32_t origin_z = 0;
+        uint64_t vis_mask = 0xFFFFFFFFFULL;
+        QuadAlloc opaque_alloc{};
+        uint32_t opaque_first_quad = 0;
+        uint32_t opaque_quad_count = 0;
+        QuadAlloc translucent_alloc{};
+        uint32_t translucent_first_quad = 0;
+        uint32_t translucent_quad_count = 0;
+        int32_t neighbors[6]{-1, -1, -1, -1, -1, -1};
+        bool active = false;
+    };
+
+    struct DeferredFree {
+        QuadAlloc alloc;
+        uint32_t retire_frame;
+    };
+
+    struct BfsNode {
+        uint32_t sec_idx;
+        uint8_t enter_face;
+        uint8_t forbid_mask;
+    };
+
     bool create_shaders();
     bool create_render_scale_fbo();
     void destroy_render_scale_fbo();
+    uint32_t get_or_alloc_section_slot(const SectionKey& key);
+    void link_neighbors(uint32_t slot);
+    void unlink_neighbors(uint32_t slot);
+    void retire_deferred_frees();
 
     static constexpr uint32_t kInFlight = 2;
     static constexpr uint32_t kQueryRing = 3;
@@ -77,6 +123,10 @@ private:
     uint32_t origin_buf_[kInFlight]{};
     DrawElementsIndirectCommand* indirect_ptr_[kInFlight]{};
     SectionOriginGPU* origin_ptr_[kInFlight]{};
+    uint32_t tr_indirect_buf_[kInFlight]{};
+    uint32_t tr_origin_buf_[kInFlight]{};
+    DrawElementsIndirectCommand* tr_indirect_ptr_[kInFlight]{};
+    SectionOriginGPU* tr_origin_ptr_[kInFlight]{};
     GLsync fences_[kInFlight]{};
 
     uint32_t gpu_queries_[kQueryRing]{};
@@ -92,11 +142,21 @@ private:
     uint32_t win_h_ = 768;
     float render_scale_ = 1.0f;
     uint32_t max_sections_ = 16384;
+    bool streaming_pool_ = false;
     uint32_t frame_index_ = 0;
     uint64_t total_quads_ = 0;
+    uint32_t active_sections_ = 0;
 
-    std::vector<SectionMeshInfo> sections_;
+    QuadPool quad_pool_;
+    std::vector<DeferredFree> deferred_frees_;
+    std::vector<SectionRecord> sections_;
+    std::vector<uint32_t> free_section_slots_;
+    std::unordered_map<SectionKey, uint32_t, SectionKeyHash> section_map_;
+
     std::vector<uint64_t> visible_keys_;
+    std::vector<uint64_t> translucent_keys_;
+    std::vector<uint8_t> bfs_visited_;
+    std::vector<BfsNode> bfs_queue_;
 };
 
 }  // namespace ss
