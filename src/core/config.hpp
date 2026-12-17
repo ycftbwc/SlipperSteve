@@ -42,6 +42,7 @@ struct Config {
     bool show_scoreboard = false;              // Disabled by default (--scoreboard or F7 to enable)
     bool scoreboard_numbers = false;           // Disabled by default (--scoreboard-numbers to show)
     bool always_sprint = true;                 // Always Sprint ON by default (F toggles, Ctrl holds)
+    bool show_coords = false;                  // XYZ coordinates hidden by default (--coords to enable)
 
     // Offline identity & connection (Q4: randomized default)
     std::string username;
@@ -138,6 +139,8 @@ inline CliParseStatus parse_cli(int argc, char** argv, Config& cfg) {
         {"--toggle-sprint", &Config::always_sprint, true},
         {"--no-always-sprint", &Config::always_sprint, false},
         {"--no-toggle-sprint", &Config::always_sprint, false},
+        {"--coords", &Config::show_coords, true},
+        {"--no-coords", &Config::show_coords, false},
         {"--vsync", &Config::vsync, true},
         {"--no-vsync", &Config::vsync, false},
         {"--fullscreen", &Config::fullscreen, true},
@@ -231,6 +234,7 @@ inline CliParseStatus parse_cli(int argc, char** argv, Config& cfg) {
                 "  --scoreboard-numbers    Show numeric scores on scoreboard sidebar\n"
                 "  --always-sprint         Start with ToggleSprint ON (default; --toggle-sprint, F)\n"
                 "  --no-always-sprint      Start with ToggleSprint OFF (--no-toggle-sprint)\n"
+                "  --coords / --no-coords  Show XYZ coordinates on HUD (default off)\n"
                 "  --no-pvp-hud / --no-hud Disable HUD info/CPS bars\n"
                 "  --no-blobbies           Disable Blobbies smooth silhouette styling\n"
                 "  --no-audio              Disable hit/crit/hurt/block audio cues\n"

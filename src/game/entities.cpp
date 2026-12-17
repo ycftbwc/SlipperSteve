@@ -112,6 +112,8 @@ void EntityManager::tick() {
         e.prev_x = e.pos_x;
         e.prev_y = e.pos_y;
         e.prev_z = e.pos_z;
+        e.prev_yaw = e.yaw;
+        e.prev_head_yaw = e.head_yaw;
         if (e.lerp_steps > 0) {
             const double inv = 1.0 / static_cast<double>(e.lerp_steps);
             e.pos_x += (e.target_x - e.pos_x) * inv;
@@ -150,7 +152,9 @@ bool EntityManager::handle_packet(int32_t id, const uint8_t* data, size_t size) 
             std::memcpy(e.uuid, uuid, 16u);
             init_entity_fixed_pos(e, x, y, z);
             e.yaw = mc_angle_deg(yaw_b);
+            e.prev_yaw = e.yaw;
             e.head_yaw = e.yaw;
+            e.prev_head_yaw = e.head_yaw;
             e.pitch = mc_angle_deg(pitch_b);
             e.half_width = 0.3f;
             e.height = 1.8f;
@@ -178,8 +182,10 @@ bool EntityManager::handle_packet(int32_t id, const uint8_t* data, size_t size) 
             e.mob_type = type;
             init_entity_fixed_pos(e, x, y, z);
             e.yaw = mc_angle_deg(yaw_b);
+            e.prev_yaw = e.yaw;
             e.pitch = mc_angle_deg(pitch_b);
             e.head_yaw = mc_angle_deg(head_b);
+            e.prev_head_yaw = e.head_yaw;
             mob_dimensions(type, e.half_width, e.height);
             parse_entity_metadata(r, e);
             return true;
@@ -198,7 +204,9 @@ bool EntityManager::handle_packet(int32_t id, const uint8_t* data, size_t size) 
             e.mob_type = static_cast<uint8_t>(type);
             init_entity_fixed_pos(e, x, y, z);
             e.yaw = mc_angle_deg(yaw_b);
+            e.prev_yaw = e.yaw;
             e.head_yaw = e.yaw;
+            e.prev_head_yaw = e.head_yaw;
             e.pitch = mc_angle_deg(pitch_b);
             if (type == 2) {
                 e.kind = Entity::Kind::ITEM;

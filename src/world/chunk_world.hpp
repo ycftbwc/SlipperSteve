@@ -77,6 +77,7 @@ public:
     bool handle_packet(int32_t packet_id, const uint8_t* data, size_t size);
 
     uint16_t get_block_state(int wx, int wy, int wz) const;
+    bool set_block_state(int wx, int wy, int wz, uint16_t state);
     const ChunkColumn16* find_chunk(int32_t cx, int32_t cz) const;
 
     // Collects up to `max_jobs` dirty sections, clears their dirty flags, and snapshots

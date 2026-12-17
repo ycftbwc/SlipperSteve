@@ -43,8 +43,10 @@ struct Entity {
     double target_z = 0.0;
     int lerp_steps = 0;
 
+    float prev_yaw = 0.0f;
     float yaw = 0.0f;
     float pitch = 0.0f;
+    float prev_head_yaw = 0.0f;
     float head_yaw = 0.0f;
     bool on_ground = false;
 
@@ -66,6 +68,23 @@ struct Entity {
             static_cast<float>(prev_y + (pos_y - prev_y) * alpha),
             static_cast<float>(prev_z + (pos_z - prev_z) * alpha),
         };
+    }
+
+    static float lerp_angle_deg(float prev_deg, float cur_deg, double alpha) {
+        float diff = cur_deg - prev_deg;
+        while (diff < -180.0f) diff += 360.0f;
+        while (diff >= 180.0f) diff -= 360.0f;
+        return prev_deg + diff * static_cast<float>(alpha);
+    }
+
+    float interpolated_yaw(double alpha) const {
+        const double t = (alpha < 0.0) ? 0.0 : (alpha > 1.0 ? 1.0 : alpha);
+        return lerp_angle_deg(prev_yaw, yaw, t);
+    }
+
+    float interpolated_head_yaw(double alpha) const {
+        const double t = (alpha < 0.0) ? 0.0 : (alpha > 1.0 ? 1.0 : alpha);
+        return lerp_angle_deg(prev_head_yaw, head_yaw, t);
     }
 
     AABB bounding_box() const {

@@ -402,6 +402,68 @@ float block_break_damage_per_tick(
     return speed / spec.hardness / divisor;
 }
 
+bool is_replaceable_block(uint16_t state) {
+    const uint16_t id = state >> 4;
+    const uint16_t meta = state & 0xFu;
+    return id == 0u || (id >= 8u && id <= 11u) ||
+           id == 31u || id == 32u || id == 51u ||
+           (id == 78u && (meta & 7u) == 0u) ||
+           id == 106u || id == 175u;
+}
+
+void compute_placement_target(
+    const RaycastResult& hit, const ChunkWorld& world,
+    int& tx, int& ty, int& tz) {
+    tx = hit.bx;
+    ty = hit.by;
+    tz = hit.bz;
+    const uint16_t cur = world.get_block_state(hit.bx, hit.by, hit.bz);
+    if (is_replaceable_block(cur)) return;
+    switch (hit.face) {
+        case 0: --ty; break;
+        case 1: ++ty; break;
+        case 2: --tz; break;
+        case 3: ++tz; break;
+        case 4: --tx; break;
+        case 5: ++tx; break;
+        default: break;
+    }
+}
+
+uint16_t predicted_placed_state(
+    int16_t item_id, int16_t item_damage, int8_t face, float hit_cy) {
+    uint16_t meta = static_cast<uint16_t>(item_damage & 0xF);
+    if (item_id == 44 || item_id == 126 || item_id == 182) {
+        if (face == 0 || (face != 1 && hit_cy > 0.5f)) {
+            meta |= 8u;
+        }
+    }
+    return static_cast<uint16_t>(((item_id & 0xFF) << 4) | (meta & 0xFu));
+}
+
+bool can_place_solid_block_at(
+    int tx, int ty, int tz,
+    uint16_t placed_state,
+    const ChunkWorld& world,
+    const AABB& player_bb,
+    const EntityManager& entities) {
+    if (ty < 0 || ty >= 256) return false;
+    const uint16_t existing = world.get_block_state(tx, ty, tz);
+    if (!is_replaceable_block(existing)) return false;
+
+    std::vector<AABB> boxes;
+    get_block_collision_boxes(tx, ty, tz, placed_state, &world, boxes);
+    for (const AABB& b : boxes) {
+        if (b.intersects(player_bb)) return false;
+        for (const auto& [eid, ent] : entities.entities) {
+            (void)eid;
+            if (ent.kind != Entity::Kind::PLAYER && ent.kind != Entity::Kind::MOB) continue;
+            if (b.intersects(ent.bounding_box())) return false;
+        }
+    }
+    return true;
+}
+
 void CombatTracker::clear() {
     left_click_counter = 0;
     lmb_times_ns.clear();

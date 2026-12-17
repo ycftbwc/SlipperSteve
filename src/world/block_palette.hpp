@@ -20,11 +20,11 @@ struct BlockPalette {
     void load_from_local_packs(const std::string& pack_dir, const std::string& jar_path, bool remove_ground_foliage);
 
     uint32_t color_for_state(uint16_t state) const {
-        return state_color[state & 0xFFFu];
+        return (state < 4096u) ? state_color[state] : 0u;
     }
 
     uint8_t kind_for_state(uint16_t state) const {
-        return state_kind[state & 0xFFFu];
+        return (state < 4096u) ? state_kind[state] : BLK_KIND_AIR;
     }
 };
 

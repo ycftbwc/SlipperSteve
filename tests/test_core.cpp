@@ -159,10 +159,13 @@ void test_config_and_bench() {
 
     {
         ss::Config c1;
+        SS_CHECK(!c1.show_coords);
         SS_CHECK(run_cli({"slippersteve", "--menu", "--windowed", "--fov=90", "--no-audio",
-                          "--hit-delay-fix", "--no-armor-hud"}, c1) == ss::CliParseStatus::Ok);
+                          "--hit-delay-fix", "--no-armor-hud", "--coords"}, c1) == ss::CliParseStatus::Ok);
         SS_CHECK(c1.start_menu && !c1.fullscreen && std::abs(c1.fov_deg - 90.0f) < 1e-4f);
-        SS_CHECK(!c1.enable_audio && c1.hit_delay_fix && !c1.show_armor_hud);
+        SS_CHECK(!c1.enable_audio && c1.hit_delay_fix && !c1.show_armor_hud && c1.show_coords);
+        SS_CHECK(run_cli({"slippersteve", "--no-coords"}, c1) == ss::CliParseStatus::Ok);
+        SS_CHECK(!c1.show_coords);
     }
     {
         ss::Config c2;
@@ -326,15 +329,23 @@ void test_png_and_palette() {
     SS_CHECK(pal.kind_for_state(93 << 4) == ss::BLK_KIND_AIR);          // repeater culled
     SS_CHECK(pal.kind_for_state(111 << 4) == ss::BLK_KIND_AIR);         // waterlily culled
     SS_CHECK(pal.kind_for_state((78 << 4) | 0) == ss::BLK_KIND_AIR);    // 0-layer snow culled
-    SS_CHECK(pal.kind_for_state((78 << 4) | 2) == ss::BLK_KIND_OPAQUE); // 2-layer snow visible
+    SS_CHECK(pal.kind_for_state((78 << 4) | 1) == ss::BLK_KIND_AIR);    // 1-layer thin snow culled
+    SS_CHECK(pal.kind_for_state((78 << 4) | 2) == ss::BLK_KIND_OPAQUE); // 2+ layer snow visible
+    SS_CHECK(pal.kind_for_state(80 << 4) == ss::BLK_KIND_OPAQUE);       // full snow block visible
     SS_CHECK(pal.kind_for_state((107 << 4) | 4) == ss::BLK_KIND_AIR);   // open gate culled
     SS_CHECK(pal.kind_for_state((107 << 4) | 0) == ss::BLK_KIND_OPAQUE);// closed gate visible
     SS_CHECK(pal.kind_for_state(65 << 4) == ss::BLK_KIND_TRANSLUCENT);  // ladder translucent
     SS_CHECK(pal.kind_for_state(51 << 4) == ss::BLK_KIND_AIR);          // fire culled
     SS_CHECK(pal.kind_for_state(90 << 4) == ss::BLK_KIND_AIR);          // portal culled
     SS_CHECK(pal.kind_for_state(101 << 4) == ss::BLK_KIND_TRANSLUCENT); // iron bars translucent
+    SS_CHECK(pal.kind_for_state(257 << 4) == ss::BLK_KIND_AIR);         // out-of-range block IDs culled
     pal.init_defaults(false);
-    SS_CHECK(pal.kind_for_state(31 << 4) == ss::BLK_KIND_OPAQUE);
+    SS_CHECK(pal.kind_for_state(31 << 4) == ss::BLK_KIND_AIR);          // non-movement foliage always culled
+    for (uint16_t st = 0; st < 4096u; ++st) {
+        if (!ss::block_affects_movement(st)) {
+            SS_CHECK(pal.kind_for_state(st) == ss::BLK_KIND_AIR && pal.color_for_state(st) == 0u);
+        }
+    }
 
     std::printf("[PASS] test_png_and_palette\n");
 }
@@ -393,6 +404,14 @@ void test_chunk_world_mesher_and_pool() {
             vsec.set_local(x, 8, z, 1 << 4);
     const uint64_t vm = ss::compute_section_visibility(vsec, pal);
     SS_CHECK((vm & (1ULL << (ss::FACE_POS_Y * 6 + ss::FACE_NEG_Y))) == 0ULL);
+
+    // Test client-side block prediction setter (loaded chunk vs unloaded / out-of-bounds)
+    SS_CHECK(world.set_block_state(5, 66, 2, 4 << 4));
+    SS_CHECK(world.get_block_state(5, 66, 2) == (4 << 4));
+    SS_CHECK(!world.set_block_state(5, -1, 2, 4 << 4));
+    SS_CHECK(!world.set_block_state(500, 66, 2, 4 << 4));
+    world.pop_dirty_snapshots(16, snaps);
+    SS_CHECK(snaps.size() == 1);
 
     // Unload chunk via S21 groundUp=true bitmask=0
     ss::ByteWriter unl;
@@ -541,6 +560,34 @@ void test_physics_and_collisions() {
     SS_CHECK(!p.is_sprinting);
     const double use_step = p.pos_z - p.prev_pos_z;
     SS_CHECK(use_step > 0.0 && use_step < 0.10);
+
+    // 6. Attack hit sprint reset (0.6x motion damping + tick T C0B STOP_SPRINTING + tick T+1 C0B START_SPRINTING)
+    p.reset_spawn(8.5, 64.0, 8.5, 0.0f, 0.0f);
+    p.on_ground = true;
+    in = ss::PlayerInput{};
+    in.forward = true;
+    in.toggle_sprint = true;
+    p.tick(in, world);
+    SS_CHECK(p.is_sprinting);
+    const ss::MotionPacketOut mp_start = p.build_walking_packet();
+    SS_CHECK(mp_start.send_sprint_change && mp_start.sprint_state);
+    p.motion_z = 0.5;
+    p.on_attack_hit();
+    SS_CHECK(!p.is_sprinting && std::abs(p.motion_z - 0.3) < 1e-9);
+    p.tick(in, world);
+    SS_CHECK(!p.is_sprinting);
+    const ss::MotionPacketOut mp_stop = p.build_walking_packet();
+    SS_CHECK(mp_stop.send_sprint_change && !mp_stop.sprint_state);
+    p.tick(in, world);
+    SS_CHECK(p.is_sprinting);
+    const ss::MotionPacketOut mp_resume = p.build_walking_packet();
+    SS_CHECK(mp_resume.send_sprint_change && mp_resume.sprint_state);
+
+    // 7. Sprinting remains allowed in water
+    SS_CHECK(world.set_block_state(8, 64, 8, 9 << 4));
+    p.reset_spawn(8.5, 64.0, 8.5, 0.0f, 0.0f);
+    p.tick(in, world);
+    SS_CHECK(p.in_water && p.is_sprinting);
 
     std::printf("[PASS] test_physics_and_collisions\n");
 }
@@ -823,6 +870,36 @@ void test_entities_and_combat() {
     SS_CHECK(ss::block_break_damage_per_tick(7, dpick, true, false, -1, -1) == 0.0f);
     SS_CHECK(ss::block_break_damage_per_tick(46, ss::ItemStack{}, true, false, -1, -1) >= 1.0f);
 
+    // Entity angular wrap interpolation (350 deg -> 10 deg wraps through 0, not 180)
+    const float ang_mid = ss::Entity::lerp_angle_deg(350.0f, 10.0f, 0.5);
+    const float ang_mod = std::fmod(ang_mid + 360.0f, 360.0f);
+    SS_CHECK(std::abs(ang_mod) < 1e-4f || std::abs(ang_mod - 360.0f) < 1e-4f);
+
+    // Pillaring placement validation: reject while player AABB overlaps (0,64,0), allow at feet y=65.0
+    mgr.clear();
+    ss::ChunkWorld pillar_w;
+    ss::ByteWriter p_s21;
+    p_s21.write_i32(0); p_s21.write_i32(0); p_s21.write_bool(true); p_s21.write_u16(1u << 3);
+    p_s21.write_varint(8192 + 2048 + 2048 + 256);
+    std::vector<uint8_t> p_sec(8192, 0);
+    p_sec[static_cast<size_t>((15 * 16 + 0) * 16 + 0) * 2u] = static_cast<uint8_t>(1 << 4);  // stone at (0,63,0)
+    p_s21.write_bytes(p_sec.data(), p_sec.size());
+    p_s21.buf.resize(p_s21.buf.size() + 2048 + 2048 + 256, 0xFFu);
+    SS_CHECK(pillar_w.apply_map_chunk(p_s21.buf.data(), p_s21.buf.size()));
+
+    ss::RaycastResult p_hit{};
+    p_hit.kind = ss::RaycastResult::Kind::BLOCK;
+    p_hit.bx = 0; p_hit.by = 63; p_hit.bz = 0; p_hit.face = 1;
+    int ptx = 0, pty = 0, ptz = 0;
+    ss::compute_placement_target(p_hit, pillar_w, ptx, pty, ptz);
+    SS_CHECK(ptx == 0 && pty == 64 && ptz == 0);
+    const uint16_t placed_wool = ss::predicted_placed_state(35, 14, 1, 1.0f);
+    SS_CHECK(placed_wool == ((35 << 4) | 14));
+    const ss::AABB feet_overlap{0.2, 64.0, 0.2, 0.8, 65.8, 0.8};
+    const ss::AABB feet_clear{0.2, 65.0, 0.2, 0.8, 66.8, 0.8};
+    SS_CHECK(!ss::can_place_solid_block_at(ptx, pty, ptz, placed_wool, pillar_w, feet_overlap, mgr));
+    SS_CHECK(ss::can_place_solid_block_at(ptx, pty, ptz, placed_wool, pillar_w, feet_clear, mgr));
+
     std::printf("[PASS] test_entities_and_combat\n");
 }
 
@@ -944,7 +1021,7 @@ void test_hud_state_and_audio() {
 
     ss::Config ux_cfg;
     SS_CHECK(ux_cfg.always_sprint && !ux_cfg.show_keystrokes && !ux_cfg.show_armor_hud &&
-             !ux_cfg.show_scoreboard && !ux_cfg.scoreboard_numbers);
+             !ux_cfg.show_scoreboard && !ux_cfg.scoreboard_numbers && !ux_cfg.show_coords);
 
     std::printf("[PASS] test_hud_state_and_audio\n");
 }

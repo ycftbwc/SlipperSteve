@@ -69,12 +69,27 @@ bool is_block_ladder(uint16_t state) {
     return id == 65 || id == 106;
 }
 
+bool block_affects_movement(uint16_t state) {
+    const uint16_t id = state >> 4;
+    if (id == 0u || id >= 198u) return false;
+    if (is_block_liquid(state) || id == 30u || id == 65u) return true;
+    std::vector<AABB> boxes;
+    get_block_collision_boxes(0, 0, 0, state, nullptr, boxes);
+    for (const AABB& b : boxes) {
+        if (b.max_x > b.min_x && b.max_y > b.min_y && b.max_z > b.min_z) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void get_block_collision_boxes(
     int wx, int wy, int wz,
     uint16_t state,
     const ChunkWorld* world,
     std::vector<AABB>& out) {
     const uint16_t id = state >> 4;
+    if (id >= 198u) return;
     const uint16_t meta = state & 0xFu;
 
     auto push = [&](double x0, double y0, double z0, double x1, double y1, double z1) {

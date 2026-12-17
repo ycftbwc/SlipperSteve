@@ -23,6 +23,7 @@ void PlayerPhysics::reset_spawn(double x, double y, double z, float y_deg, float
     jump_ticks = 0;
     server_sprint_state_ = false;
     server_sneak_state_ = false;
+    attack_sprint_reset_ = false;
     base_move_speed = 0.10000000149011612;
     speed_amp = -1;
     slowness_amp = -1;
@@ -396,8 +397,13 @@ void PlayerPhysics::tick(const PlayerInput& in, const ChunkWorld& world) {
     const bool want_sprint = in.sprint_hold || in.toggle_sprint;
     const bool can_sprint = !is_sneaking && !in.using_item &&
                             forward >= 0.8f && (food > 6 || allow_flying) &&
-                            !in_water && !is_collided_horiz;
-    is_sprinting = want_sprint && can_sprint;
+                            !is_collided_horiz;
+    if (attack_sprint_reset_) {
+        is_sprinting = false;
+        attack_sprint_reset_ = false;
+    } else {
+        is_sprinting = want_sprint && can_sprint;
+    }
 
     if (jump_ticks > 0) --jump_ticks;
 
@@ -490,6 +496,15 @@ MotionPacketOut PlayerPhysics::build_walking_packet() {
         last_reported_pitch_ = pitch;
     }
     return out;
+}
+
+void PlayerPhysics::on_attack_hit() {
+    if (is_sprinting) {
+        motion_x *= 0.6;
+        motion_z *= 0.6;
+        is_sprinting = false;
+        attack_sprint_reset_ = true;
+    }
 }
 
 }  // namespace ss

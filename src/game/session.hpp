@@ -31,7 +31,7 @@ public:
     }
 
     // Drains incoming packets, ticks 20 TPS physics, and emits exact C03..C06/C0B packets.
-    void update(uint64_t now_ns_val, const Config& cfg, const PlayerInput& input, const ChunkWorld* world);
+    void update(uint64_t now_ns_val, const Config& cfg, const PlayerInput& input, ChunkWorld* world);
 
     void send_chat(const std::string& msg);
     void request_tab_complete(const std::string& text);
@@ -44,8 +44,15 @@ public:
     void open_player_inventory();
     void close_active_inventory();
     void click_inventory_slot(int16_t slot, int8_t button, int8_t mode);
-    RaycastResult perform_left_click(uint64_t now_ns_val, const Config& cfg, const ChunkWorld& world);
-    RaycastResult perform_right_click(uint64_t now_ns_val, const ChunkWorld& world);
+    void queue_left_click(uint64_t now_ns_val);
+    void queue_right_click(uint64_t now_ns_val);
+    void clear_pending_clicks();
+    RaycastResult perform_left_click(
+        uint64_t now_ns_val, const Config& cfg, ChunkWorld& world,
+        bool record_cps = true, double override_alpha = -1.0);
+    RaycastResult perform_right_click(
+        uint64_t now_ns_val, ChunkWorld& world,
+        bool record_cps = true, double override_alpha = -1.0);
 
     void open_chat(const std::string& initial_prefix = "");
     void close_chat();
@@ -75,6 +82,16 @@ public:
         pending_block_cue = false;
         return v;
     }
+    bool consume_hit_cue() {
+        const bool v = pending_hit_cue;
+        pending_hit_cue = false;
+        return v;
+    }
+    bool consume_crit_cue() {
+        const bool v = pending_crit_cue;
+        pending_crit_cue = false;
+        return v;
+    }
 
     bool has_joined = false;
     bool has_spawned = false;
@@ -85,6 +102,8 @@ public:
     int32_t food = 20;
     bool pending_hurt_cue = false;
     bool pending_block_cue = false;
+    bool pending_hit_cue = false;
+    bool pending_crit_cue = false;
     int haste_amp = -1;
     int mining_fatigue_amp = -1;
 
@@ -129,7 +148,7 @@ private:
     void handle_packet(const IncomingPacket& pkt, const Config& cfg);
     void push_chat_line(const std::string& line);
     void sync_entity_hud_meta();
-    bool start_digging_block(const RaycastResult& hit, const ChunkWorld& world);
+    bool start_digging_block(const RaycastResult& hit, ChunkWorld& world);
 
     NetClient net_;
     bool active_ = false;
@@ -144,6 +163,8 @@ private:
 
     uint64_t last_tick_update_ns_ = 0;
     uint64_t tick_accum_ns_ = 0;
+    int pending_lmb_clicks_ = 0;
+    int pending_rmb_clicks_ = 0;
 
     std::vector<IncomingPacket> rx_scratch_;
     std::vector<std::string> tab_matches_;

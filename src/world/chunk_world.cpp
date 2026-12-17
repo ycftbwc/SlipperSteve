@@ -121,6 +121,15 @@ uint16_t ChunkWorld::get_block_state(int wx, int wy, int wz) const {
     return c->get_state(wx & 15, wy, wz & 15);
 }
 
+bool ChunkWorld::set_block_state(int wx, int wy, int wz, uint16_t state) {
+    if (wy < 0 || wy >= 256) return false;
+    auto it = chunks_.find({wx >> 4, wz >> 4});
+    if (it == chunks_.end()) return false;
+    it->second.set_state(wx & 15, wy, wz & 15, state);
+    mark_block_dirty(wx, wy, wz);
+    return true;
+}
+
 bool ChunkWorld::parse_chunk_column_payload(
     ChunkColumn16& col, uint16_t bitmask, bool continuous, bool has_skylight,
     const uint8_t* ptr, size_t avail, size_t& consumed) {

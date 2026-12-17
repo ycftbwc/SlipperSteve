@@ -46,6 +46,26 @@ float block_break_damage_per_tick(
     bool on_ground, bool in_water,
     int haste_amp, int mining_fatigue_amp);
 
+/// True for air, fluids, tallgrass, deadbush, fire, 0-layer snow, vines, double_plant.
+bool is_replaceable_block(uint16_t state);
+
+/// Computes the destination block coordinates (tx, ty, tz) for a right-click placement raycast.
+void compute_placement_target(
+    const RaycastResult& hit, const ChunkWorld& world,
+    int& tx, int& ty, int& tz);
+
+/// Computes the predicted local block state (id<<4 | meta) for client-side placement prediction.
+uint16_t predicted_placed_state(
+    int16_t item_id, int16_t item_damage, int8_t face, float hit_cy);
+
+/// Vanilla 1.8.9 block placement validity check against world state, player AABB, and nearby entities.
+bool can_place_solid_block_at(
+    int tx, int ty, int tz,
+    uint16_t placed_state,
+    const ChunkWorld& world,
+    const AABB& player_bb,
+    const EntityManager& entities);
+
 /// Tracks vanilla 1.8.9 leftClickCounter (miss penalty) and sliding-window CPS counters.
 struct CombatTracker {
     int left_click_counter = 0;

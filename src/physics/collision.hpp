@@ -87,6 +87,7 @@ struct AABB {
 float block_slipperiness(uint16_t state);
 bool is_block_liquid(uint16_t state);
 bool is_block_ladder(uint16_t state);
+bool block_affects_movement(uint16_t state);
 
 void get_block_collision_boxes(
     int wx, int wy, int wz,

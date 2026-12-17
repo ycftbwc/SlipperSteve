@@ -1,4 +1,5 @@
 #include "world/block_palette.hpp"
+#include "physics/collision.hpp"
 #include "world/zip_png.hpp"
 
 #include <cstring>
@@ -123,11 +124,10 @@ void BlockPalette::init_defaults(bool remove_ground_foliage) {
     set_all_meta(176, 0u, BLK_KIND_AIR);  // standing_banner (no hitbox)
     set_all_meta(177, 0u, BLK_KIND_AIR);  // wall_banner (no hitbox)
 
-    // Ground foliage (respects user's Patcher remove_ground_foliage=true)
-    const uint8_t fol_kind = remove_ground_foliage ? BLK_KIND_AIR : BLK_KIND_OPAQUE;
-    const uint32_t fol_col = remove_ground_foliage ? 0u : rgba(82, 150, 62);
+    // Unconditionally cull all ground foliage/crops/vines that do not impede movement
+    (void)remove_ground_foliage;
     for (int id : {31, 32, 37, 38, 39, 40, 59, 83, 104, 105, 106, 115, 141, 142, 175}) {
-        set_all_meta(id, fol_col, fol_kind);
+        set_all_meta(id, 0u, BLK_KIND_AIR);
     }
 
     // Core terrain & PvP blocks
@@ -191,7 +191,7 @@ void BlockPalette::init_defaults(bool remove_ground_foliage) {
     set_all_meta(67, rgba(112, 112, 112)); // stone_stairs
     set_all_meta(71, rgba(206, 210, 214)); // iron_door
     for (int m = 0; m < 16; ++m) {
-        if ((m & 7) == 0) set_meta(78, m, 0u, BLK_KIND_AIR);          // 0-layer snow (no hitbox)
+        if ((m & 7) <= 1) set_meta(78, m, 0u, BLK_KIND_AIR);          // 0- and 1-layer snow culled
         else              set_meta(78, m, rgba(242, 248, 250), BLK_KIND_OPAQUE);
     }
     set_all_meta(79, rgba(138, 178, 245, 145), BLK_KIND_TRANSLUCENT); // ice
@@ -265,6 +265,14 @@ void BlockPalette::init_defaults(bool remove_ground_foliage) {
         set_meta(95, m, tc, BLK_KIND_TRANSLUCENT);         // stained_glass
         set_meta(160, m, tc, BLK_KIND_TRANSLUCENT);        // stained_glass_pane
     }
+
+    // Exhaustive sweep: any block state that cannot alter player movement is culled
+    for (uint16_t st = 0; st < 4096u; ++st) {
+        if (!block_affects_movement(st)) {
+            state_color[st] = 0u;
+            state_kind[st] = BLK_KIND_AIR;
+        }
+    }
 }
 
 void BlockPalette::load_from_local_packs(const std::string& pack_dir, const std::string& jar_path, bool remove_ground_foliage) {
@@ -307,13 +315,17 @@ void BlockPalette::load_from_local_packs(const std::string& pack_dir, const std:
         uint32_t c = 0;
         if (!sample_tex(tex, force_opaque, c)) return;
         for (int m = 0; m < 16; ++m) {
-            state_color[(id << 4) | m] = c;
+            const int st = (id << 4) | m;
+            if (state_kind[st] == BLK_KIND_AIR) continue;
+            state_color[st] = c;
         }
     };
     auto apply_meta = [&](int id, int meta, const char* tex, bool force_opaque = true) {
+        const int st = (id << 4) | (meta & 0xF);
+        if (state_kind[st] == BLK_KIND_AIR) return;
         uint32_t c = 0;
         if (!sample_tex(tex, force_opaque, c)) return;
-        state_color[(id << 4) | (meta & 0xF)] = c;
+        state_color[st] = c;
     };
 
     apply_all_meta(1, "stone");

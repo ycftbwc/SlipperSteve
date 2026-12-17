@@ -213,8 +213,8 @@ void EntityRenderer::render(
 
         const Vec3 p = e.interpolated_pos(alpha);
         const float hurt = std::clamp(static_cast<float>(e.hurt_ticks) / 10.0f, 0.0f, 1.0f);
-        const float yaw_rad = e.yaw * kDegToRad;
-        const float head_rad = e.head_yaw * kDegToRad;
+        const float yaw_rad = e.interpolated_yaw(alpha) * kDegToRad;
+        const float head_rad = e.interpolated_head_yaw(alpha) * kDegToRad;
 
         if (e.kind == Entity::Kind::PLAYER) {
             float br = 0.28f, bg = 0.62f, bb = 0.88f, ba = 1.0f;

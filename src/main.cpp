@@ -195,15 +195,6 @@ int total_armor_points(const ss::InventoryState& inv) {
     return std::min(20, pts);
 }
 
-void trigger_left_click_cue(ss::SoundCueEngine& audio, const ss::GameSession& sess, const ss::RaycastResult& res) {
-    if (res.kind == ss::RaycastResult::Kind::ENTITY) {
-        const bool is_crit = (!sess.physics.on_ground && sess.physics.motion_y < 0.0);
-        audio.play(is_crit ? ss::SoundCue::Crit : ss::SoundCue::Hit);
-    } else if (res.kind == ss::RaycastResult::Kind::BLOCK) {
-        audio.play(ss::SoundCue::Block);
-    }
-}
-
 void draw_key_box(ss::HudRenderer& hud, float x, float y, float w, float h, bool down, std::string_view label) {
     hud.push_rect(x, y, w, h, down ? 0xDDFFFFFFu : 0x88141414u);
     const float tx = x + std::floor((w - static_cast<float>(label.size()) * 8.0f) * 0.5f);
@@ -428,6 +419,10 @@ int main(int argc, char** argv) {
     bool toggle_sprint = cfg.always_sprint;
     bool scoreboard_visible = cfg.show_scoreboard;
     ss::PlayerInput live_input{};
+    double mouse_rem_x = 0.0;
+    double mouse_rem_y = 0.0;
+    uint64_t hit_flash_until_ns = 0;
+    uint64_t hurt_flash_until_ns = 0;
     uint64_t auto_walk_start_ns = 0;
     const uint64_t auto_walk_ns = static_cast<uint64_t>(cfg.auto_walk_seconds * 1e9);
     int auto_menu_stage = 0;
@@ -625,6 +620,11 @@ int main(int argc, char** argv) {
             if (suppress_world_input && online_mode) {
                 session.abort_digging();
                 session.release_use_item(true);
+                session.clear_pending_clicks();
+            }
+            if (suppress_world_input) {
+                mouse_rem_x = 0.0;
+                mouse_rem_y = 0.0;
             }
             prev_suppress_world_input = suppress_world_input;
 
@@ -632,9 +632,15 @@ int main(int argc, char** argv) {
                 // Consume mouse delta BEFORE click events & physics ticks so aim is zero-latency
                 double raw_dx = 0.0, raw_dy = 0.0;
                 window.consume_mouse_delta(raw_dx, raw_dy);
-                if (raw_dx != 0.0 || raw_dy != 0.0) {
+                mouse_rem_x += raw_dx;
+                mouse_rem_y += raw_dy;
+                const double step_dx = std::trunc(mouse_rem_x);
+                const double step_dy = std::trunc(mouse_rem_y);
+                mouse_rem_x -= step_dx;
+                mouse_rem_y -= step_dy;
+                if (step_dx != 0.0 || step_dy != 0.0) {
                     double dyaw = 0.0, dpitch = 0.0;
-                    ss::quantize_vanilla_mouse(raw_dx, raw_dy, cfg.mouse_sensitivity, dyaw, dpitch);
+                    ss::quantize_vanilla_mouse(step_dx, step_dy, cfg.mouse_sensitivity, dyaw, dpitch);
                     if (online_mode) {
                         session.physics.yaw += static_cast<float>(dyaw);
                         session.physics.pitch = std::clamp(
@@ -651,18 +657,13 @@ int main(int argc, char** argv) {
                     for (const ss::MouseEvent& me : mouse_events) {
                         if (me.button == BTN_LEFT) {
                             if (me.pressed && window.is_pointer_locked()) {
-                                const ss::RaycastResult res = session.perform_left_click(t_frame_start, cfg, world);
-                                trigger_left_click_cue(audio, session, res);
+                                session.queue_left_click(t_frame_start);
                             } else if (!me.pressed) {
                                 session.abort_digging();
                             }
                         } else if (me.button == BTN_RIGHT) {
                             if (me.pressed && window.is_pointer_locked()) {
-                                const uint64_t prev_places = session.block_places_sent;
-                                session.perform_right_click(t_frame_start, world);
-                                if (session.block_places_sent > prev_places) {
-                                    audio.play(ss::SoundCue::Block);
-                                }
+                                session.queue_right_click(t_frame_start);
                             } else if (!me.pressed) {
                                 session.release_use_item(true);
                             }
@@ -729,14 +730,7 @@ int main(int argc, char** argv) {
                     }
                 }
             }
-            const uint64_t prev_places = session.block_places_sent;
             session.update(t_frame_start, cfg, live_input, &world);
-            if (session.block_places_sent > prev_places) {
-                audio.play(ss::SoundCue::Block);
-            }
-            if (session.consume_block_cue()) {
-                audio.play(ss::SoundCue::Block);
-            }
             const ss::NetStats nst = session.net_stats();
             if (nst.state == ss::NetState::Failed) {
                 std::fprintf(stderr, "[error] %s\n", nst.status_text.c_str());
@@ -812,7 +806,6 @@ int main(int argc, char** argv) {
                         yaw_deg = session.physics.yaw;
                         pitch_deg = session.physics.pitch;
                         const ss::RaycastResult res = session.perform_left_click(t_frame_start, cfg, world);
-                        trigger_left_click_cue(audio, session, res);
                         if (res.kind == ss::RaycastResult::Kind::ENTITY && res.entity_id == 200) {
                             auto_combat_stage = 1;
                         }
@@ -834,8 +827,19 @@ int main(int argc, char** argv) {
                 }
             }
 
+            if (session.consume_crit_cue()) {
+                audio.play(ss::SoundCue::Crit);
+                hit_flash_until_ns = t_frame_start + 100000000ULL;
+            } else if (session.consume_hit_cue()) {
+                audio.play(ss::SoundCue::Hit);
+                hit_flash_until_ns = t_frame_start + 100000000ULL;
+            }
+            if (session.consume_block_cue()) {
+                audio.play(ss::SoundCue::Block);
+            }
             if (session.consume_hurt_cue()) {
                 audio.play(ss::SoundCue::Hurt);
+                hurt_flash_until_ns = t_frame_start + 140000000ULL;
             }
 
             const bool spawned_now = session.has_spawned;
@@ -887,9 +891,22 @@ int main(int argc, char** argv) {
         const bool draw_hud = (!offline_bench || cfg.show_hud_in_bench || online_mode || switcher_open);
         if (draw_hud) {
             hud.begin_frame();
+            if (online_mode && t_frame_start < hurt_flash_until_ns) {
+                const float fw = static_cast<float>(window.width());
+                const float fh = static_cast<float>(window.height());
+                constexpr uint32_t kHurtEdge = 0x772222EEu;
+                hud.push_rect(0.0f, 0.0f, fw, 3.0f, kHurtEdge);
+                hud.push_rect(0.0f, fh - 3.0f, fw, 3.0f, kHurtEdge);
+                hud.push_rect(0.0f, 3.0f, 3.0f, fh - 6.0f, kHurtEdge);
+                hud.push_rect(fw - 3.0f, 3.0f, 3.0f, fh - 6.0f, kHurtEdge);
+            }
             if (!switcher_open && !(online_mode && session.inv.any_window_open())) {
-                const uint32_t cross_col =
-                    (hover_hit.kind == ss::RaycastResult::Kind::ENTITY) ? 0xFFFF4444u : 0xE6FFFFFFu;
+                uint32_t cross_col = 0xE6FFFFFFu;
+                if (hover_hit.kind == ss::RaycastResult::Kind::ENTITY) {
+                    cross_col = 0xFF4444FFu;
+                } else if (online_mode && t_frame_start < hit_flash_until_ns) {
+                    cross_col = 0xFF44EEFFu;
+                }
                 hud.push_crosshair(window.width(), window.height(), cross_col);
 
                 if (online_mode && session.is_digging) {
@@ -947,22 +964,43 @@ int main(int argc, char** argv) {
             int32_t self_ping = online_mode ? session.hud_state.lookup_self_ping(cfg.username) : 0;
             if (online_mode && self_ping < 0) self_ping = ns.tcp_rtt_ms;
             if (online_mode && cfg.show_pvp_hud) {
-                std::snprintf(line, sizeof(line),
-                              "FPS %.0f | %dms | XYZ %.1f %.1f %.1f (%s) | CPS %d|%d",
-                              live_fps, self_ping,
-                              eye.x, eye.y - 1.62f, eye.z, mc_cardinal_dir(yaw_deg),
-                              session.combat.lmb_cps(t_frame_start), session.combat.rmb_cps(t_frame_start));
+                if (cfg.show_coords) {
+                    std::snprintf(line, sizeof(line),
+                                  "FPS %.0f | %dms | XYZ %.1f %.1f %.1f (%s) | CPS %d|%d",
+                                  live_fps, self_ping,
+                                  eye.x, eye.y - 1.62f, eye.z, mc_cardinal_dir(yaw_deg),
+                                  session.combat.lmb_cps(t_frame_start), session.combat.rmb_cps(t_frame_start));
+                } else {
+                    std::snprintf(line, sizeof(line),
+                                  "FPS %.0f | %dms | CPS %d|%d",
+                                  live_fps, self_ping,
+                                  session.combat.lmb_cps(t_frame_start), session.combat.rmb_cps(t_frame_start));
+                }
             } else if (online_mode) {
-                std::snprintf(line, sizeof(line),
-                              "FPS %.0f | %s | C:%zu Q:%llu V:%u | XYZ %.1f %.1f %.1f",
-                              live_fps, ns.status_text.c_str(),
-                              world.chunk_count(),
-                              static_cast<unsigned long long>(renderer.total_quads()),
-                              rm.visible_sections,
-                              eye.x, eye.y - 1.62f, eye.z);
+                if (cfg.show_coords) {
+                    std::snprintf(line, sizeof(line),
+                                  "FPS %.0f | %s | C:%zu Q:%llu V:%u | XYZ %.1f %.1f %.1f",
+                                  live_fps, ns.status_text.c_str(),
+                                  world.chunk_count(),
+                                  static_cast<unsigned long long>(renderer.total_quads()),
+                                  rm.visible_sections,
+                                  eye.x, eye.y - 1.62f, eye.z);
+                } else {
+                    std::snprintf(line, sizeof(line),
+                                  "FPS %.0f | %s | C:%zu Q:%llu V:%u",
+                                  live_fps, ns.status_text.c_str(),
+                                  world.chunk_count(),
+                                  static_cast<unsigned long long>(renderer.total_quads()),
+                                  rm.visible_sections);
+                }
             } else {
-                std::snprintf(line, sizeof(line), "FPS %.0f | gpu %.2f ms | vis %u | XYZ %.1f %.1f %.1f",
-                              live_fps, live_gpu_ms, rm.visible_sections, eye.x, eye.y, eye.z);
+                if (cfg.show_coords) {
+                    std::snprintf(line, sizeof(line), "FPS %.0f | gpu %.2f ms | vis %u | XYZ %.1f %.1f %.1f",
+                                  live_fps, live_gpu_ms, rm.visible_sections, eye.x, eye.y, eye.z);
+                } else {
+                    std::snprintf(line, sizeof(line), "FPS %.0f | gpu %.2f ms | vis %u",
+                                  live_fps, live_gpu_ms, rm.visible_sections);
+                }
             }
             hud.push_rect(8.0f, 8.0f, static_cast<float>(std::strlen(line)) * 8.0f + 12.0f, 16.0f, 0x88000000u);
             hud.push_text(14.0f, 12.0f, 1.0f, 0xFFFFFFFFu, line);
