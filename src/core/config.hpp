@@ -46,12 +46,15 @@ struct Config {
     // Local 1.8.9 assets (read-only runtime loading)
     std::string pack_dir = "/home/user/archive/Minecraft/yenimc/instances/pvp/minecraft/resourcepacks";
     std::string jar_path = "/home/user/archive/Minecraft/yenimc/libraries/com/mojang/minecraft/1.8.9/minecraft-1.8.9-client.jar";
+    std::string servers_dat_path = "/home/user/archive/Minecraft/yenimc/instances/pvp/minecraft/servers.dat";
     bool remove_ground_foliage = true;
     bool occlusion_culling = true;
     bool show_hud_in_bench = false;
 
     // Benchmark & test automation options
     bool benchmark = false;
+    bool start_menu = false;
+    bool auto_menu_test = false;
     double bench_seconds = 5.0;
     double bench_warmup_seconds = 0.5;
     double auto_walk_seconds = 0.0;
@@ -128,12 +131,17 @@ inline bool parse_cli(int argc, char** argv, Config& cfg) {
                 "  --user NAME           Set offline username (default random Slipper_xxxxxx)\n"
                 "  --fov DEG             Set static FOV in degrees (default 89.0)\n"
                 "  --sens F              Set mouse sensitivity 0.0..1.0 (default 1.0)\n"
-                "  --hit-delay-fix       Enable 1.7-style hit delay fix (default off)\n"
-                "  --connect HOST[:PORT] Connect to a 1.8.9 server (offline login)\n"
-                "  --cmd STRING          Send chat/command after joining (repeatable)\n"
-                "  --auto-quit N         Exit cleanly after N seconds\n"
-                "  --auto-walk N         Run automated walk/sprint/jump/sneak test for N sec\n"
-                "  --pack-dir PATH       Directory with local resource packs\n"
+                "  --hit-delay-fix         Enable 1.7-style hit delay fix (default off)\n"
+                "  --item-scroller-ticks N ItemScroller C0E ticks/click (default 1)\n"
+                "  --no-item-scroller      Disable Shift+Drag ItemScroller\n"
+                "  --connect HOST[:PORT]   Connect to a 1.8.9 server (offline login)\n"
+                "  --menu                  Open servers.dat switcher overlay on startup\n"
+                "  --servers-dat PATH      Path to servers.dat NBT file\n"
+                "  --cmd STRING            Send chat/command after joining (repeatable)\n"
+                "  --auto-quit N           Exit cleanly after N seconds\n"
+                "  --auto-walk N           Run automated walk/sprint/jump/sneak test for N sec\n"
+                "  --auto-menu-test        Run automated Compass->S2D->Click menu switch test\n"
+                "  --pack-dir PATH         Directory with local resource packs\n"
                 "  --jar-path PATH       Path to local 1.8.9 client jar\n"
                 "  --no-occlusion        Disable section BFS occlusion culling\n"
                 "  --hud                 Draw HUD during --benchmark\n"
@@ -195,6 +203,20 @@ inline bool parse_cli(int argc, char** argv, Config& cfg) {
             cfg.mouse_sensitivity = std::clamp(static_cast<float>(std::strtod(v, nullptr)), 0.0f, 2.0f);
         } else if (std::strcmp(a, "--hit-delay-fix") == 0) {
             cfg.hit_delay_fix = true;
+        } else if (std::strcmp(a, "--item-scroller-ticks") == 0) {
+            const char* v = need_val(a);
+            if (!v) return false;
+            cfg.item_scroller_ticks_per_click = std::clamp(static_cast<int>(std::strtol(v, nullptr, 10)), 1, 20);
+        } else if (std::strcmp(a, "--no-item-scroller") == 0) {
+            cfg.item_scroller = false;
+        } else if (std::strcmp(a, "--menu") == 0) {
+            cfg.start_menu = true;
+        } else if (std::strcmp(a, "--auto-menu-test") == 0) {
+            cfg.auto_menu_test = true;
+        } else if (std::strcmp(a, "--servers-dat") == 0) {
+            const char* v = need_val(a);
+            if (!v) return false;
+            cfg.servers_dat_path = v;
         } else if (std::strcmp(a, "--connect") == 0) {
             const char* v = need_val(a);
             if (!v) return false;

@@ -42,6 +42,10 @@ constexpr int32_t kS_MultiBlockChange = 0x22;
 constexpr int32_t kS_BlockChange = 0x23;
 constexpr int32_t kS_MapChunkBulk = 0x26;
 constexpr int32_t kS_Explosion = 0x27;
+constexpr int32_t kS_OpenWindow = 0x2D;
+constexpr int32_t kS_CloseWindow = 0x2E;
+constexpr int32_t kS_SetSlot = 0x2F;
+constexpr int32_t kS_WindowItems = 0x30;
 constexpr int32_t kS_ConfirmTransaction = 0x32;
 constexpr int32_t kS_PlayerAbilities = 0x39;
 constexpr int32_t kS_TabComplete = 0x3A;
@@ -177,6 +181,52 @@ inline RawPacket build_resource_pack_status(std::string_view hash, int32_t resul
     w.write_string(hash);
     w.write_varint(result);
     return {kC_ResourcePackStatus, std::move(w.buf)};
+}
+
+inline RawPacket build_player_digging(int32_t status, int32_t x, int32_t y, int32_t z, int8_t face) {
+    ByteWriter w;
+    w.write_varint(status);
+    w.write_position(x, y, z);
+    w.write_i8(face);
+    return {kC_PlayerDigging, std::move(w.buf)};
+}
+
+inline RawPacket build_block_placement(int32_t x, int32_t y, int32_t z, int8_t dir,
+                                       const uint8_t* slot_bytes, size_t slot_len,
+                                       int8_t cx = 0, int8_t cy = 0, int8_t cz = 0) {
+    ByteWriter w;
+    w.write_position(x, y, z);
+    w.write_i8(dir);
+    w.write_bytes(slot_bytes, slot_len);
+    w.write_i8(cx);
+    w.write_i8(cy);
+    w.write_i8(cz);
+    return {kC_PlayerBlockPlacement, std::move(w.buf)};
+}
+
+inline RawPacket build_held_item_change(int16_t slot) {
+    ByteWriter w;
+    w.write_i16(slot);
+    return {kC_HeldItemChange, std::move(w.buf)};
+}
+
+inline RawPacket build_close_window(uint8_t window_id) {
+    ByteWriter w;
+    w.write_u8(window_id);
+    return {kC_CloseWindow, std::move(w.buf)};
+}
+
+inline RawPacket build_click_window(uint8_t window_id, int16_t slot, int8_t button,
+                                    int16_t action_num, int8_t mode,
+                                    const uint8_t* slot_bytes, size_t slot_len) {
+    ByteWriter w;
+    w.write_u8(window_id);
+    w.write_i16(slot);
+    w.write_i8(button);
+    w.write_i16(action_num);
+    w.write_i8(mode);
+    w.write_bytes(slot_bytes, slot_len);
+    return {kC_ClickWindow, std::move(w.buf)};
 }
 
 inline RawPacket build_entity_action(int32_t entity_id, int32_t action_id, int32_t jump_boost = 0) {

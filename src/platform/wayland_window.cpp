@@ -74,21 +74,31 @@ void kb_repeat(void*, wl_keyboard*, int32_t, int32_t) {}
 const wl_keyboard_listener kKeyboardListener = {
     kb_keymap, kb_enter, kb_leave, kb_key, kb_mods, kb_repeat};
 
-void ptr_enter(void* data, wl_pointer*, uint32_t serial, wl_surface*, wl_fixed_t, wl_fixed_t) {
-    static_cast<WaylandWindow*>(data)->handle_pointer_enter(serial);
+void ptr_enter(void* data, wl_pointer*, uint32_t serial, wl_surface*, wl_fixed_t sx, wl_fixed_t sy) {
+    static_cast<WaylandWindow*>(data)->handle_pointer_enter(
+        serial, wl_fixed_to_double(sx), wl_fixed_to_double(sy));
 }
 void ptr_leave(void* data, wl_pointer*, uint32_t, wl_surface*) {
     static_cast<WaylandWindow*>(data)->handle_pointer_leave();
 }
-void ptr_motion(void*, wl_pointer*, uint32_t, wl_fixed_t, wl_fixed_t) {}
+void ptr_motion(void* data, wl_pointer*, uint32_t, wl_fixed_t sx, wl_fixed_t sy) {
+    static_cast<WaylandWindow*>(data)->handle_pointer_motion(
+        wl_fixed_to_double(sx), wl_fixed_to_double(sy));
+}
 void ptr_button(void* data, wl_pointer*, uint32_t serial, uint32_t, uint32_t button, uint32_t state) {
     static_cast<WaylandWindow*>(data)->handle_pointer_button(serial, button, state);
 }
-void ptr_axis(void*, wl_pointer*, uint32_t, uint32_t, wl_fixed_t) {}
-void ptr_frame(void*, wl_pointer*) {}
+void ptr_axis(void* data, wl_pointer*, uint32_t, uint32_t axis, wl_fixed_t value) {
+    static_cast<WaylandWindow*>(data)->handle_pointer_axis(axis, wl_fixed_to_double(value));
+}
+void ptr_frame(void* data, wl_pointer*) {
+    static_cast<WaylandWindow*>(data)->handle_pointer_frame();
+}
 void ptr_axis_source(void*, wl_pointer*, uint32_t) {}
 void ptr_axis_stop(void*, wl_pointer*, uint32_t, uint32_t) {}
-void ptr_axis_discrete(void*, wl_pointer*, uint32_t, int32_t) {}
+void ptr_axis_discrete(void* data, wl_pointer*, uint32_t axis, int32_t discrete) {
+    static_cast<WaylandWindow*>(data)->handle_pointer_axis_discrete(axis, discrete);
+}
 const wl_pointer_listener kPointerListener = {
     ptr_enter, ptr_leave, ptr_motion, ptr_button, ptr_axis,
     ptr_frame, ptr_axis_source, ptr_axis_stop, ptr_axis_discrete};
@@ -246,7 +256,7 @@ void WaylandWindow::handle_keyboard_key(uint32_t key, uint32_t state) {
     }
     key_events_.push_back(ev);
 
-    if (pressed && key == KEY_ESC && !chat_open_) {
+    if (pressed && key == KEY_ESC && !chat_open_ && !ui_open_) {
         if (pointer_locked_) {
             unlock_pointer();
         } else {
@@ -261,20 +271,72 @@ void WaylandWindow::handle_keyboard_modifiers(uint32_t depressed, uint32_t latch
     }
 }
 
-void WaylandWindow::handle_pointer_enter(uint32_t serial) {
+static int button_to_idx(uint32_t button) {
+    if (button == BTN_LEFT) return 0;
+    if (button == BTN_RIGHT) return 1;
+    if (button == BTN_MIDDLE) return 2;
+    return -1;
+}
+
+bool WaylandWindow::is_mouse_button_down(uint32_t button) const {
+    const int idx = button_to_idx(button);
+    return idx >= 0 ? mouse_down_[idx] : false;
+}
+
+void WaylandWindow::handle_pointer_enter(uint32_t serial, double sx, double sy) {
     last_pointer_serial_ = serial;
+    cursor_x_ = static_cast<float>(sx);
+    cursor_y_ = static_cast<float>(sy);
     if (pointer_locked_ && pointer_) {
         wl_pointer_set_cursor(pointer_, serial, nullptr, 0, 0);
     }
 }
 
-void WaylandWindow::handle_pointer_leave() {}
+void WaylandWindow::handle_pointer_leave() {
+    std::memset(mouse_down_, 0, sizeof(mouse_down_));
+}
+
+void WaylandWindow::handle_pointer_motion(double sx, double sy) {
+    cursor_x_ = static_cast<float>(sx);
+    cursor_y_ = static_cast<float>(sy);
+}
 
 void WaylandWindow::handle_pointer_button(uint32_t serial, uint32_t button, uint32_t state) {
     last_pointer_serial_ = serial;
-    if (interactive_lock_enabled_ && !chat_open_ && !pointer_locked_ &&
-        button == BTN_LEFT && state == WL_POINTER_BUTTON_STATE_PRESSED) {
+    const bool pressed = (state == WL_POINTER_BUTTON_STATE_PRESSED);
+    const int idx = button_to_idx(button);
+    if (idx >= 0) {
+        mouse_down_[idx] = pressed;
+    }
+    if (interactive_lock_enabled_ && !chat_open_ && !ui_open_ && !pointer_locked_ &&
+        button == BTN_LEFT && pressed) {
         lock_pointer();
+        return;
+    }
+    mouse_events_.push_back(MouseEvent{button, pressed, cursor_x_, cursor_y_});
+}
+
+void WaylandWindow::handle_pointer_axis(uint32_t axis, double value) {
+    if (axis == WL_POINTER_AXIS_VERTICAL_SCROLL) {
+        frame_scroll_cont_ += value;
+    }
+}
+
+void WaylandWindow::handle_pointer_axis_discrete(uint32_t axis, int32_t discrete) {
+    if (axis == WL_POINTER_AXIS_VERTICAL_SCROLL) {
+        frame_scroll_discrete_ += discrete;
+    }
+}
+
+void WaylandWindow::handle_pointer_frame() {
+    if (frame_scroll_discrete_ != 0) {
+        pending_scroll_steps_ += frame_scroll_discrete_;
+        frame_scroll_discrete_ = 0;
+        frame_scroll_cont_ = 0.0;
+    } else if (frame_scroll_cont_ >= 15.0 || frame_scroll_cont_ <= -15.0) {
+        const int steps = static_cast<int>(frame_scroll_cont_ / 15.0);
+        pending_scroll_steps_ += steps;
+        frame_scroll_cont_ -= static_cast<double>(steps) * 15.0;
     }
 }
 

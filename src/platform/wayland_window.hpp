@@ -39,6 +39,13 @@ struct KeyEvent {
     char utf8[8]{};
 };
 
+struct MouseEvent {
+    uint32_t button = 0;  // BTN_LEFT / BTN_RIGHT / BTN_MIDDLE
+    bool pressed = false;
+    float x = 0.0f;
+    float y = 0.0f;
+};
+
 class WaylandWindow {
 public:
     WaylandWindow() = default;
@@ -75,7 +82,23 @@ public:
         out.swap(key_events_);
     }
 
+    void consume_mouse_events(std::vector<MouseEvent>& out) {
+        out.clear();
+        out.swap(mouse_events_);
+    }
+
+    int consume_scroll_steps() {
+        const int s = pending_scroll_steps_;
+        pending_scroll_steps_ = 0;
+        return s;
+    }
+
+    float cursor_x() const { return cursor_x_; }
+    float cursor_y() const { return cursor_y_; }
+    bool is_mouse_button_down(uint32_t button) const;
+
     void set_chat_open(bool open) { chat_open_ = open; }
+    void set_ui_open(bool open) { ui_open_ = open; }
     void lock_pointer();
     void unlock_pointer();
 
@@ -90,9 +113,13 @@ public:
     void handle_keyboard_leave();
     void handle_keyboard_key(uint32_t key, uint32_t state);
     void handle_keyboard_modifiers(uint32_t depressed, uint32_t latched, uint32_t locked, uint32_t group);
-    void handle_pointer_enter(uint32_t serial);
+    void handle_pointer_enter(uint32_t serial, double sx, double sy);
     void handle_pointer_leave();
+    void handle_pointer_motion(double sx, double sy);
     void handle_pointer_button(uint32_t serial, uint32_t button, uint32_t state);
+    void handle_pointer_axis(uint32_t axis, double value);
+    void handle_pointer_axis_discrete(uint32_t axis, int32_t discrete);
+    void handle_pointer_frame();
     void handle_relative_motion(double dx_unaccel, double dy_unaccel);
 
 private:
@@ -133,13 +160,21 @@ private:
     bool interactive_lock_enabled_ = false;
     bool pointer_locked_ = false;
     bool chat_open_ = false;
+    bool ui_open_ = false;
     bool resized_pending_ = false;
     uint32_t last_pointer_serial_ = 0;
 
     double pending_dx_ = 0.0;
     double pending_dy_ = 0.0;
+    float cursor_x_ = 0.0f;
+    float cursor_y_ = 0.0f;
+    bool mouse_down_[8]{};
+    int pending_scroll_steps_ = 0;
+    int frame_scroll_discrete_ = 0;
+    double frame_scroll_cont_ = 0.0;
     bool keys_down_[512]{};
     std::vector<KeyEvent> key_events_;
+    std::vector<MouseEvent> mouse_events_;
 };
 
 }  // namespace ss

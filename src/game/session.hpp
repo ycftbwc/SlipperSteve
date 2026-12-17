@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/config.hpp"
+#include "game/inventory.hpp"
 #include "net/net_client.hpp"
 #include "physics/player_physics.hpp"
 #include "world/chunk_world.hpp"
@@ -32,6 +33,13 @@ public:
     void send_chat(const std::string& msg);
     void request_tab_complete(const std::string& text);
 
+    void select_hotbar_slot(uint8_t slot);
+    void use_held_item();
+    void drop_held_item(bool whole_stack);
+    void open_player_inventory();
+    void close_active_inventory();
+    void click_inventory_slot(int16_t slot, int8_t button, int8_t mode);
+
     void open_chat(const std::string& initial_prefix = "");
     void close_chat();
     void handle_char_input(const char* utf8);
@@ -55,6 +63,7 @@ public:
     int32_t food = 20;
 
     PlayerPhysics physics;
+    InventoryState inv;
 
     uint64_t join_count = 0;
     uint64_t respawn_count = 0;
@@ -62,6 +71,11 @@ public:
     uint64_t setback_count = 0;  // S08 packets received AFTER initial spawn sequence
     uint64_t chat_count = 0;
     uint64_t tx_confirm_count = 0;
+    uint64_t open_window_count = 0;
+    uint64_t close_window_count = 0;
+    uint64_t set_slot_count = 0;
+    uint64_t window_items_count = 0;
+    uint64_t window_click_sent = 0;
     uint64_t ticks_sent = 0;
 
 private:

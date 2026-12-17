@@ -22,6 +22,11 @@ void GameSession::start(const Config& cfg) {
     setback_count = 0;
     chat_count = 0;
     tx_confirm_count = 0;
+    open_window_count = 0;
+    close_window_count = 0;
+    set_slot_count = 0;
+    window_items_count = 0;
+    window_click_sent = 0;
     ticks_sent = 0;
     chat_log_.clear();
     pending_auto_cmds_ = cfg.auto_cmds;
@@ -31,6 +36,7 @@ void GameSession::start(const Config& cfg) {
     last_tick_update_ns_ = 0;
     tick_accum_ns_ = 0;
     physics.reset_spawn(0.0, 64.0, 0.0, 0.0f, 0.0f);
+    inv.reset_all();
 
     net_.start_connect(cfg.connect_host, cfg.connect_port, cfg.username);
 }
@@ -59,6 +65,58 @@ void GameSession::send_chat(const std::string& msg) {
 void GameSession::request_tab_complete(const std::string& text) {
     if (!active_) return;
     net_.send_packet(p47::build_tab_complete(text));
+}
+
+void GameSession::select_hotbar_slot(uint8_t slot) {
+    if (slot >= 9 || slot == inv.selected_hotbar) return;
+    inv.selected_hotbar = slot;
+    if (active_ && net_.stats().state == NetState::Play) {
+        net_.send_packet(p47::build_held_item_change(static_cast<int16_t>(slot)));
+    }
+}
+
+void GameSession::use_held_item() {
+    if (!active_ || net_.stats().state != NetState::Play) return;
+    const std::vector<uint8_t> held_wire = inv.held_item().encode_wire();
+    net_.send_packet(p47::build_block_placement(
+        -1, -1, -1, -1, held_wire.data(), held_wire.size(), 0, 0, 0));
+}
+
+void GameSession::drop_held_item(bool whole_stack) {
+    if (!active_ || net_.stats().state != NetState::Play) return;
+    net_.send_packet(p47::build_player_digging(whole_stack ? 3 : 4, 0, 0, 0, 0));
+    ItemStack& held = inv.player_slots[36u + inv.selected_hotbar];
+    if (!held.empty()) {
+        if (whole_stack || held.count <= 1) held.clear();
+        else held.count = static_cast<int8_t>(held.count - 1);
+    }
+}
+
+void GameSession::open_player_inventory() {
+    if (inv.any_window_open()) return;
+    if (active_ && net_.stats().state == NetState::Play) {
+        net_.send_packet(p47::build_client_status(2));
+    }
+    inv.open_player_inventory();
+}
+
+void GameSession::close_active_inventory() {
+    if (!inv.any_window_open()) return;
+    const uint8_t wid = inv.close_active_window();
+    if (active_ && net_.stats().state == NetState::Play) {
+        net_.send_packet(p47::build_close_window(wid));
+    }
+}
+
+void GameSession::click_inventory_slot(int16_t slot, int8_t button, int8_t mode) {
+    InventoryClickWire w{};
+    if (!inv.click_slot(slot, button, mode, w)) return;
+    if (active_ && net_.stats().state == NetState::Play) {
+        net_.send_packet(p47::build_click_window(
+            w.window_id, w.slot, w.button, w.action_num, w.mode,
+            w.clicked_slot_wire.data(), w.clicked_slot_wire.size()));
+        ++window_click_sent;
+    }
 }
 
 void GameSession::open_chat(const std::string& initial_prefix) {
@@ -120,6 +178,7 @@ void GameSession::handle_packet(const IncomingPacket& pkt, const Config& cfg) {
             physics.reset_spawn(0.0, 64.0, 0.0, 0.0f, 0.0f);
             physics.allow_flying = (gm == 1 || gm == 3);
             physics.is_flying = (gm == 3);
+            inv.reset_all();
             if (on_world_reset_) on_world_reset_();
 
             net_.send_packet(p47::build_custom_payload_brand("vanilla"));
@@ -143,6 +202,7 @@ void GameSession::handle_packet(const IncomingPacket& pkt, const Config& cfg) {
             physics.reset_spawn(0.0, 64.0, 0.0, 0.0f, 0.0f);
             physics.allow_flying = (gm == 1 || gm == 3);
             physics.is_flying = (gm == 3);
+            inv.reset_all();
             if (on_world_reset_) on_world_reset_();
             std::printf("[play] Respawn dim=%d gm=%u level=%s\n", dim, static_cast<unsigned>(gm), lvl.c_str());
             break;
@@ -171,6 +231,61 @@ void GameSession::handle_packet(const IncomingPacket& pkt, const Config& cfg) {
                             static_cast<unsigned long long>(poslook_count),
                             physics.pos_x, physics.pos_y, physics.pos_z, physics.yaw, physics.pitch);
             }
+            break;
+        }
+        case p47::kS_HeldItemSlot: {
+            int8_t slot = 0;
+            if (r.read_i8(slot)) {
+                inv.on_held_item_slot(slot);
+            }
+            break;
+        }
+        case p47::kS_OpenWindow: {
+            uint8_t wid = 0, slot_cnt = 0;
+            std::string type, title_json;
+            if (!r.read_u8(wid) || !r.read_string(type) ||
+                !r.read_string(title_json) || !r.read_u8(slot_cnt)) {
+                return;
+            }
+            if (type == "EntityHorse") {
+                int32_t horse_eid = 0;
+                r.read_i32(horse_eid);
+            }
+            inv.on_open_window(wid, type, title_json, slot_cnt);
+            ++open_window_count;
+            std::printf("[inv] OpenWindow id=%u type=%s slots=%u title=\"%s\"\n",
+                        static_cast<unsigned>(wid), type.c_str(),
+                        static_cast<unsigned>(slot_cnt), inv.container_title.c_str());
+            break;
+        }
+        case p47::kS_CloseWindow: {
+            uint8_t wid = 0;
+            if (r.read_u8(wid)) {
+                inv.on_close_window(wid);
+                ++close_window_count;
+            }
+            break;
+        }
+        case p47::kS_SetSlot: {
+            int8_t wid = 0;
+            int16_t slot = 0;
+            ItemStack item;
+            if (r.read_i8(wid) && r.read_i16(slot) && ItemStack::read_wire(r, item)) {
+                inv.on_set_slot(wid, slot, item);
+                ++set_slot_count;
+            }
+            break;
+        }
+        case p47::kS_WindowItems: {
+            uint8_t wid = 0;
+            int16_t cnt = 0;
+            if (!r.read_u8(wid) || !r.read_i16(cnt) || cnt < 0 || cnt > 512) return;
+            std::vector<ItemStack> items(static_cast<size_t>(cnt));
+            for (int16_t i = 0; i < cnt; ++i) {
+                if (!ItemStack::read_wire(r, items[static_cast<size_t>(i)])) return;
+            }
+            inv.on_window_items(wid, items);
+            ++window_items_count;
             break;
         }
         case p47::kS_EntityVelocity: {
@@ -360,6 +475,14 @@ void GameSession::update(uint64_t now_ns_val, const Config& cfg, const PlayerInp
                     break;
                 default:
                     break;
+            }
+            std::vector<InventoryClickWire> scroller_clicks;
+            inv.flush_item_scroller_tick(cfg, scroller_clicks);
+            for (const auto& w : scroller_clicks) {
+                net_.send_packet(p47::build_click_window(
+                    w.window_id, w.slot, w.button, w.action_num, w.mode,
+                    w.clicked_slot_wire.data(), w.clicked_slot_wire.size()));
+                ++window_click_sent;
             }
             ++ticks_sent;
         }

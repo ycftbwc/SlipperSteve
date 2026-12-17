@@ -3,6 +3,7 @@
 #include "core/clock.hpp"
 #include "core/config.hpp"
 #include "core/types.hpp"
+#include "game/server_list.hpp"
 #include "game/session.hpp"
 #include "platform/wayland_window.hpp"
 #include "render/gl_loader.hpp"
@@ -23,6 +24,108 @@ namespace {
 
 constexpr float kDegToRad = 3.14159265358979323846f / 180.0f;
 
+struct UiSlotRect {
+    int16_t window_slot = -1;
+    float x = 0.0f;
+    float y = 0.0f;
+    float w = 0.0f;
+    float h = 0.0f;
+};
+
+int evdev_digit_hotbar(uint32_t code) {
+    if (code >= KEY_1 && code <= KEY_9) return static_cast<int>(code - KEY_1);
+    return -1;
+}
+
+void build_inventory_layout(const ss::InventoryState& inv, uint32_t win_w, uint32_t win_h,
+                            std::vector<UiSlotRect>& out,
+                            float& panel_x, float& panel_y, float& panel_w, float& panel_h) {
+    out.clear();
+    constexpr float kSlot = 38.0f;
+    constexpr float kGap = 4.0f;
+    constexpr float kStep = kSlot + kGap;
+    constexpr float kPad = 12.0f;
+    constexpr float kHeaderH = 22.0f;
+
+    const int container_rows = (inv.container_window_id != 0)
+        ? std::max(1, (static_cast<int>(inv.container_slot_count) + 8) / 9)
+        : 2;
+    const float sec_gap = 10.0f;
+    panel_w = kPad * 2.0f + 9.0f * kSlot + 8.0f * kGap;
+    panel_h = kPad * 2.0f + kHeaderH +
+              static_cast<float>(container_rows) * kStep + sec_gap +
+              3.0f * kStep + sec_gap + kSlot;
+    panel_x = std::floor((static_cast<float>(win_w) - panel_w) * 0.5f);
+    panel_y = std::floor((static_cast<float>(win_h) - panel_h) * 0.5f);
+
+    float y = panel_y + kPad + kHeaderH;
+    const float x0 = panel_x + kPad;
+
+    if (inv.container_window_id != 0) {
+        const int cs = static_cast<int>(inv.container_slot_count);
+        for (int i = 0; i < cs; ++i) {
+            const int r = i / 9;
+            const int c = i % 9;
+            out.push_back({static_cast<int16_t>(i), x0 + c * kStep, y + r * kStep, kSlot, kSlot});
+        }
+        y += static_cast<float>(container_rows) * kStep + sec_gap;
+        for (int r = 0; r < 3; ++r) {
+            for (int c = 0; c < 9; ++c) {
+                const int16_t slot = static_cast<int16_t>(cs + r * 9 + c);
+                out.push_back({slot, x0 + c * kStep, y + r * kStep, kSlot, kSlot});
+            }
+        }
+        y += 3.0f * kStep + sec_gap;
+        for (int c = 0; c < 9; ++c) {
+            out.push_back({static_cast<int16_t>(cs + 27 + c), x0 + c * kStep, y, kSlot, kSlot});
+        }
+    } else {
+        // Armor (5..8) as 2x2 on left, 2x2 Craft (1..4) + Output (0) on right
+        for (int a = 0; a < 4; ++a) {
+            out.push_back({static_cast<int16_t>(5 + a), x0 + (a % 2) * kStep, y + (a / 2) * kStep, kSlot, kSlot});
+        }
+        out.push_back({1, x0 + 5 * kStep, y, kSlot, kSlot});
+        out.push_back({2, x0 + 6 * kStep, y, kSlot, kSlot});
+        out.push_back({3, x0 + 5 * kStep, y + kStep, kSlot, kSlot});
+        out.push_back({4, x0 + 6 * kStep, y + kStep, kSlot, kSlot});
+        out.push_back({0, x0 + 8 * kStep, y + 0.5f * kStep, kSlot, kSlot});
+        y += 2.0f * kStep + sec_gap;
+        for (int r = 0; r < 3; ++r) {
+            for (int c = 0; c < 9; ++c) {
+                out.push_back({static_cast<int16_t>(9 + r * 9 + c), x0 + c * kStep, y + r * kStep, kSlot, kSlot});
+            }
+        }
+        y += 3.0f * kStep + sec_gap;
+        for (int c = 0; c < 9; ++c) {
+            out.push_back({static_cast<int16_t>(36 + c), x0 + c * kStep, y, kSlot, kSlot});
+        }
+    }
+}
+
+int16_t hit_test_slot(const std::vector<UiSlotRect>& rects, float mx, float my) {
+    for (const UiSlotRect& r : rects) {
+        if (mx >= r.x && mx <= r.x + r.w && my >= r.y && my <= r.y + r.h) {
+            return r.window_slot;
+        }
+    }
+    return -1;
+}
+
+void draw_item_tile(ss::HudRenderer& hud, float x, float y, float sz, const ss::ItemStack& st) {
+    if (st.empty()) return;
+    const ss::ItemMeta meta = ss::item_meta_for(st.id, st.damage);
+    hud.push_rect(x + 4.0f, y + 4.0f, sz - 8.0f, sz - 8.0f, (meta.rgba & 0x00FFFFFFu) | 0xDD000000u);
+    hud.push_text(x + 6.0f, y + 7.0f, 1.0f, 0xFF111111u, meta.tag);
+    hud.push_text(x + 5.0f, y + 6.0f, 1.0f, 0xFFFFFFFFu, meta.tag);
+    if (st.count > 1) {
+        char cb[8];
+        std::snprintf(cb, sizeof(cb), "%d", static_cast<int>(st.count));
+        const float tx = x + sz - 4.0f - static_cast<float>(std::strlen(cb)) * 8.0f;
+        hud.push_text(tx, y + sz - 11.0f, 1.0f, 0xFF000000u, cb);
+        hud.push_text(tx - 1.0f, y + sz - 12.0f, 1.0f, 0xFFFFFF88u, cb);
+    }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -33,13 +136,21 @@ int main(int argc, char** argv) {
         return 0;
     }
 
-    const bool online_mode = !cfg.connect_host.empty();
+    bool online_mode = !cfg.connect_host.empty();
+    const bool streaming_mode = !cfg.benchmark && (online_mode || cfg.start_menu);
     ss::ArenaBuildResult arena;
     ss::BlockPalette palette;
-    if (online_mode) {
+    if (streaming_mode) {
         palette.load_from_local_packs(cfg.pack_dir, cfg.jar_path, cfg.remove_ground_foliage);
     } else {
         arena = ss::build_pvp_arena(cfg.render_distance);
+    }
+
+    std::vector<ss::ServerEntry> servers;
+    const bool servers_dat_ok = ss::load_servers_dat(cfg.servers_dat_path, servers);
+    const size_t servers_dat_count = servers.size();
+    if (servers.empty()) {
+        servers.push_back({"Local Mock 1.8.9", "127.0.0.1", 25565});
     }
 
     ss::WaylandWindow window;
@@ -50,11 +161,11 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    const uint32_t max_sections = online_mode
+    const uint32_t max_sections = streaming_mode
         ? 16384u
         : std::max<uint32_t>(64u, static_cast<uint32_t>(arena.sections.size()) + 64u);
     ss::WorldRenderer renderer;
-    if (!renderer.init(window.width(), window.height(), cfg.render_scale, max_sections, online_mode)) {
+    if (!renderer.init(window.width(), window.height(), cfg.render_scale, max_sections, streaming_mode)) {
         return 1;
     }
 
@@ -64,7 +175,7 @@ int main(int argc, char** argv) {
     }
 
     uint64_t static_quads = arena.quads.size();
-    if (!online_mode) {
+    if (!streaming_mode) {
         renderer.upload_static_world(arena.quads, arena.sections);
         std::vector<ss::PackedQuad>().swap(arena.quads);
         std::vector<ss::SectionMeshInfo>().swap(arena.sections);
@@ -101,8 +212,10 @@ int main(int argc, char** argv) {
     ss::GameSession session;
     std::vector<ss::ChunkWorld::DirtySnapshot> dirty_snaps;
     std::vector<ss::CompletedMesh> done_meshes;
+    bool switcher_open = (cfg.start_menu && !online_mode);
+    int switcher_sel = 0;
 
-    if (online_mode) {
+    if (streaming_mode) {
         mesher.start(&palette, 2);
         session.set_world_callbacks(
             [&]() {
@@ -113,8 +226,23 @@ int main(int argc, char** argv) {
             [&](int32_t id, const uint8_t* data, size_t size) {
                 world.handle_packet(id, data, size);
             });
-        session.start(cfg);
+        if (online_mode) {
+            session.start(cfg);
+        }
     }
+
+    auto connect_to_server = [&](const std::string& host, uint16_t port) {
+        cfg.connect_host = host;
+        cfg.connect_port = port;
+        online_mode = true;
+        switcher_open = false;
+        window.set_ui_open(false);
+        mesher.clear_queues();
+        world.clear();
+        renderer.clear_sections();
+        session.start(cfg);
+        std::printf("[menu] Switching server -> %s:%u\n", host.c_str(), port);
+    };
 
     ss::Vec3 eye{0.0f, 70.0f, -28.0f};
     float yaw_deg = 0.0f;
@@ -129,16 +257,19 @@ int main(int argc, char** argv) {
 
     if (!cfg.json_output) {
         std::printf(
-            "SlipperSteve M3 | user=%s | %ux%u (scale=%.2f) | fullscreen=%d vsync=%d tearing=%d (active=%d) occ=%d\n"
+            "SlipperSteve M5 | user=%s | %ux%u (scale=%.2f) | fullscreen=%d vsync=%d tearing=%d (active=%d) occ=%d | servers_dat=%zu\n"
             "GL: %s | %s | %s\n",
             cfg.username.c_str(), window.width(), window.height(), cfg.render_scale,
             cfg.fullscreen ? 1 : 0, cfg.vsync ? 1 : 0, cfg.tearing ? 1 : 0,
-            window.is_tearing_active() ? 1 : 0, cfg.occlusion_culling ? 1 : 0,
+            window.is_tearing_active() ? 1 : 0, cfg.occlusion_culling ? 1 : 0, servers_dat_count,
             gl_vendor ? gl_vendor : "?", gl_renderer ? gl_renderer : "?", gl_version ? gl_version : "?");
         if (online_mode) {
             std::printf("Connecting to %s:%u | pack_textures=%u | launch=%.2f ms\n",
                         cfg.connect_host.c_str(), cfg.connect_port,
                         palette.loaded_pack_textures, launch_ms);
+        } else if (streaming_mode) {
+            std::printf("Server Switcher ready (%zu entries, F6) | pack_textures=%u | launch=%.2f ms\n",
+                        servers.size(), palette.loaded_pack_textures, launch_ms);
         } else {
             std::printf(
                 "World: chunks=%d (%u non-empty sections, %llu greedy quads, meshed in %.2f ms) | launch=%.2f ms\n",
@@ -164,12 +295,16 @@ int main(int argc, char** argv) {
     double live_gpu_ms = 0.0;
     uint32_t last_draw_calls = 0;
     std::vector<ss::KeyEvent> key_events;
+    std::vector<ss::MouseEvent> mouse_events;
+    std::vector<UiSlotRect> ui_slots;
     int exit_code = 0;
 
     bool toggle_sprint = false;
     ss::PlayerInput live_input{};
     uint64_t auto_walk_start_ns = 0;
     const uint64_t auto_walk_ns = static_cast<uint64_t>(cfg.auto_walk_seconds * 1e9);
+    int auto_menu_stage = 0;
+    uint8_t prev_container_wid = 0;
 
     while (!window.should_close()) {
         const uint64_t t_frame_start = ss::now_ns();
@@ -254,7 +389,31 @@ int main(int argc, char** argv) {
                 };
                 yaw_deg = session.physics.yaw;
                 pitch_deg = session.physics.pitch;
+
+                if (cfg.auto_menu_test) {
+                    if (auto_menu_stage == 0 && session.inv.player_slots[36].id == 345) {
+                        session.select_hotbar_slot(1);
+                        session.select_hotbar_slot(0);
+                        session.use_held_item();
+                        auto_menu_stage = 1;
+                    } else if (auto_menu_stage == 1 && session.inv.container_window_id != 0 &&
+                               session.inv.container_slots.size() > 11u &&
+                               session.inv.container_slots[11].id == 355) {
+                        session.click_inventory_slot(11, 0, 0);
+                        auto_menu_stage = 2;
+                    } else if (auto_menu_stage == 2 && session.respawn_count >= 2 &&
+                               session.inv.container_window_id == 0) {
+                        std::printf("[auto-menu] PASS (held=0->1->0, C08 compass, S2D menu, C0E slot=11, S07 switched)\n");
+                        auto_menu_stage = 3;
+                    }
+                }
             }
+
+            if (session.inv.container_window_id != 0 && prev_container_wid == 0) {
+                window.set_ui_open(true);
+                window.unlock_pointer();
+            }
+            prev_container_wid = session.inv.container_window_id;
         }
 
         if (cfg.auto_quit_seconds > 0.0 && (t_frame_start - t_loop_start) >= auto_quit_ns) {
@@ -269,24 +428,46 @@ int main(int argc, char** argv) {
             eval_bench_camera(static_cast<double>(since_start) * 1e-9, eye, yaw_deg, pitch_deg);
         } else {
             window.consume_key_events(key_events);
+            window.consume_mouse_events(mouse_events);
+            const int scroll_steps = window.consume_scroll_steps();
+            const float mx = window.cursor_x();
+            const float my = window.cursor_y();
+            const bool shift_down = window.is_key_down(KEY_LEFTSHIFT) || window.is_key_down(KEY_RIGHTSHIFT);
+            const bool ctrl_down = window.is_key_down(KEY_LEFTCTRL) || window.is_key_down(KEY_RIGHTCTRL);
+
+            float inv_px = 0.0f, inv_py = 0.0f, inv_pw = 0.0f, inv_ph = 0.0f;
+            if (online_mode && session.inv.any_window_open()) {
+                build_inventory_layout(session.inv, window.width(), window.height(),
+                                       ui_slots, inv_px, inv_py, inv_pw, inv_ph);
+            } else {
+                ui_slots.clear();
+            }
+            const int16_t hovered_slot = ui_slots.empty() ? -1 : hit_test_slot(ui_slots, mx, my);
+
             for (const ss::KeyEvent& ev : key_events) {
                 if (!ev.pressed) continue;
-                if (online_mode && !session.is_chat_open()) {
-                    if (ev.evdev_code == KEY_T) {
-                        session.open_chat("");
-                        window.set_chat_open(true);
-                        window.unlock_pointer();
-                        continue;
-                    } else if (ev.evdev_code == KEY_SLASH) {
-                        session.open_chat("/");
-                        window.set_chat_open(true);
-                        window.unlock_pointer();
-                        continue;
-                    } else if (ev.evdev_code == KEY_F) {
-                        toggle_sprint = !toggle_sprint;
-                        continue;
+
+                if (switcher_open) {
+                    if (ev.evdev_code == KEY_ESC || ev.evdev_code == KEY_F6) {
+                        if (online_mode) switcher_open = false;
+                    } else if (ev.evdev_code == KEY_UP && !servers.empty()) {
+                        switcher_sel = (switcher_sel + static_cast<int>(servers.size()) - 1) % static_cast<int>(servers.size());
+                    } else if (ev.evdev_code == KEY_DOWN && !servers.empty()) {
+                        switcher_sel = (switcher_sel + 1) % static_cast<int>(servers.size());
+                    } else if (ev.evdev_code == KEY_ENTER && !servers.empty()) {
+                        const auto& se = servers[static_cast<size_t>(switcher_sel)];
+                        connect_to_server(se.host, se.port);
+                    } else {
+                        const int d = evdev_digit_hotbar(ev.evdev_code);
+                        if (d >= 0 && static_cast<size_t>(d) < servers.size()) {
+                            const auto& se = servers[static_cast<size_t>(d)];
+                            connect_to_server(se.host, se.port);
+                        }
                     }
-                } else if (online_mode && session.is_chat_open()) {
+                    continue;
+                }
+
+                if (online_mode && session.is_chat_open()) {
                     if (ev.evdev_code == KEY_ESC) {
                         session.close_chat();
                         window.set_chat_open(false);
@@ -300,10 +481,118 @@ int main(int argc, char** argv) {
                     } else {
                         session.handle_char_input(ev.utf8);
                     }
+                    continue;
+                }
+
+                if (online_mode && session.inv.any_window_open()) {
+                    if (ev.evdev_code == KEY_ESC || ev.evdev_code == KEY_E) {
+                        session.close_active_inventory();
+                    } else if (ev.evdev_code == KEY_F6) {
+                        session.close_active_inventory();
+                        switcher_open = true;
+                    } else if (hovered_slot >= 0) {
+                        const int d = evdev_digit_hotbar(ev.evdev_code);
+                        if (d >= 0) {
+                            session.click_inventory_slot(hovered_slot, static_cast<int8_t>(d), 2);
+                        } else if (ev.evdev_code == KEY_Q) {
+                            session.click_inventory_slot(hovered_slot, ctrl_down ? 1 : 0, 4);
+                        }
+                    }
+                    continue;
+                }
+
+                if (ev.evdev_code == KEY_F6) {
+                    switcher_open = !switcher_open;
+                    if (switcher_open) window.unlock_pointer();
+                    continue;
+                }
+
+                if (online_mode) {
+                    if (ev.evdev_code == KEY_T) {
+                        session.open_chat("");
+                        window.set_chat_open(true);
+                        window.unlock_pointer();
+                    } else if (ev.evdev_code == KEY_SLASH) {
+                        session.open_chat("/");
+                        window.set_chat_open(true);
+                        window.unlock_pointer();
+                    } else if (ev.evdev_code == KEY_E) {
+                        session.open_player_inventory();
+                        window.unlock_pointer();
+                    } else if (ev.evdev_code == KEY_Q) {
+                        session.drop_held_item(ctrl_down);
+                    } else if (ev.evdev_code == KEY_F) {
+                        toggle_sprint = !toggle_sprint;
+                    } else {
+                        const int d = evdev_digit_hotbar(ev.evdev_code);
+                        if (d >= 0) session.select_hotbar_slot(static_cast<uint8_t>(d));
+                    }
                 }
             }
 
-            if (!session.is_chat_open()) {
+            if (switcher_open) {
+                const float sw_w = 560.0f;
+                const float sw_h = 340.0f;
+                const float sw_x = std::floor((static_cast<float>(window.width()) - sw_w) * 0.5f);
+                const float sw_y = std::floor((static_cast<float>(window.height()) - sw_h) * 0.5f);
+                for (const ss::MouseEvent& me : mouse_events) {
+                    if (me.pressed && me.button == BTN_LEFT &&
+                        me.x >= sw_x + 12.0f && me.x <= sw_x + sw_w - 12.0f) {
+                        const int row = static_cast<int>((me.y - (sw_y + 42.0f)) / 28.0f);
+                        if (row >= 0 && static_cast<size_t>(row) < std::min<size_t>(servers.size(), 9u)) {
+                            switcher_sel = row;
+                            const auto& se = servers[static_cast<size_t>(row)];
+                            connect_to_server(se.host, se.port);
+                            break;
+                        }
+                    }
+                }
+            } else if (online_mode && session.inv.any_window_open()) {
+                for (const ss::MouseEvent& me : mouse_events) {
+                    if (!me.pressed) {
+                        if (me.button == BTN_LEFT) session.inv.reset_item_scroller_drag();
+                        continue;
+                    }
+                    const int16_t slot = hit_test_slot(ui_slots, me.x, me.y);
+                    const bool inside_panel =
+                        (me.x >= inv_px && me.x <= inv_px + inv_pw &&
+                         me.y >= inv_py && me.y <= inv_py + inv_ph);
+                    if (slot >= 0) {
+                        if (me.button == BTN_LEFT) {
+                            if (shift_down && cfg.item_scroller) {
+                                session.inv.queue_item_scroller_slot(slot);
+                            } else {
+                                session.click_inventory_slot(slot, 0, shift_down ? 1 : 0);
+                            }
+                        } else if (me.button == BTN_RIGHT) {
+                            session.click_inventory_slot(slot, 1, 0);
+                        }
+                    } else if (!inside_panel && (me.button == BTN_LEFT || me.button == BTN_RIGHT)) {
+                        session.click_inventory_slot(-999, me.button == BTN_RIGHT ? 1 : 0, 0);
+                    }
+                }
+                if (cfg.item_scroller && shift_down && window.is_mouse_button_down(BTN_LEFT)) {
+                    if (hovered_slot >= 0) session.inv.queue_item_scroller_slot(hovered_slot);
+                } else {
+                    session.inv.reset_item_scroller_drag();
+                }
+            } else if (online_mode && !session.is_chat_open()) {
+                if (scroll_steps != 0) {
+                    const int next_slot = ((static_cast<int>(session.inv.selected_hotbar) + scroll_steps) % 9 + 9) % 9;
+                    session.select_hotbar_slot(static_cast<uint8_t>(next_slot));
+                }
+                for (const ss::MouseEvent& me : mouse_events) {
+                    if (me.pressed && me.button == BTN_RIGHT) {
+                        session.use_held_item();
+                    }
+                }
+            }
+
+            const bool modal_ui_open = switcher_open || (online_mode && session.inv.any_window_open());
+            window.set_ui_open(modal_ui_open);
+            const bool suppress_world_input = modal_ui_open || (online_mode && session.is_chat_open());
+
+            if (!suppress_world_input) {
                 double raw_dx = 0.0, raw_dy = 0.0;
                 window.consume_mouse_delta(raw_dx, raw_dy);
                 if (raw_dx != 0.0 || raw_dy != 0.0) {
@@ -359,10 +648,12 @@ int main(int argc, char** argv) {
         const ss::RenderFrameMetrics rm = renderer.render_frame(eye, vp, cfg.occlusion_culling);
         if (rm.draw_calls > last_draw_calls) last_draw_calls = rm.draw_calls;
 
-        const bool draw_hud = (!cfg.benchmark || cfg.show_hud_in_bench || online_mode);
+        const bool draw_hud = (!cfg.benchmark || cfg.show_hud_in_bench || online_mode || switcher_open);
         if (draw_hud) {
             hud.begin_frame();
-            hud.push_crosshair(window.width(), window.height());
+            if (!switcher_open && !(online_mode && session.inv.any_window_open())) {
+                hud.push_crosshair(window.width(), window.height());
+            }
 
             char line[224];
             if (online_mode) {
@@ -384,7 +675,7 @@ int main(int argc, char** argv) {
             if (online_mode) {
                 const auto& clog = session.chat_log();
                 const size_t show_n = std::min<size_t>(clog.size(), 10u);
-                const float chat_bottom = static_cast<float>(window.height()) - 38.0f;
+                const float chat_bottom = static_cast<float>(window.height()) - 68.0f;
                 if (show_n > 0) {
                     const float box_h = static_cast<float>(show_n) * 12.0f + 6.0f;
                     hud.push_rect(8.0f, chat_bottom - box_h, 560.0f, box_h, 0x66000000u);
@@ -397,11 +688,99 @@ int main(int argc, char** argv) {
                     }
                 }
                 if (session.is_chat_open()) {
-                    const float iy = static_cast<float>(window.height()) - 28.0f;
+                    const float iy = static_cast<float>(window.height()) - 58.0f;
                     hud.push_rect(8.0f, iy, 560.0f, 20.0f, 0xAA000000u);
                     std::string prompt = "> " + session.chat_input() + "_";
                     if (prompt.size() > 68u) prompt = prompt.substr(prompt.size() - 68u);
                     hud.push_text(12.0f, iy + 6.0f, 1.0f, 0xFF88FF88u, prompt);
+                }
+
+                // Bottom-center 9-slot Hotbar
+                constexpr float kHbSlot = 36.0f;
+                constexpr float kHbGap = 3.0f;
+                const float hb_w = 9.0f * kHbSlot + 8.0f * kHbGap + 8.0f;
+                const float hb_x = std::floor((static_cast<float>(window.width()) - hb_w) * 0.5f);
+                const float hb_y = static_cast<float>(window.height()) - 44.0f;
+                hud.push_rect(hb_x, hb_y - 4.0f, hb_w, kHbSlot + 8.0f, 0xAA101010u);
+                for (int i = 0; i < 9; ++i) {
+                    const float sx = hb_x + 4.0f + static_cast<float>(i) * (kHbSlot + kHbGap);
+                    const bool sel = (i == static_cast<int>(session.inv.selected_hotbar));
+                    if (sel) hud.push_rect(sx - 2.0f, hb_y - 2.0f, kHbSlot + 4.0f, kHbSlot + 4.0f, 0xFFFFFFFFu);
+                    hud.push_rect(sx, hb_y, kHbSlot, kHbSlot, sel ? 0xDD444444u : 0xCC262626u);
+                    draw_item_tile(hud, sx, hb_y, kHbSlot, session.inv.player_slots[static_cast<size_t>(36 + i)]);
+                }
+                const ss::ItemStack& held = session.inv.held_item();
+                if (!held.empty()) {
+                    const std::string lbl = held.label();
+                    const float lw = static_cast<float>(lbl.size()) * 8.0f;
+                    const float lx = std::floor((static_cast<float>(window.width()) - lw) * 0.5f);
+                    hud.push_text(lx, hb_y - 18.0f, 1.0f, 0xFFFFFFFFu, lbl);
+                }
+
+                // Inventory / Chest Container UI overlay
+                if (session.inv.any_window_open()) {
+                    float px = 0.0f, py = 0.0f, pw = 0.0f, ph = 0.0f;
+                    build_inventory_layout(session.inv, window.width(), window.height(),
+                                           ui_slots, px, py, pw, ph);
+                    hud.push_rect(px - 2.0f, py - 2.0f, pw + 4.0f, ph + 4.0f, 0xFFAAAAAAu);
+                    hud.push_rect(px, py, pw, ph, 0xEE222222u);
+                    const std::string title = (session.inv.container_window_id != 0)
+                        ? session.inv.container_title
+                        : std::string("Inventory (Shift+Drag=ItemScroller)");
+                    hud.push_text(px + 12.0f, py + 12.0f, 1.0f, 0xFFFFEE88u, title);
+
+                    const float mx = window.cursor_x();
+                    const float my = window.cursor_y();
+                    const int16_t hov = hit_test_slot(ui_slots, mx, my);
+                    const ss::ItemStack* hov_stack = nullptr;
+                    for (const UiSlotRect& r : ui_slots) {
+                        const bool is_hov = (r.window_slot == hov);
+                        hud.push_rect(r.x, r.y, r.w, r.h, is_hov ? 0xEE585858u : 0xDD383838u);
+                        if (const ss::ItemStack* st = session.inv.view_slot(r.window_slot)) {
+                            draw_item_tile(hud, r.x, r.y, r.w, *st);
+                            if (is_hov && !st->empty()) hov_stack = st;
+                        }
+                    }
+                    if (!session.inv.cursor_item.empty()) {
+                        draw_item_tile(hud, mx - 18.0f, my - 18.0f, 36.0f, session.inv.cursor_item);
+                    } else if (hov_stack) {
+                        const std::string lbl = hov_stack->label();
+                        size_t max_chars = lbl.size();
+                        for (const auto& lr : hov_stack->lore) max_chars = std::max(max_chars, lr.size());
+                        const float tw = static_cast<float>(std::min<size_t>(max_chars, 42u)) * 8.0f + 14.0f;
+                        const float th = static_cast<float>(1 + hov_stack->lore.size()) * 12.0f + 10.0f;
+                        const float tx = std::min(mx + 14.0f, static_cast<float>(window.width()) - tw - 8.0f);
+                        const float ty = std::max(8.0f, my - th - 6.0f);
+                        hud.push_rect(tx, ty, tw, th, 0xEE100820u);
+                        hud.push_text(tx + 7.0f, ty + 6.0f, 1.0f, 0xFF88FF88u, lbl);
+                        for (size_t li = 0; li < hov_stack->lore.size(); ++li) {
+                            std::string_view lsv = hov_stack->lore[li];
+                            if (lsv.size() > 42u) lsv = lsv.substr(0, 42u);
+                            hud.push_text(tx + 7.0f, ty + 18.0f + static_cast<float>(li) * 12.0f, 1.0f, 0xFFCCCCCCu, lsv);
+                        }
+                    }
+                }
+            }
+
+            // F6 Server Switcher panel
+            if (switcher_open) {
+                const float sw_w = 560.0f;
+                const float sw_h = 340.0f;
+                const float sw_x = std::floor((static_cast<float>(window.width()) - sw_w) * 0.5f);
+                const float sw_y = std::floor((static_cast<float>(window.height()) - sw_h) * 0.5f);
+                hud.push_rect(sw_x - 2.0f, sw_y - 2.0f, sw_w + 4.0f, sw_h + 4.0f, 0xFF66AAFFu);
+                hud.push_rect(sw_x, sw_y, sw_w, sw_h, 0xEE141820u);
+                hud.push_text(sw_x + 14.0f, sw_y + 14.0f, 1.0f, 0xFF88CCFFu,
+                              "Server Switcher [F6] (Up/Down+Enter, 1-9, or Click)");
+                const size_t vis_n = std::min<size_t>(servers.size(), 9u);
+                for (size_t i = 0; i < vis_n; ++i) {
+                    const float ry = sw_y + 42.0f + static_cast<float>(i) * 28.0f;
+                    const bool sel = (static_cast<int>(i) == switcher_sel);
+                    hud.push_rect(sw_x + 12.0f, ry, sw_w - 24.0f, 24.0f, sel ? 0xEE2B4870u : 0xCC1E2430u);
+                    char row_txt[160];
+                    std::snprintf(row_txt, sizeof(row_txt), "%zu. %-24.24s  %s:%u",
+                                  i + 1, servers[i].name.c_str(), servers[i].host.c_str(), servers[i].port);
+                    hud.push_text(sw_x + 20.0f, ry + 8.0f, 1.0f, sel ? 0xFFFFFFFFu : 0xFFCCCCCCu, row_txt);
                 }
             }
             hud.end_and_draw(window.width(), window.height());
@@ -436,27 +815,41 @@ int main(int argc, char** argv) {
         }
     }
 
-    if (online_mode) {
+    if (cfg.auto_menu_test && auto_menu_stage != 3) {
+        std::fprintf(stderr, "[auto-menu] FAIL stage=%d\n", auto_menu_stage);
+        exit_code = 2;
+    }
+
+    if (streaming_mode) {
         mesher.stop();
-        const ss::NetStats ns = session.net_stats();
-        std::printf(
-            "[net summary] state=%d (%s) | rx=%llu tx=%llu | keepalives=%llu tx_confirms=%llu | "
-            "joins=%llu respawns=%llu poslooks=%llu setbacks=%llu ticks=%llu chats=%llu | chunks=%zu quads=%llu | pos=(%.2f,%.2f,%.2f)\n",
-            static_cast<int>(ns.state), ns.status_text.c_str(),
-            static_cast<unsigned long long>(ns.rx_packets),
-            static_cast<unsigned long long>(ns.tx_packets),
-            static_cast<unsigned long long>(ns.keepalives_echoed),
-            static_cast<unsigned long long>(session.tx_confirm_count),
-            static_cast<unsigned long long>(session.join_count),
-            static_cast<unsigned long long>(session.respawn_count),
-            static_cast<unsigned long long>(session.poslook_count),
-            static_cast<unsigned long long>(session.setback_count),
-            static_cast<unsigned long long>(session.ticks_sent),
-            static_cast<unsigned long long>(session.chat_count),
-            world.chunk_count(),
-            static_cast<unsigned long long>(renderer.total_quads()),
-            session.physics.pos_x, session.physics.pos_y, session.physics.pos_z);
-        session.stop();
+        if (online_mode) {
+            const ss::NetStats ns = session.net_stats();
+            std::printf(
+                "[net summary] state=%d (%s) | rx=%llu tx=%llu | keepalives=%llu tx_confirms=%llu | "
+                "joins=%llu respawns=%llu poslooks=%llu setbacks=%llu ticks=%llu chats=%llu | "
+                "open_win=%llu set_slot=%llu win_items=%llu clicks=%llu servers_dat=%zu(%d) | "
+                "chunks=%zu quads=%llu | pos=(%.2f,%.2f,%.2f)\n",
+                static_cast<int>(ns.state), ns.status_text.c_str(),
+                static_cast<unsigned long long>(ns.rx_packets),
+                static_cast<unsigned long long>(ns.tx_packets),
+                static_cast<unsigned long long>(ns.keepalives_echoed),
+                static_cast<unsigned long long>(session.tx_confirm_count),
+                static_cast<unsigned long long>(session.join_count),
+                static_cast<unsigned long long>(session.respawn_count),
+                static_cast<unsigned long long>(session.poslook_count),
+                static_cast<unsigned long long>(session.setback_count),
+                static_cast<unsigned long long>(session.ticks_sent),
+                static_cast<unsigned long long>(session.chat_count),
+                static_cast<unsigned long long>(session.open_window_count),
+                static_cast<unsigned long long>(session.set_slot_count),
+                static_cast<unsigned long long>(session.window_items_count),
+                static_cast<unsigned long long>(session.window_click_sent),
+                servers_dat_count, servers_dat_ok ? 1 : 0,
+                world.chunk_count(),
+                static_cast<unsigned long long>(renderer.total_quads()),
+                session.physics.pos_x, session.physics.pos_y, session.physics.pos_z);
+            session.stop();
+        }
     }
 
     if (cfg.benchmark || cfg.auto_quit_seconds > 0.0) {

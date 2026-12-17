@@ -35,6 +35,29 @@ def pack_pos(x: int, y: int, z: int) -> bytes:
     return struct.pack(">Q", v)
 
 
+def _nbt_str(s: str) -> bytes:
+    b = s.encode("utf-8")
+    return struct.pack(">H", len(b)) + b
+
+
+def pack_slot(item_id: int, count: int = 1, damage: int = 0,
+              display_name: str = None, lore=None) -> bytes:
+    if item_id < 0:
+        return struct.pack(">h", -1)
+    head = struct.pack(">hbh", item_id, count, damage)
+    if not display_name and not lore:
+        return head + b"\x00"
+    disp = bytearray()
+    if display_name:
+        disp.extend(b"\x08" + _nbt_str("Name") + _nbt_str(display_name))
+    if lore:
+        disp.extend(b"\x09" + _nbt_str("Lore") + struct.pack(">Bi", 8, len(lore)))
+        for line in lore:
+            disp.extend(_nbt_str(line))
+    root = b"\x0A\x00\x00" + b"\x0A" + _nbt_str("display") + bytes(disp) + b"\x00\x00"
+    return head + root
+
+
 def recv_exact(sock: socket.socket, n: int) -> bytes:
     buf = bytearray()
     while len(buf) < n:
@@ -172,7 +195,11 @@ class ClientSession:
         self.thr = -1
         self.tx_lock = threading.Lock()
         self.alive = True
-        self.stats = {"keepalives": 0, "tx": 0, "flying": 0, "pos_moves": 0, "entity_actions": [], "last_pos": None, "chats": [], "brand": ""}
+        self.stats = {
+            "keepalives": 0, "tx": 0, "flying": 0, "pos_moves": 0,
+            "entity_actions": [], "last_pos": None, "chats": [], "brand": "",
+            "held_changes": [], "uses": 0, "menu_clicks": [], "closes": [], "digs": [],
+        }
 
     def send_packet(self, pid: int, payload: bytes):
         inner = pack_varint(pid) + payload
@@ -240,6 +267,11 @@ class ClientSession:
             self.send_packet(0x08, struct.pack(">dddffB", 0.5, 66.0, -24.5, 0.0, 12.0, 0))
             # Send S32 ConfirmTransaction (unaccepted -> client must reply C0F)
             self.send_packet(0x32, struct.pack(">bhB", 0, 101, 0))
+            # Send hotbar items (Compass "Game Selector" in slot 36, Diamond Sword 37, Gapples 38)
+            self.send_packet(0x09, struct.pack(">b", 0))
+            self.send_packet(0x2F, struct.pack(">bh", 0, 36) + pack_slot(345, 1, 0, "§aGame Selector", ["§7Right-click to open menu"]))
+            self.send_packet(0x2F, struct.pack(">bh", 0, 37) + pack_slot(276, 1, 0, "§bPvP Sword"))
+            self.send_packet(0x2F, struct.pack(">bh", 0, 38) + pack_slot(322, 8, 0, "§eGolden Apple"))
             self.send_chat("Welcome to Mock189! Type /register or /login or /switch.")
 
             def keepalive_loop():
@@ -273,6 +305,33 @@ class ClientSession:
                     self.stats["flying"] += 1
                     x, y, z = struct.unpack(">ddd", pl[:24])
                     self.stats["last_pos"] = (round(x, 2), round(y, 2), round(z, 2))
+                elif pid == 0x07:
+                    st_val, _ = read_varint_buf(pl, 0)
+                    self.stats["digs"].append(st_val)
+                elif pid == 0x08:
+                    self.stats["uses"] += 1
+                    slots = [pack_slot(-1) for _ in range(27)]
+                    slots[11] = pack_slot(355, 1, 14, "§cBedWars", ["§7Click to join Arena-1!"])
+                    slots[15] = pack_slot(368, 1, 0, "§bSkyWars", ["§7Solo Insane"])
+                    self.send_packet(0x2D, b"\x01" + pack_str("minecraft:chest") + pack_str(json.dumps({"text": "Server Menu"})) + b"\x1B")
+                    self.send_packet(0x30, struct.pack(">Bh", 1, len(slots)) + b"".join(slots))
+                elif pid == 0x09:
+                    held = struct.unpack(">h", pl[:2])[0]
+                    self.stats["held_changes"].append(held)
+                elif pid == 0x0D:
+                    self.stats["closes"].append(pl[0])
+                elif pid == 0x0E:
+                    wid, slot, btn, action, mode = struct.unpack(">Bhbhb", pl[:7])
+                    item_id = struct.unpack(">h", pl[7:9])[0]
+                    self.stats["menu_clicks"].append((wid, slot, btn, action, mode, item_id))
+                    if wid == 1 and slot == 11:
+                        self.send_packet(0x2E, struct.pack(">B", 1))
+                        self.send_packet(0x07, struct.pack(">iBB", 1, 0, 0) + pack_str("default"))
+                        self.send_packet(0x07, struct.pack(">iBB", 0, 0, 0) + pack_str("default"))
+                        self.send_packet(0x26, build_map_chunk_bulk_payload(self.radius))
+                        self.send_packet(0x08, struct.pack(">dddffB", 0.5, 68.0, 20.5, 180.0, 10.0, 0))
+                        self.send_packet(0x2F, struct.pack(">bh", 0, 36) + pack_slot(267, 1, 0, "§fArena Sword"))
+                        self.send_chat("Joined BedWars!")
                 elif pid == 0x0B:
                     eid, p2 = read_varint_buf(pl, 0)
                     act, _ = read_varint_buf(pl, p2)

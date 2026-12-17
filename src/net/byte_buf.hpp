@@ -211,7 +211,14 @@ public:
         }
     }
 
-private:
+    bool read_nbt_string(std::string& out) {
+        uint16_t len = 0;
+        if (!read_u16(len) || len > remaining()) return false;
+        out.assign(reinterpret_cast<const char*>(data_ + pos_), len);
+        pos_ += len;
+        return true;
+    }
+
     bool skip_nbt_payload(uint8_t tag_type, int depth) {
         if (depth > 64) return false;
         switch (tag_type) {
@@ -259,6 +266,7 @@ private:
         }
     }
 
+private:
     const uint8_t* data_;
     size_t size_;
     size_t pos_ = 0;

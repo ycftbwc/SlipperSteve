@@ -1,6 +1,8 @@
 #include "core/bench.hpp"
 #include "core/config.hpp"
 #include "core/types.hpp"
+#include "game/inventory.hpp"
+#include "game/server_list.hpp"
 #include "net/byte_buf.hpp"
 #include "net/chat_json.hpp"
 #include "net/packet_framer.hpp"
@@ -457,6 +459,125 @@ void test_physics_and_collisions() {
     std::printf("[PASS] test_physics_and_collisions\n");
 }
 
+void write_nbt_str_raw(ss::ByteWriter& w, std::string_view s) {
+    w.write_u16(static_cast<uint16_t>(s.size()));
+    w.write_bytes(reinterpret_cast<const uint8_t*>(s.data()), s.size());
+}
+
+void test_inventory_and_servers_dat() {
+    // 1. Byte-exact Slot + NBT display.Name & Lore parsing
+    ss::ByteWriter slot_w;
+    slot_w.write_i16(345);
+    slot_w.write_i8(1);
+    slot_w.write_i16(0);
+    slot_w.write_u8(10);  // TAG_Compound root ""
+    write_nbt_str_raw(slot_w, "");
+    slot_w.write_u8(3);   // TAG_Int RepairCost=7 (preserved in raw_nbt)
+    write_nbt_str_raw(slot_w, "RepairCost");
+    slot_w.write_i32(7);
+    slot_w.write_u8(10);  // TAG_Compound display
+    write_nbt_str_raw(slot_w, "display");
+    slot_w.write_u8(8);   // TAG_String Name = "§aGame Selector"
+    write_nbt_str_raw(slot_w, "Name");
+    write_nbt_str_raw(slot_w, "\xC2\xA7" "aGame Selector");
+    slot_w.write_u8(9);   // TAG_List Lore
+    write_nbt_str_raw(slot_w, "Lore");
+    slot_w.write_u8(8);
+    slot_w.write_i32(2);
+    write_nbt_str_raw(slot_w, "\xC2\xA7" "7Line 1");
+    write_nbt_str_raw(slot_w, "Line 2");
+    slot_w.write_u8(0);   // end display
+    slot_w.write_u8(0);   // end root
+
+    ss::ByteReader slot_r(slot_w.buf.data(), slot_w.buf.size());
+    ss::ItemStack parsed;
+    SS_CHECK(ss::ItemStack::read_wire(slot_r, parsed));
+    SS_CHECK(slot_r.remaining() == 0);
+    SS_CHECK(parsed.id == 345 && parsed.count == 1);
+    SS_CHECK(parsed.display_name == "Game Selector");
+    SS_CHECK(parsed.lore.size() == 2 && parsed.lore[0] == "Line 1" && parsed.lore[1] == "Line 2");
+    SS_CHECK(parsed.encode_wire() == slot_w.buf);
+
+    // 2. InventoryState S2D container + S2F player mapping + C0E pre-click Slot wire
+    ss::InventoryState inv;
+    inv.on_open_window(1, "minecraft:chest", "{\"text\":\"Server Menu\"}", 27);
+    SS_CHECK(inv.container_window_id == 1 && inv.container_title == "Server Menu");
+    ss::ItemStack bed;
+    bed.id = 355;
+    bed.count = 1;
+    bed.damage = 14;
+    bed.display_name = "BedWars";
+    inv.on_set_slot(1, 11, bed);
+    inv.on_set_slot(1, 54, parsed);  // slot 54 in 27-slot chest == player hotbar 0 (player_slots[36])
+    SS_CHECK(inv.player_slots[36].id == 345);
+
+    ss::InventoryClickWire click{};
+    SS_CHECK(inv.click_slot(11, 0, 0, click));
+    SS_CHECK(click.window_id == 1 && click.slot == 11 && click.action_num == 1 && click.mode == 0);
+    ss::ByteReader cw_r(click.clicked_slot_wire.data(), click.clicked_slot_wire.size());
+    ss::ItemStack wire_decoded;
+    SS_CHECK(ss::ItemStack::read_wire(cw_r, wire_decoded) && wire_decoded.id == 355);
+    SS_CHECK(inv.cursor_item.id == 355 && inv.container_slots[11].empty());
+
+    // 3. ItemScroller rate-limiting at ticks_per_click = 2
+    inv.reset_all();
+    inv.on_open_window(2, "minecraft:chest", "{\"text\":\"Loot\"}", 27);
+    for (int16_t s = 0; s < 3; ++s) {
+        ss::ItemStack apple;
+        apple.id = 260;
+        apple.count = 4;
+        inv.on_set_slot(2, s, apple);
+        inv.queue_item_scroller_slot(s);
+    }
+    inv.queue_item_scroller_slot(2);  // duplicate ignored
+    SS_CHECK(inv.scroller_queue.size() == 3);
+
+    ss::Config cfg;
+    cfg.item_scroller = true;
+    cfg.item_scroller_ticks_per_click = 2;
+    std::vector<ss::InventoryClickWire> flushed;
+    int total_emitted = 0;
+    for (int tick = 0; tick < 5; ++tick) {
+        inv.flush_item_scroller_tick(cfg, flushed);
+        if (tick % 2 == 0) {
+            SS_CHECK(flushed.size() == 1);
+            SS_CHECK(flushed[0].mode == 1 && flushed[0].slot == tick / 2);
+            ++total_emitted;
+        } else {
+            SS_CHECK(flushed.empty());
+        }
+    }
+    SS_CHECK(total_emitted == 3 && inv.scroller_queue.empty());
+
+    // 4. servers.dat NBT reader
+    ss::ByteWriter sd;
+    sd.write_u8(10);
+    write_nbt_str_raw(sd, "");
+    sd.write_u8(9);
+    write_nbt_str_raw(sd, "servers");
+    sd.write_u8(10);
+    sd.write_i32(2);
+    // Entry 0
+    sd.write_u8(8); write_nbt_str_raw(sd, "name"); write_nbt_str_raw(sd, "\xC2\xA7" "cPika");
+    sd.write_u8(8); write_nbt_str_raw(sd, "ip"); write_nbt_str_raw(sd, "play.pika-network.net");
+    sd.write_u8(8); write_nbt_str_raw(sd, "icon"); write_nbt_str_raw(sd, "ignored_b64");
+    sd.write_u8(0);
+    // Entry 1
+    sd.write_u8(8); write_nbt_str_raw(sd, "name"); write_nbt_str_raw(sd, "Local");
+    sd.write_u8(8); write_nbt_str_raw(sd, "ip"); write_nbt_str_raw(sd, "127.0.0.1:25575");
+    sd.write_u8(0);
+    sd.write_u8(0);  // end root
+
+    std::vector<ss::ServerEntry> servers;
+    SS_CHECK(ss::load_servers_dat_bytes(sd.buf.data(), sd.buf.size(), servers));
+    SS_CHECK(servers.size() == 2);
+    SS_CHECK(servers[0].name == "Pika" && servers[0].host == "play.pika-network.net" && servers[0].port == 25565);
+    SS_CHECK(servers[1].name == "Local" && servers[1].host == "127.0.0.1" && servers[1].port == 25575);
+    SS_CHECK(!ss::load_servers_dat("/nonexistent/slippersteve/servers.dat", servers));
+
+    std::printf("[PASS] test_inventory_and_servers_dat\n");
+}
+
 }  // namespace
 
 int main() {
@@ -468,6 +589,7 @@ int main() {
     test_png_and_palette();
     test_chunk_world_mesher_and_pool();
     test_physics_and_collisions();
-    std::printf("All SlipperSteve M1-M4 tests passed.\n");
+    test_inventory_and_servers_dat();
+    std::printf("All SlipperSteve M1-M5 tests passed.\n");
     return 0;
 }
