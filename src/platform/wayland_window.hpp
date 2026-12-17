@@ -1,0 +1,130 @@
+#pragma once
+
+#include "core/config.hpp"
+
+#include <cstdint>
+
+struct wl_display;
+struct wl_registry;
+struct wl_compositor;
+struct wl_surface;
+struct wl_seat;
+struct wl_keyboard;
+struct wl_pointer;
+struct wl_egl_window;
+struct xdg_wm_base;
+struct xdg_surface;
+struct xdg_toplevel;
+struct zwp_relative_pointer_manager_v1;
+struct zwp_relative_pointer_v1;
+struct zwp_pointer_constraints_v1;
+struct zwp_locked_pointer_v1;
+struct wp_tearing_control_manager_v1;
+struct wp_tearing_control_v1;
+struct xkb_context;
+struct xkb_keymap;
+struct xkb_state;
+
+typedef void* EGLDisplay;
+typedef void* EGLContext;
+typedef void* EGLSurface;
+typedef void* EGLConfig;
+
+namespace ss {
+
+class WaylandWindow {
+public:
+    WaylandWindow() = default;
+    ~WaylandWindow();
+
+    WaylandWindow(const WaylandWindow&) = delete;
+    WaylandWindow& operator=(const WaylandWindow&) = delete;
+
+    bool create(const Config& cfg);
+    void destroy();
+
+    void poll_events();
+    void swap_buffers();
+
+    bool should_close() const { return should_close_; }
+    uint32_t width() const { return fb_width_; }
+    uint32_t height() const { return fb_height_; }
+    bool is_tearing_active() const { return tearing_control_ != nullptr; }
+    bool is_pointer_locked() const { return pointer_locked_; }
+
+    bool is_key_down(uint32_t evdev_code) const {
+        return evdev_code < 512 && keys_down_[evdev_code];
+    }
+
+    void consume_mouse_delta(double& dx, double& dy) {
+        dx = pending_dx_;
+        dy = pending_dy_;
+        pending_dx_ = 0.0;
+        pending_dy_ = 0.0;
+    }
+
+    void lock_pointer();
+    void unlock_pointer();
+
+    // Public callbacks accessed by static Wayland listener trampolines
+    void handle_registry_global(wl_registry* reg, uint32_t name, const char* iface, uint32_t ver);
+    void handle_seat_capabilities(uint32_t caps);
+    void handle_xdg_surface_configure(uint32_t serial);
+    void handle_xdg_toplevel_configure(int32_t w, int32_t h);
+    void handle_xdg_toplevel_close();
+    void handle_keyboard_keymap(uint32_t format, int32_t fd, uint32_t size);
+    void handle_keyboard_enter();
+    void handle_keyboard_leave();
+    void handle_keyboard_key(uint32_t key, uint32_t state);
+    void handle_keyboard_modifiers(uint32_t depressed, uint32_t latched, uint32_t locked, uint32_t group);
+    void handle_pointer_enter(uint32_t serial);
+    void handle_pointer_leave();
+    void handle_pointer_button(uint32_t serial, uint32_t button, uint32_t state);
+    void handle_relative_motion(double dx_unaccel, double dy_unaccel);
+
+private:
+    wl_display* display_ = nullptr;
+    wl_registry* registry_ = nullptr;
+    wl_compositor* compositor_ = nullptr;
+    xdg_wm_base* xdg_wm_base_ = nullptr;
+    wl_seat* seat_ = nullptr;
+    wl_keyboard* keyboard_ = nullptr;
+    wl_pointer* pointer_ = nullptr;
+
+    zwp_relative_pointer_manager_v1* rel_ptr_mgr_ = nullptr;
+    zwp_relative_pointer_v1* rel_ptr_ = nullptr;
+    zwp_pointer_constraints_v1* ptr_constraints_ = nullptr;
+    zwp_locked_pointer_v1* locked_ptr_ = nullptr;
+    wp_tearing_control_manager_v1* tearing_mgr_ = nullptr;
+    wp_tearing_control_v1* tearing_control_ = nullptr;
+
+    wl_surface* surface_ = nullptr;
+    xdg_surface* xdg_surface_ = nullptr;
+    xdg_toplevel* xdg_toplevel_ = nullptr;
+    wl_egl_window* egl_window_ = nullptr;
+
+    EGLDisplay egl_display_ = nullptr;
+    EGLContext egl_context_ = nullptr;
+    EGLSurface egl_surface_ = nullptr;
+
+    xkb_context* xkb_ctx_ = nullptr;
+    xkb_keymap* xkb_keymap_ = nullptr;
+    xkb_state* xkb_state_ = nullptr;
+
+    uint32_t fb_width_ = 1024;
+    uint32_t fb_height_ = 768;
+    int32_t pending_width_ = 0;
+    int32_t pending_height_ = 0;
+    bool configured_ = false;
+    bool should_close_ = false;
+    bool interactive_lock_enabled_ = false;
+    bool pointer_locked_ = false;
+    bool resized_pending_ = false;
+    uint32_t last_pointer_serial_ = 0;
+
+    double pending_dx_ = 0.0;
+    double pending_dy_ = 0.0;
+    bool keys_down_[512]{};
+};
+
+}  // namespace ss
