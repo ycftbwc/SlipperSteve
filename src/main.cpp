@@ -166,6 +166,11 @@ int main(int argc, char** argv) {
     std::vector<ss::KeyEvent> key_events;
     int exit_code = 0;
 
+    bool toggle_sprint = false;
+    ss::PlayerInput live_input{};
+    uint64_t auto_walk_start_ns = 0;
+    const uint64_t auto_walk_ns = static_cast<uint64_t>(cfg.auto_walk_seconds * 1e9);
+
     while (!window.should_close()) {
         const uint64_t t_frame_start = ss::now_ns();
         const double dt_s = static_cast<double>(t_frame_start - t_prev) * 1e-9;
@@ -175,7 +180,29 @@ int main(int argc, char** argv) {
         renderer.resize(window.width(), window.height());
 
         if (online_mode) {
-            session.update(t_frame_start, cfg);
+            if (cfg.auto_walk_seconds > 0.0 && session.has_spawned &&
+                world.find_chunk(static_cast<int32_t>(std::floor(session.physics.pos_x)) >> 4,
+                                 static_cast<int32_t>(std::floor(session.physics.pos_z)) >> 4)) {
+                if (auto_walk_start_ns == 0) auto_walk_start_ns = t_frame_start;
+                const uint64_t aw_el = t_frame_start - auto_walk_start_ns;
+                live_input = ss::PlayerInput{};
+                if (aw_el < auto_walk_ns) {
+                    const double aw_s = static_cast<double>(aw_el) * 1e-9;
+                    if (aw_s < 1.8) {
+                        live_input.forward = true;
+                        live_input.toggle_sprint = true;
+                        live_input.jump = (std::fmod(aw_s, 0.85) < 0.2);
+                    } else if (aw_s < 3.4) {
+                        live_input.forward = true;
+                        live_input.left = true;
+                        live_input.toggle_sprint = true;
+                    } else if (aw_s < 4.8) {
+                        live_input.forward = true;
+                        live_input.sneak = true;
+                    }
+                }
+            }
+            session.update(t_frame_start, cfg, live_input, &world);
             const ss::NetStats nst = session.net_stats();
             if (nst.state == ss::NetState::Failed) {
                 std::fprintf(stderr, "[error] %s\n", nst.status_text.c_str());
@@ -216,13 +243,17 @@ int main(int argc, char** argv) {
             }
 
             if (session.has_spawned) {
-                eye = {
-                    static_cast<float>(session.pos_x),
-                    static_cast<float>(session.pos_y) + 1.62f,
-                    static_cast<float>(session.pos_z),
+                const double alpha = session.tick_alpha();
+                const auto lerp_d = [&](double a, double b) {
+                    return static_cast<float>(a + (b - a) * alpha);
                 };
-                yaw_deg = session.yaw;
-                pitch_deg = session.pitch;
+                eye = {
+                    lerp_d(session.physics.prev_pos_x, session.physics.pos_x),
+                    lerp_d(session.physics.prev_pos_y, session.physics.pos_y) + session.physics.eye_height(),
+                    lerp_d(session.physics.prev_pos_z, session.physics.pos_z),
+                };
+                yaw_deg = session.physics.yaw;
+                pitch_deg = session.physics.pitch;
             }
         }
 
@@ -251,6 +282,9 @@ int main(int argc, char** argv) {
                         window.set_chat_open(true);
                         window.unlock_pointer();
                         continue;
+                    } else if (ev.evdev_code == KEY_F) {
+                        toggle_sprint = !toggle_sprint;
+                        continue;
                     }
                 } else if (online_mode && session.is_chat_open()) {
                     if (ev.evdev_code == KEY_ESC) {
@@ -275,15 +309,28 @@ int main(int argc, char** argv) {
                 if (raw_dx != 0.0 || raw_dy != 0.0) {
                     double dyaw = 0.0, dpitch = 0.0;
                     ss::quantize_vanilla_mouse(raw_dx, raw_dy, cfg.mouse_sensitivity, dyaw, dpitch);
-                    yaw_deg += static_cast<float>(dyaw);
-                    pitch_deg = std::clamp(pitch_deg + static_cast<float>(dpitch), -89.9f, 89.9f);
                     if (online_mode) {
-                        session.yaw = yaw_deg;
-                        session.pitch = pitch_deg;
+                        session.physics.yaw += static_cast<float>(dyaw);
+                        session.physics.pitch = std::clamp(
+                            session.physics.pitch + static_cast<float>(dpitch), -89.9f, 89.9f);
+                        yaw_deg = session.physics.yaw;
+                        pitch_deg = session.physics.pitch;
+                    } else {
+                        yaw_deg += static_cast<float>(dyaw);
+                        pitch_deg = std::clamp(pitch_deg + static_cast<float>(dpitch), -89.9f, 89.9f);
                     }
                 }
 
-                if (!online_mode) {
+                if (online_mode && cfg.auto_walk_seconds <= 0.0) {
+                    live_input.forward = window.is_key_down(KEY_W);
+                    live_input.back = window.is_key_down(KEY_S);
+                    live_input.left = window.is_key_down(KEY_A);
+                    live_input.right = window.is_key_down(KEY_D);
+                    live_input.jump = window.is_key_down(KEY_SPACE);
+                    live_input.sneak = window.is_key_down(KEY_LEFTSHIFT);
+                    live_input.sprint_hold = window.is_key_down(KEY_LEFTCTRL);
+                    live_input.toggle_sprint = toggle_sprint;
+                } else if (!online_mode) {
                     const ss::Vec3 fwd = ss::normalize(ss::mc_look_vector(yaw_deg, 0.0f));
                     const ss::Vec3 right = ss::normalize(ss::cross(fwd, ss::Vec3{0.0f, 1.0f, 0.0f}));
                     ss::Vec3 move{};
@@ -300,6 +347,9 @@ int main(int argc, char** argv) {
                     }
                 }
             } else {
+                if (online_mode && cfg.auto_walk_seconds <= 0.0) {
+                    live_input = ss::PlayerInput{};
+                }
                 double dummy_dx = 0.0, dummy_dy = 0.0;
                 window.consume_mouse_delta(dummy_dx, dummy_dy);
             }
@@ -391,7 +441,7 @@ int main(int argc, char** argv) {
         const ss::NetStats ns = session.net_stats();
         std::printf(
             "[net summary] state=%d (%s) | rx=%llu tx=%llu | keepalives=%llu tx_confirms=%llu | "
-            "joins=%llu respawns=%llu poslooks=%llu ticks=%llu chats=%llu | chunks=%zu quads=%llu\n",
+            "joins=%llu respawns=%llu poslooks=%llu setbacks=%llu ticks=%llu chats=%llu | chunks=%zu quads=%llu | pos=(%.2f,%.2f,%.2f)\n",
             static_cast<int>(ns.state), ns.status_text.c_str(),
             static_cast<unsigned long long>(ns.rx_packets),
             static_cast<unsigned long long>(ns.tx_packets),
@@ -400,10 +450,12 @@ int main(int argc, char** argv) {
             static_cast<unsigned long long>(session.join_count),
             static_cast<unsigned long long>(session.respawn_count),
             static_cast<unsigned long long>(session.poslook_count),
+            static_cast<unsigned long long>(session.setback_count),
             static_cast<unsigned long long>(session.ticks_sent),
             static_cast<unsigned long long>(session.chat_count),
             world.chunk_count(),
-            static_cast<unsigned long long>(renderer.total_quads()));
+            static_cast<unsigned long long>(renderer.total_quads()),
+            session.physics.pos_x, session.physics.pos_y, session.physics.pos_z);
         session.stop();
     }
 

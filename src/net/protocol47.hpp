@@ -33,10 +33,15 @@ constexpr int32_t kS_UpdateHealth = 0x06;
 constexpr int32_t kS_Respawn = 0x07;
 constexpr int32_t kS_PlayerPosLook = 0x08;
 constexpr int32_t kS_HeldItemSlot = 0x09;
+constexpr int32_t kS_EntityVelocity = 0x12;
+constexpr int32_t kS_EntityEffect = 0x1D;
+constexpr int32_t kS_RemoveEntityEffect = 0x1E;
+constexpr int32_t kS_EntityProperties = 0x20;
 constexpr int32_t kS_MapChunk = 0x21;
 constexpr int32_t kS_MultiBlockChange = 0x22;
 constexpr int32_t kS_BlockChange = 0x23;
 constexpr int32_t kS_MapChunkBulk = 0x26;
+constexpr int32_t kS_Explosion = 0x27;
 constexpr int32_t kS_ConfirmTransaction = 0x32;
 constexpr int32_t kS_PlayerAbilities = 0x39;
 constexpr int32_t kS_TabComplete = 0x3A;
@@ -172,6 +177,14 @@ inline RawPacket build_resource_pack_status(std::string_view hash, int32_t resul
     w.write_string(hash);
     w.write_varint(result);
     return {kC_ResourcePackStatus, std::move(w.buf)};
+}
+
+inline RawPacket build_entity_action(int32_t entity_id, int32_t action_id, int32_t jump_boost = 0) {
+    ByteWriter w;
+    w.write_varint(entity_id);
+    w.write_varint(action_id);
+    w.write_varint(jump_boost);
+    return {kC_EntityAction, std::move(w.buf)};
 }
 
 }  // namespace ss::p47

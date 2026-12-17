@@ -4,6 +4,9 @@
 #include "net/byte_buf.hpp"
 #include "net/chat_json.hpp"
 #include "net/packet_framer.hpp"
+#include "physics/collision.hpp"
+#include "physics/math_helper.hpp"
+#include "physics/player_physics.hpp"
 #include "render/frustum.hpp"
 #include "render/greedy_mesher.hpp"
 #include "render/quad_pool.hpp"
@@ -346,6 +349,114 @@ void test_chunk_world_mesher_and_pool() {
     std::printf("[PASS] test_chunk_world_mesher_and_pool\n");
 }
 
+void test_physics_and_collisions() {
+    SS_CHECK(std::abs(ss::mc_sin(0.0f)) < 1e-6f);
+    SS_CHECK(std::abs(ss::mc_cos(0.0f) - 1.0f) < 1e-5f);
+
+    // Collision boxes: fence height 1.5, bottom slab 0.5, snow layer 0 empty
+    std::vector<ss::AABB> boxes;
+    ss::get_block_collision_boxes(0, 64, 0, 85 << 4, nullptr, boxes);
+    SS_CHECK(!boxes.empty() && std::abs(boxes[0].max_y - 65.5) < 1e-9);
+    boxes.clear();
+    ss::get_block_collision_boxes(0, 64, 0, 44 << 4, nullptr, boxes);
+    SS_CHECK(boxes.size() == 1 && std::abs(boxes[0].max_y - 64.5) < 1e-9);
+    boxes.clear();
+    ss::get_block_collision_boxes(0, 64, 0, 78 << 4, nullptr, boxes);
+    SS_CHECK(boxes.empty());
+
+    // Build a 1x1-chunk flat stone floor at y=63 via S21 MapChunk
+    ss::ChunkWorld world;
+    ss::ByteWriter s21;
+    s21.write_i32(0);
+    s21.write_i32(0);
+    s21.write_bool(true);
+    s21.write_u16(1u << 3);  // sy=3 (y=48..63)
+    const int32_t data_len = 8192 + 2048 + 2048 + 256;
+    s21.write_varint(data_len);
+    std::vector<uint8_t> sec(8192, 0);
+    for (int z = 0; z < 16; ++z) {
+        for (int x = 0; x < 16; ++x) {
+            const size_t off = static_cast<size_t>((15 * 16 + z) * 16 + x) * 2u;
+            const uint16_t st = (1 << 4);  // stone at y=63
+            sec[off] = static_cast<uint8_t>(st & 0xFFu);
+            sec[off + 1] = static_cast<uint8_t>(st >> 8);
+        }
+    }
+    s21.write_bytes(sec.data(), sec.size());
+    s21.buf.resize(s21.buf.size() + 2048 + 2048 + 256, 0xFFu);
+    SS_CHECK(world.apply_map_chunk(s21.buf.data(), s21.buf.size()));
+
+    ss::PlayerPhysics p;
+    p.reset_spawn(8.0, 64.0, 8.0, 0.0f, 0.0f);
+    p.on_ground = true;
+
+    // 1. Exact 1.8.9 jump velocity + gravity
+    ss::PlayerInput in{};
+    in.jump = true;
+    p.tick(in, world);
+    SS_CHECK(std::abs(p.motion_y - ((0.41999998688697815 - 0.08) * 0.9800000190734863)) < 1e-7);
+    SS_CHECK(p.pos_y > 64.41 && p.pos_y < 64.43);
+
+    // 2. Fall back to ground and sprint forward -> check C0B + steady sprint speed
+    in = ss::PlayerInput{};
+    for (int t = 0; t < 20; ++t) p.tick(in, world);
+    SS_CHECK(p.on_ground && std::abs(p.pos_y - 64.0) < 1e-6);
+
+    p.reset_packet_tracker();
+    in.forward = true;
+    in.sprint_hold = true;
+    for (int t = 0; t < 15; ++t) p.tick(in, world);
+    const double step_z = p.pos_z - p.prev_pos_z;
+    SS_CHECK(p.is_sprinting && step_z > 0.25 && step_z < 0.30);
+
+    const ss::MotionPacketOut mp = p.build_walking_packet();
+    SS_CHECK(mp.send_sprint_change && mp.sprint_state);
+    SS_CHECK(mp.motion_type == ss::MotionPacketOut::POSITION);
+
+    // Duplicate look check: zero change must emit FLYING, never LOOK
+    const ss::MotionPacketOut mp_idle = p.build_walking_packet();
+    SS_CHECK(mp_idle.motion_type == ss::MotionPacketOut::FLYING);
+
+    // 3. Step-up 0.5 slab + blocked by 1.5 fence
+    ss::ByteWriter bc;
+    bc.write_position(8, 64, 14);
+    bc.write_varint(44 << 4);  // bottom stone slab
+    SS_CHECK(world.apply_block_change(bc.buf.data(), bc.buf.size()));
+    p.reset_spawn(8.5, 64.0, 13.3, 0.0f, 0.0f);
+    p.on_ground = true;
+    in = ss::PlayerInput{};
+    in.forward = true;
+    for (int t = 0; t < 8; ++t) p.tick(in, world);
+    SS_CHECK(std::abs(p.pos_y - 64.5) < 1e-6);
+
+    // Fence at z=15 blocks stepping over (height 1.5 > stepHeight 0.6)
+    ss::ByteWriter fbc;
+    fbc.write_position(8, 64, 15);
+    fbc.write_varint(85 << 4);
+    SS_CHECK(world.apply_block_change(fbc.buf.data(), fbc.buf.size()));
+    p.reset_spawn(8.5, 64.0, 14.2, 0.0f, 0.0f);
+    p.on_ground = true;
+    for (int t = 0; t < 15; ++t) p.tick(in, world);
+    SS_CHECK(p.pos_z < 15.0 && p.pos_y < 64.1);
+
+    // 4. Sneak edge-clamp prevents falling off chunk edge at z=16
+    p.reset_spawn(8.5, 64.0, 15.5, 0.0f, 0.0f);
+    p.on_ground = true;
+    in = ss::PlayerInput{};
+    in.forward = true;
+    in.sneak = true;
+    for (int t = 0; t < 30; ++t) p.tick(in, world);
+    SS_CHECK(p.pos_y == 64.0 && p.pos_z <= 16.35);
+
+    // 5. S12 velocity & S08 zeroing
+    p.apply_velocity(4000, 3200, -4000);
+    SS_CHECK(std::abs(p.motion_x - 0.5) < 1e-9 && std::abs(p.motion_y - 0.4) < 1e-9);
+    p.apply_pos_look(1.0, 70.0, 2.0, 90.0f, 0.0f, 0x00);
+    SS_CHECK(p.motion_x == 0.0 && p.motion_y == 0.0 && p.motion_z == 0.0);
+
+    std::printf("[PASS] test_physics_and_collisions\n");
+}
+
 }  // namespace
 
 int main() {
@@ -356,6 +467,7 @@ int main() {
     test_protocol47_codec_and_framer();
     test_png_and_palette();
     test_chunk_world_mesher_and_pool();
-    std::printf("All SlipperSteve M1/M2/M3 tests passed.\n");
+    test_physics_and_collisions();
+    std::printf("All SlipperSteve M1-M4 tests passed.\n");
     return 0;
 }

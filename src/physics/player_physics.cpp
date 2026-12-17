@@ -1,0 +1,489 @@
+#include "physics/player_physics.hpp"
+#include "net/byte_buf.hpp"
+#include "physics/math_helper.hpp"
+
+#include <algorithm>
+#include <cmath>
+
+namespace ss {
+
+void PlayerPhysics::reset_spawn(double x, double y, double z, float y_deg, float p_deg) {
+    pos_x = prev_pos_x = x;
+    pos_y = prev_pos_y = y;
+    pos_z = prev_pos_z = z;
+    yaw = y_deg;
+    pitch = p_deg;
+    motion_x = motion_y = motion_z = 0.0;
+    on_ground = false;
+    is_collided_horiz = false;
+    is_collided_vert = false;
+    is_sprinting = false;
+    is_sneaking = false;
+    in_water = in_lava = in_web = false;
+    jump_ticks = 0;
+    reset_packet_tracker();
+}
+
+void PlayerPhysics::apply_pos_look(double x, double y, double z, float y_deg, float p_deg, uint8_t flags) {
+    if (flags & 0x01u) pos_x += x; else { pos_x = x; motion_x = 0.0; }
+    if (flags & 0x02u) pos_y += y; else { pos_y = y; motion_y = 0.0; }
+    if (flags & 0x04u) pos_z += z; else { pos_z = z; motion_z = 0.0; }
+    if (flags & 0x08u) yaw += y_deg; else yaw = y_deg;
+    if (flags & 0x10u) pitch += p_deg; else pitch = p_deg;
+
+    prev_pos_x = pos_x;
+    prev_pos_y = pos_y;
+    prev_pos_z = pos_z;
+    on_ground = false;
+    reset_packet_tracker();
+}
+
+void PlayerPhysics::apply_velocity(int16_t vx, int16_t vy, int16_t vz) {
+    motion_x = static_cast<double>(vx) / 8000.0;
+    motion_y = static_cast<double>(vy) / 8000.0;
+    motion_z = static_cast<double>(vz) / 8000.0;
+}
+
+void PlayerPhysics::apply_explosion_motion(float mx, float my, float mz) {
+    motion_x += static_cast<double>(mx);
+    motion_y += static_cast<double>(my);
+    motion_z += static_cast<double>(mz);
+}
+
+void PlayerPhysics::apply_abilities(int8_t flags, float f_speed, float w_speed) {
+    is_flying = (flags & 0x02) != 0;
+    allow_flying = (flags & 0x04) != 0;
+    fly_speed = f_speed;
+    base_move_speed = static_cast<double>(w_speed);
+}
+
+void PlayerPhysics::apply_attributes_packet(const uint8_t* data, size_t size, int32_t self_eid) {
+    ByteReader r(data, size);
+    int32_t eid = 0;
+    int32_t prop_cnt = 0;
+    if (!r.read_i32(eid) || eid != self_eid || !r.read_i32(prop_cnt) || prop_cnt < 0 || prop_cnt > 64) {
+        return;
+    }
+    for (int32_t i = 0; i < prop_cnt; ++i) {
+        std::string key;
+        double base_val = 0.0;
+        int32_t mod_cnt = 0;
+        if (!r.read_string(key) || !r.read_f64(base_val) || !r.read_varint(mod_cnt) ||
+            mod_cnt < 0 || mod_cnt > 128) {
+            return;
+        }
+        double add = 0.0;
+        double mul_base = 1.0;
+        double mul_total = 1.0;
+        for (int32_t m = 0; m < mod_cnt; ++m) {
+            uint64_t uuid_hi = 0, uuid_lo = 0;
+            double amount = 0.0;
+            int8_t op = 0;
+            if (!r.read_u64(uuid_hi) || !r.read_u64(uuid_lo) || !r.read_f64(amount) || !r.read_i8(op)) {
+                return;
+            }
+            // Ignore vanilla sprint modifier UUID (662a6b8d-da3e-4c1c-8813-96ea6097278d)
+            const bool is_sprint_mod =
+                (uuid_hi == 0x662a6b8dda3e4c1cULL && uuid_lo == 0x881396ea6097278dULL);
+            if (is_sprint_mod) continue;
+            if (op == 0) add += amount;
+            else if (op == 1) mul_base += amount;
+            else if (op == 2) mul_total *= (1.0 + amount);
+        }
+        if (key == "generic.movementSpeed") {
+            base_move_speed = (base_val + add) * mul_base * mul_total;
+        }
+    }
+}
+
+void PlayerPhysics::reset_packet_tracker() {
+    last_reported_x_ = pos_x;
+    last_reported_y_ = pos_y;
+    last_reported_z_ = pos_z;
+    last_reported_yaw_ = yaw;
+    last_reported_pitch_ = pitch;
+    pos_update_ticks_ = 0;
+}
+
+void PlayerPhysics::move_flying(float strafe, float forward, float friction) {
+    float f = strafe * strafe + forward * forward;
+    if (f >= 1.0E-4f) {
+        f = std::sqrt(f);
+        if (f < 1.0f) f = 1.0f;
+        f = friction / f;
+        strafe *= f;
+        forward *= f;
+        const float sin_y = mc_sin(yaw * 3.1415927f / 180.0f);
+        const float cos_y = mc_cos(yaw * 3.1415927f / 180.0f);
+        motion_x += static_cast<double>(strafe * cos_y - forward * sin_y);
+        motion_z += static_cast<double>(forward * cos_y + strafe * sin_y);
+    }
+}
+
+bool PlayerPhysics::is_on_ladder(const ChunkWorld& world) const {
+    const int x = mc_floor_double(pos_x);
+    const int y = mc_floor_double(pos_y);
+    const int z = mc_floor_double(pos_z);
+    return is_block_ladder(world.get_block_state(x, y, z)) ||
+           is_block_ladder(world.get_block_state(x, y + 1, z));
+}
+
+void PlayerPhysics::update_fluid_flags(const ChunkWorld& world) {
+    in_water = false;
+    in_lava = false;
+    in_web = false;
+    const AABB bb = bounding_box();
+    const int x0 = mc_floor_double(bb.min_x + 0.001);
+    const int x1 = mc_floor_double(bb.max_x - 0.001);
+    const int y0 = mc_floor_double(bb.min_y + 0.001);
+    const int y1 = mc_floor_double(bb.max_y - 0.001);
+    const int z0 = mc_floor_double(bb.min_z + 0.001);
+    const int z1 = mc_floor_double(bb.max_z - 0.001);
+
+    for (int wx = x0; wx <= x1; ++wx) {
+        for (int wy = y0; wy <= y1; ++wy) {
+            for (int wz = z0; wz <= z1; ++wz) {
+                const uint16_t id = world.get_block_state(wx, wy, wz) >> 4;
+                if (id == 8 || id == 9) in_water = true;
+                else if (id == 10 || id == 11) in_lava = true;
+                else if (id == 30) in_web = true;
+            }
+        }
+    }
+}
+
+void PlayerPhysics::move_entity(double dx, double dy, double dz, const ChunkWorld& world) {
+    if (in_web) {
+        in_web = false;
+        dx *= 0.25;
+        dy *= 0.05000000074505806;
+        dz *= 0.25;
+        motion_x = 0.0;
+        motion_y = 0.0;
+        motion_z = 0.0;
+    }
+
+    double orig_x = dx;
+    const double orig_y = dy;
+    double orig_z = dz;
+
+    const bool sneak_edge_clamp = on_ground && is_sneaking;
+    if (sneak_edge_clamp) {
+        const double step = 0.05;
+        AABB bb_cur = bounding_box();
+        while (dx != 0.0) {
+            collect_colliding_boxes(world, bb_cur.offset(dx, -1.0, 0.0), box_scratch_);
+            if (!box_scratch_.empty()) break;
+            if (dx < step && dx >= -step) dx = 0.0;
+            else if (dx > 0.0) dx -= step;
+            else dx += step;
+            orig_x = dx;
+        }
+        while (dz != 0.0) {
+            collect_colliding_boxes(world, bb_cur.offset(0.0, -1.0, dz), box_scratch_);
+            if (!box_scratch_.empty()) break;
+            if (dz < step && dz >= -step) dz = 0.0;
+            else if (dz > 0.0) dz -= step;
+            else dz += step;
+            orig_z = dz;
+        }
+        while (dx != 0.0 && dz != 0.0) {
+            collect_colliding_boxes(world, bb_cur.offset(dx, -1.0, dz), box_scratch_);
+            if (!box_scratch_.empty()) break;
+            if (dx < step && dx >= -step) dx = 0.0;
+            else if (dx > 0.0) dx -= step;
+            else dx += step;
+            orig_x = dx;
+            if (dz < step && dz >= -step) dz = 0.0;
+            else if (dz > 0.0) dz -= step;
+            else dz += step;
+            orig_z = dz;
+        }
+    }
+
+    const AABB start_bb = bounding_box();
+    collect_colliding_boxes(world, start_bb.add_coord(dx, dy, dz), box_scratch_);
+
+    AABB bb = start_bb;
+    for (const AABB& b : box_scratch_) {
+        dy = b.calculate_y_offset(bb, dy);
+    }
+    bb = bb.offset(0.0, dy, 0.0);
+
+    for (const AABB& b : box_scratch_) {
+        dx = b.calculate_x_offset(bb, dx);
+    }
+    bb = bb.offset(dx, 0.0, 0.0);
+
+    for (const AABB& b : box_scratch_) {
+        dz = b.calculate_z_offset(bb, dz);
+    }
+    bb = bb.offset(0.0, 0.0, dz);
+
+    const bool was_on_ground = on_ground || (orig_y != dy && orig_y < 0.0);
+    if (kStepHeight > 0.0 && was_on_ground && (orig_x != dx || orig_z != dz)) {
+        const double saved_dx = dx;
+        const double saved_dy = dy;
+        const double saved_dz = dz;
+        const AABB saved_bb = bb;
+
+        AABB step_bb = start_bb;
+        double step_dy = kStepHeight;
+        collect_colliding_boxes(world, start_bb.add_coord(orig_x, step_dy, orig_z), box_scratch_);
+        for (const AABB& b : box_scratch_) step_dy = b.calculate_y_offset(step_bb, step_dy);
+        step_bb = step_bb.offset(0.0, step_dy, 0.0);
+
+        double step_dx = orig_x;
+        for (const AABB& b : box_scratch_) step_dx = b.calculate_x_offset(step_bb, step_dx);
+        step_bb = step_bb.offset(step_dx, 0.0, 0.0);
+
+        double step_dz = orig_z;
+        for (const AABB& b : box_scratch_) step_dz = b.calculate_z_offset(step_bb, step_dz);
+        step_bb = step_bb.offset(0.0, 0.0, step_dz);
+
+        double down_dy = -step_dy;
+        for (const AABB& b : box_scratch_) down_dy = b.calculate_y_offset(step_bb, down_dy);
+        step_bb = step_bb.offset(0.0, down_dy, 0.0);
+
+        if (saved_dx * saved_dx + saved_dz * saved_dz < step_dx * step_dx + step_dz * step_dz) {
+            bb = step_bb;
+            dx = step_dx;
+            dy = step_dy + down_dy;
+            dz = step_dz;
+        } else {
+            bb = saved_bb;
+            dx = saved_dx;
+            dy = saved_dy;
+            dz = saved_dz;
+        }
+    }
+
+    pos_x = (bb.min_x + bb.max_x) * 0.5;
+    pos_y = bb.min_y;
+    pos_z = (bb.min_z + bb.max_z) * 0.5;
+
+    is_collided_horiz = (orig_x != dx) || (orig_z != dz);
+    is_collided_vert = (orig_y != dy);
+    on_ground = is_collided_vert && (orig_y < 0.0);
+
+    if (orig_x != dx) motion_x = 0.0;
+    if (orig_z != dz) motion_z = 0.0;
+
+    if (orig_y != dy) {
+        const uint16_t land_id = world.get_block_state(
+            mc_floor_double(pos_x), mc_floor_double(pos_y - 0.2), mc_floor_double(pos_z)) >> 4;
+        if (land_id == 165 && !is_sneaking && orig_y < 0.0) {
+            motion_y = -motion_y;
+        } else {
+            motion_y = 0.0;
+        }
+    }
+
+    // Soul sand slow-down
+    const uint16_t under_id = world.get_block_state(
+        mc_floor_double(pos_x), mc_floor_double(pos_y - 0.001), mc_floor_double(pos_z)) >> 4;
+    if (under_id == 88) {
+        motion_x *= 0.4;
+        motion_z *= 0.4;
+    }
+}
+
+void PlayerPhysics::move_entity_with_heading(float strafe, float forward, const ChunkWorld& world) {
+    if (in_water) {
+        move_flying(strafe, forward, 0.02f);
+        move_entity(motion_x, motion_y, motion_z, world);
+        motion_x *= 0.800000011920929;
+        motion_y *= 0.800000011920929;
+        motion_z *= 0.800000011920929;
+        motion_y -= 0.02;
+        return;
+    }
+    if (in_lava) {
+        move_flying(strafe, forward, 0.02f);
+        move_entity(motion_x, motion_y, motion_z, world);
+        motion_x *= 0.5;
+        motion_y *= 0.5;
+        motion_z *= 0.5;
+        motion_y -= 0.02;
+        return;
+    }
+
+    float slipperiness = 0.91f;
+    if (on_ground) {
+        const uint16_t ground_st = world.get_block_state(
+            mc_floor_double(pos_x), mc_floor_double(pos_y) - 1, mc_floor_double(pos_z));
+        slipperiness = block_slipperiness(ground_st) * 0.91f;
+    }
+
+    const float accel_base = 0.16277136f / (slipperiness * slipperiness * slipperiness);
+    const float ai_speed_base = static_cast<float>(base_move_speed) *
+        (speed_amp >= 0 ? (1.0f + 0.2f * static_cast<float>(speed_amp + 1)) : 1.0f) *
+        (slowness_amp >= 0 ? std::max(0.0f, 1.0f - 0.15f * static_cast<float>(slowness_amp + 1)) : 1.0f);
+    const float ai_speed = static_cast<float>(static_cast<double>(ai_speed_base) * (is_sprinting ? 1.3 : 1.0));
+    const float jump_factor = is_flying
+        ? (fly_speed * (is_sprinting ? 2.0f : 1.0f))
+        : (is_sprinting ? 0.026f : 0.02f);
+    const float move_factor = on_ground ? (ai_speed * accel_base) : jump_factor;
+
+    move_flying(strafe, forward, move_factor);
+
+    // Recalculate slipperiness as in vanilla moveEntityWithHeading
+    slipperiness = 0.91f;
+    if (on_ground) {
+        const uint16_t ground_st = world.get_block_state(
+            mc_floor_double(pos_x), mc_floor_double(pos_y) - 1, mc_floor_double(pos_z));
+        slipperiness = block_slipperiness(ground_st) * 0.91f;
+    }
+
+    if (is_on_ladder(world)) {
+        const float max_v = 0.15f;
+        motion_x = std::clamp(motion_x, static_cast<double>(-max_v), static_cast<double>(max_v));
+        motion_z = std::clamp(motion_z, static_cast<double>(-max_v), static_cast<double>(max_v));
+        if (motion_y < -0.15) motion_y = -0.15;
+        if (is_sneaking && motion_y < 0.0) motion_y = 0.0;
+    }
+
+    move_entity(motion_x, motion_y, motion_z, world);
+
+    if (is_collided_horiz && is_on_ladder(world)) {
+        motion_y = 0.2;
+    }
+
+    motion_y -= 0.08;
+    motion_y *= 0.9800000190734863;
+    motion_x *= static_cast<double>(slipperiness);
+    motion_z *= static_cast<double>(slipperiness);
+}
+
+void PlayerPhysics::tick(const PlayerInput& in, const ChunkWorld& world) {
+    prev_pos_x = pos_x;
+    prev_pos_y = pos_y;
+    prev_pos_z = pos_z;
+
+    // Vanilla world.isBlockLoaded guard: freeze until containing chunk arrives
+    if (!world.find_chunk(mc_floor_double(pos_x) >> 4, mc_floor_double(pos_z) >> 4)) {
+        return;
+    }
+
+    update_fluid_flags(world);
+
+    float forward = 0.0f;
+    float strafe = 0.0f;
+    if (in.forward) forward += 1.0f;
+    if (in.back) forward -= 1.0f;
+    if (in.left) strafe += 1.0f;
+    if (in.right) strafe -= 1.0f;
+
+    forward *= 0.98f;
+    strafe *= 0.98f;
+
+    is_sneaking = in.sneak && !is_flying;
+    if (is_sneaking) {
+        strafe *= 0.3f;
+        forward *= 0.3f;
+    }
+    if (in.using_item) {
+        strafe *= 0.2f;
+        forward *= 0.2f;
+    }
+
+    const bool want_sprint = in.sprint_hold || in.toggle_sprint;
+    const bool can_sprint = !is_sneaking && !in.using_item &&
+                            forward >= 0.8f && (food > 6 || allow_flying) &&
+                            !in_water && !is_collided_horiz;
+    is_sprinting = want_sprint && can_sprint;
+
+    if (jump_ticks > 0) --jump_ticks;
+
+    if (is_flying) {
+        int fly_vert = 0;
+        if (in.sneak) { --fly_vert; motion_y -= static_cast<double>(fly_speed * 3.0f); }
+        if (in.jump)  { ++fly_vert; motion_y += static_cast<double>(fly_speed * 3.0f); }
+        (void)fly_vert;
+    } else if (in.jump) {
+        if (in_water || in_lava) {
+            motion_y += 0.03999999910593033;
+        } else if (on_ground && jump_ticks == 0) {
+            motion_y = 0.41999998688697815;
+            if (jump_boost_amp >= 0) {
+                motion_y += static_cast<double>(jump_boost_amp + 1) * 0.1;
+            }
+            if (is_sprinting) {
+                const float rad = yaw * 0.017453292f;
+                motion_x -= static_cast<double>(mc_sin(rad) * 0.2f);
+                motion_z += static_cast<double>(mc_cos(rad) * 0.2f);
+            }
+            jump_ticks = 10;
+        }
+    } else {
+        jump_ticks = 0;
+    }
+
+    if (std::abs(motion_x) < 0.005) motion_x = 0.0;
+    if (std::abs(motion_y) < 0.005) motion_y = 0.0;
+    if (std::abs(motion_z) < 0.005) motion_z = 0.0;
+
+    if (is_flying) {
+        const double saved_my = motion_y;
+        move_entity_with_heading(strafe, forward, world);
+        motion_y = saved_my * 0.6;
+        if (on_ground && saved_my < 0.0) motion_y = 0.0;
+    } else {
+        move_entity_with_heading(strafe, forward, world);
+    }
+}
+
+MotionPacketOut PlayerPhysics::build_walking_packet() {
+    MotionPacketOut out{};
+    if (is_sprinting != server_sprint_state_) {
+        out.send_sprint_change = true;
+        out.sprint_state = is_sprinting;
+        server_sprint_state_ = is_sprinting;
+    }
+    if (is_sneaking != server_sneak_state_) {
+        out.send_sneak_change = true;
+        out.sneak_state = is_sneaking;
+        server_sneak_state_ = is_sneaking;
+    }
+
+    const double dx = pos_x - last_reported_x_;
+    const double dy = pos_y - last_reported_y_;
+    const double dz = pos_z - last_reported_z_;
+    const float dyaw = yaw - last_reported_yaw_;
+    const float dpitch = pitch - last_reported_pitch_;
+
+    ++pos_update_ticks_;
+    const bool moved = (dx * dx + dy * dy + dz * dz > 9.0E-4) || (pos_update_ticks_ >= 20);
+    const bool rotated = (dyaw != 0.0f) || (dpitch != 0.0f);
+
+    out.x = pos_x;
+    out.y = pos_y;
+    out.z = pos_z;
+    out.yaw = yaw;
+    out.pitch = pitch;
+    out.on_ground = on_ground;
+
+    if (moved && rotated) {
+        out.motion_type = MotionPacketOut::POS_LOOK;
+    } else if (moved) {
+        out.motion_type = MotionPacketOut::POSITION;
+    } else if (rotated) {
+        out.motion_type = MotionPacketOut::LOOK;
+    } else {
+        out.motion_type = MotionPacketOut::FLYING;
+    }
+
+    if (moved) {
+        last_reported_x_ = pos_x;
+        last_reported_y_ = pos_y;
+        last_reported_z_ = pos_z;
+        pos_update_ticks_ = 0;
+    }
+    if (rotated) {
+        last_reported_yaw_ = yaw;
+        last_reported_pitch_ = pitch;
+    }
+    return out;
+}
+
+}  // namespace ss

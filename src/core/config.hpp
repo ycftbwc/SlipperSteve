@@ -50,10 +50,11 @@ struct Config {
     bool occlusion_culling = true;
     bool show_hud_in_bench = false;
 
-    // Benchmark options
+    // Benchmark & test automation options
     bool benchmark = false;
     double bench_seconds = 5.0;
     double bench_warmup_seconds = 0.5;
+    double auto_walk_seconds = 0.0;
     bool json_output = false;
 };
 
@@ -131,6 +132,7 @@ inline bool parse_cli(int argc, char** argv, Config& cfg) {
                 "  --connect HOST[:PORT] Connect to a 1.8.9 server (offline login)\n"
                 "  --cmd STRING          Send chat/command after joining (repeatable)\n"
                 "  --auto-quit N         Exit cleanly after N seconds\n"
+                "  --auto-walk N         Run automated walk/sprint/jump/sneak test for N sec\n"
                 "  --pack-dir PATH       Directory with local resource packs\n"
                 "  --jar-path PATH       Path to local 1.8.9 client jar\n"
                 "  --no-occlusion        Disable section BFS occlusion culling\n"
@@ -214,6 +216,10 @@ inline bool parse_cli(int argc, char** argv, Config& cfg) {
             const char* v = need_val(a);
             if (!v) return false;
             cfg.auto_quit_seconds = std::max(0.1, std::strtod(v, nullptr));
+        } else if (std::strcmp(a, "--auto-walk") == 0) {
+            const char* v = need_val(a);
+            if (!v) return false;
+            cfg.auto_walk_seconds = std::max(0.1, std::strtod(v, nullptr));
         } else if (std::strcmp(a, "--pack-dir") == 0) {
             const char* v = need_val(a);
             if (!v) return false;

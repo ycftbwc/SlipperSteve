@@ -19,6 +19,7 @@ void GameSession::start(const Config& cfg) {
     join_count = 0;
     respawn_count = 0;
     poslook_count = 0;
+    setback_count = 0;
     chat_count = 0;
     tx_confirm_count = 0;
     ticks_sent = 0;
@@ -29,6 +30,7 @@ void GameSession::start(const Config& cfg) {
     last_auto_cmd_ns_ = 0;
     last_tick_update_ns_ = 0;
     tick_accum_ns_ = 0;
+    physics.reset_spawn(0.0, 64.0, 0.0, 0.0f, 0.0f);
 
     net_.start_connect(cfg.connect_host, cfg.connect_port, cfg.username);
 }
@@ -115,6 +117,9 @@ void GameSession::handle_packet(const IncomingPacket& pkt, const Config& cfg) {
             has_joined = true;
             has_spawned = false;
             ++join_count;
+            physics.reset_spawn(0.0, 64.0, 0.0, 0.0f, 0.0f);
+            physics.allow_flying = (gm == 1 || gm == 3);
+            physics.is_flying = (gm == 3);
             if (on_world_reset_) on_world_reset_();
 
             net_.send_packet(p47::build_custom_payload_brand("vanilla"));
@@ -135,6 +140,9 @@ void GameSession::handle_packet(const IncomingPacket& pkt, const Config& cfg) {
             gamemode = gm;
             has_spawned = false;
             ++respawn_count;
+            physics.reset_spawn(0.0, 64.0, 0.0, 0.0f, 0.0f);
+            physics.allow_flying = (gm == 1 || gm == 3);
+            physics.is_flying = (gm == 3);
             if (on_world_reset_) on_world_reset_();
             std::printf("[play] Respawn dim=%d gm=%u level=%s\n", dim, static_cast<unsigned>(gm), lvl.c_str());
             break;
@@ -147,21 +155,77 @@ void GameSession::handle_packet(const IncomingPacket& pkt, const Config& cfg) {
                 !r.read_f32(ryaw) || !r.read_f32(rpitch) || !r.read_u8(flags)) {
                 return;
             }
-            pos_x = (flags & 0x01u) ? (pos_x + x) : x;
-            pos_y = (flags & 0x02u) ? (pos_y + y) : y;
-            pos_z = (flags & 0x04u) ? (pos_z + z) : z;
-            yaw = (flags & 0x08u) ? (yaw + ryaw) : ryaw;
-            pitch = (flags & 0x10u) ? (pitch + rpitch) : rpitch;
-            on_ground = false;
-
-            net_.send_packet(p47::build_pos_look(pos_x, pos_y, pos_z, yaw, pitch, false));
-            prev_sent_yaw_ = yaw;
-            prev_sent_pitch_ = pitch;
+            const bool already_moving = (has_spawned && ticks_sent > 5);
+            physics.apply_pos_look(x, y, z, ryaw, rpitch, flags);
+            net_.send_packet(p47::build_pos_look(
+                physics.pos_x, physics.pos_y, physics.pos_z, physics.yaw, physics.pitch, false));
             has_spawned = true;
             ++poslook_count;
-            if (poslook_count <= 3) {
+            if (already_moving) {
+                ++setback_count;
+                std::printf("[play] S08 setback/tp #%llu -> (%.2f, %.2f, %.2f)\n",
+                            static_cast<unsigned long long>(setback_count),
+                            physics.pos_x, physics.pos_y, physics.pos_z);
+            } else if (poslook_count <= 3) {
                 std::printf("[play] PosLook #%llu -> (%.2f, %.2f, %.2f) yaw=%.1f pitch=%.1f\n",
-                            static_cast<unsigned long long>(poslook_count), pos_x, pos_y, pos_z, yaw, pitch);
+                            static_cast<unsigned long long>(poslook_count),
+                            physics.pos_x, physics.pos_y, physics.pos_z, physics.yaw, physics.pitch);
+            }
+            break;
+        }
+        case p47::kS_EntityVelocity: {
+            int32_t eid = 0;
+            int16_t vx = 0, vy = 0, vz = 0;
+            if (r.read_varint(eid) && eid == entity_id &&
+                r.read_i16(vx) && r.read_i16(vy) && r.read_i16(vz)) {
+                physics.apply_velocity(vx, vy, vz);
+            }
+            break;
+        }
+        case p47::kS_Explosion: {
+            float ex = 0, ey = 0, ez = 0, rad = 0;
+            int32_t cnt = 0;
+            if (!r.read_f32(ex) || !r.read_f32(ey) || !r.read_f32(ez) ||
+                !r.read_f32(rad) || !r.read_i32(cnt) || cnt < 0 || cnt > 100000) {
+                return;
+            }
+            if (!r.skip(static_cast<size_t>(cnt) * 3u)) return;
+            float mx = 0, my = 0, mz = 0;
+            if (r.read_f32(mx) && r.read_f32(my) && r.read_f32(mz)) {
+                physics.apply_explosion_motion(mx, my, mz);
+            }
+            break;
+        }
+        case p47::kS_EntityProperties: {
+            physics.apply_attributes_packet(pkt.payload.data(), pkt.payload.size(), entity_id);
+            break;
+        }
+        case p47::kS_EntityEffect: {
+            int32_t eid = 0, dur = 0;
+            int8_t eff = 0, amp = 0;
+            if (r.read_varint(eid) && eid == entity_id && r.read_i8(eff) &&
+                r.read_i8(amp) && r.read_varint(dur)) {
+                if (eff == 1) physics.speed_amp = amp;
+                else if (eff == 2) physics.slowness_amp = amp;
+                else if (eff == 8) physics.jump_boost_amp = amp;
+            }
+            break;
+        }
+        case p47::kS_RemoveEntityEffect: {
+            int32_t eid = 0;
+            int8_t eff = 0;
+            if (r.read_varint(eid) && eid == entity_id && r.read_i8(eff)) {
+                if (eff == 1) physics.speed_amp = -1;
+                else if (eff == 2) physics.slowness_amp = -1;
+                else if (eff == 8) physics.jump_boost_amp = -1;
+            }
+            break;
+        }
+        case p47::kS_PlayerAbilities: {
+            int8_t flags = 0;
+            float fs = 0.05f, ws = 0.1f;
+            if (r.read_i8(flags) && r.read_f32(fs) && r.read_f32(ws)) {
+                physics.apply_abilities(flags, fs, ws);
             }
             break;
         }
@@ -169,7 +233,7 @@ void GameSession::handle_packet(const IncomingPacket& pkt, const Config& cfg) {
             std::string raw;
             int8_t pos = 0;
             if (!r.read_string(raw) || !r.read_i8(pos)) return;
-            if (pos == 2) return;  // Ignore actionbar spam in chat log
+            if (pos == 2) return;
             const std::string parsed = parse_chat_component(raw);
             if (!parsed.empty()) {
                 push_chat_line(parsed);
@@ -184,6 +248,7 @@ void GameSession::handle_packet(const IncomingPacket& pkt, const Config& cfg) {
             if (r.read_f32(hp) && r.read_varint(fd)) {
                 health = hp;
                 food = fd;
+                physics.food = fd;
             }
             break;
         }
@@ -220,7 +285,7 @@ void GameSession::handle_packet(const IncomingPacket& pkt, const Config& cfg) {
         case p47::kS_ResourcePackSend: {
             std::string url, hash;
             if (r.read_string(url) && r.read_string(hash)) {
-                net_.send_packet(p47::build_resource_pack_status(hash, 2));  // Declined
+                net_.send_packet(p47::build_resource_pack_status(hash, 2));
             }
             break;
         }
@@ -238,7 +303,7 @@ void GameSession::handle_packet(const IncomingPacket& pkt, const Config& cfg) {
     }
 }
 
-void GameSession::update(uint64_t now_ns_val, const Config& cfg) {
+void GameSession::update(uint64_t now_ns_val, const Config& cfg, const PlayerInput& input, const ChunkWorld* world) {
     if (!active_) return;
 
     net_.drain_incoming(rx_scratch_);
@@ -250,7 +315,6 @@ void GameSession::update(uint64_t now_ns_val, const Config& cfg) {
         spawn_time_ns_ = now_ns_val;
     }
 
-    // Send queued --cmd strings spaced 1s apart after initial spawn
     if (has_spawned && next_auto_cmd_ < pending_auto_cmds_.size()) {
         if (now_ns_val - spawn_time_ns_ >= 500000000ULL &&
             (last_auto_cmd_ns_ == 0 || now_ns_val - last_auto_cmd_ns_ >= 1000000000ULL)) {
@@ -259,7 +323,6 @@ void GameSession::update(uint64_t now_ns_val, const Config& cfg) {
         }
     }
 
-    // Fixed 20 TPS (50ms) tick loop, capped at 10 ticks per frame (matching Timer.java)
     if (last_tick_update_ns_ == 0) {
         last_tick_update_ns_ = now_ns_val;
         return;
@@ -272,12 +335,31 @@ void GameSession::update(uint64_t now_ns_val, const Config& cfg) {
     while (tick_accum_ns_ >= kTickNs) {
         tick_accum_ns_ -= kTickNs;
         if (has_spawned && net_.stats().state == NetState::Play) {
-            if (yaw != prev_sent_yaw_ || pitch != prev_sent_pitch_) {
-                net_.send_packet(p47::build_look(yaw, pitch, on_ground));
-                prev_sent_yaw_ = yaw;
-                prev_sent_pitch_ = pitch;
-            } else {
-                net_.send_packet(p47::build_flying(on_ground));
+            if (world) {
+                physics.tick(input, *world);
+            }
+            const MotionPacketOut mp = physics.build_walking_packet();
+            if (mp.send_sprint_change) {
+                net_.send_packet(p47::build_entity_action(entity_id, mp.sprint_state ? 3 : 4, 0));
+            }
+            if (mp.send_sneak_change) {
+                net_.send_packet(p47::build_entity_action(entity_id, mp.sneak_state ? 0 : 1, 0));
+            }
+            switch (mp.motion_type) {
+                case MotionPacketOut::POS_LOOK:
+                    net_.send_packet(p47::build_pos_look(mp.x, mp.y, mp.z, mp.yaw, mp.pitch, mp.on_ground));
+                    break;
+                case MotionPacketOut::POSITION:
+                    net_.send_packet(p47::build_position(mp.x, mp.y, mp.z, mp.on_ground));
+                    break;
+                case MotionPacketOut::LOOK:
+                    net_.send_packet(p47::build_look(mp.yaw, mp.pitch, mp.on_ground));
+                    break;
+                case MotionPacketOut::FLYING:
+                    net_.send_packet(p47::build_flying(mp.on_ground));
+                    break;
+                default:
+                    break;
             }
             ++ticks_sent;
         }

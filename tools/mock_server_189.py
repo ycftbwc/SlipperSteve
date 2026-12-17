@@ -172,7 +172,7 @@ class ClientSession:
         self.thr = -1
         self.tx_lock = threading.Lock()
         self.alive = True
-        self.stats = {"keepalives": 0, "tx": 0, "flying": 0, "chats": [], "brand": ""}
+        self.stats = {"keepalives": 0, "tx": 0, "flying": 0, "pos_moves": 0, "entity_actions": [], "last_pos": None, "chats": [], "brand": ""}
 
     def send_packet(self, pid: int, payload: bytes):
         inner = pack_varint(pid) + payload
@@ -260,8 +260,23 @@ class ClientSession:
                 pid, pl = self.read_packet()
                 if pid == 0x00:
                     self.stats["keepalives"] += 1
-                elif pid in (0x03, 0x04, 0x05, 0x06):
+                elif pid == 0x03:
                     self.stats["flying"] += 1
+                elif pid == 0x04:
+                    self.stats["flying"] += 1
+                    self.stats["pos_moves"] += 1
+                    x, y, z = struct.unpack(">ddd", pl[:24])
+                    self.stats["last_pos"] = (round(x, 2), round(y, 2), round(z, 2))
+                elif pid == 0x05:
+                    self.stats["flying"] += 1
+                elif pid == 0x06:
+                    self.stats["flying"] += 1
+                    x, y, z = struct.unpack(">ddd", pl[:24])
+                    self.stats["last_pos"] = (round(x, 2), round(y, 2), round(z, 2))
+                elif pid == 0x0B:
+                    eid, p2 = read_varint_buf(pl, 0)
+                    act, _ = read_varint_buf(pl, p2)
+                    self.stats["entity_actions"].append(act)
                 elif pid == 0x0F:
                     self.stats["tx"] += 1
                 elif pid == 0x17:

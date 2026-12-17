@@ -2,6 +2,8 @@
 
 #include "core/config.hpp"
 #include "net/net_client.hpp"
+#include "physics/player_physics.hpp"
+#include "world/chunk_world.hpp"
 
 #include <cstdint>
 #include <deque>
@@ -24,13 +26,12 @@ public:
         on_chunk_packet_ = std::move(on_chunk_pkt);
     }
 
-    // Drains incoming packets and steps 20 TPS protocol tick heartbeat.
-    void update(uint64_t now_ns_val, const Config& cfg);
+    // Drains incoming packets, ticks 20 TPS physics, and emits exact C03..C06/C0B packets.
+    void update(uint64_t now_ns_val, const Config& cfg, const PlayerInput& input, const ChunkWorld* world);
 
     void send_chat(const std::string& msg);
     void request_tab_complete(const std::string& text);
 
-    // Interactive chat UI state
     void open_chat(const std::string& initial_prefix = "");
     void close_chat();
     void handle_char_input(const char* utf8);
@@ -43,24 +44,22 @@ public:
     const std::string& chat_input() const { return chat_input_; }
     const std::deque<std::string>& chat_log() const { return chat_log_; }
     NetStats net_stats() const { return net_.stats(); }
+    double tick_alpha() const { return static_cast<double>(tick_accum_ns_) / 50000000.0; }
 
     bool has_joined = false;
     bool has_spawned = false;
     int32_t entity_id = 0;
     uint8_t gamemode = 0;
     int8_t dimension = 0;
-    double pos_x = 0.0;
-    double pos_y = 64.0;
-    double pos_z = 0.0;
-    float yaw = 0.0f;
-    float pitch = 0.0f;
-    bool on_ground = false;
     float health = 20.0f;
     int32_t food = 20;
+
+    PlayerPhysics physics;
 
     uint64_t join_count = 0;
     uint64_t respawn_count = 0;
     uint64_t poslook_count = 0;
+    uint64_t setback_count = 0;  // S08 packets received AFTER initial spawn sequence
     uint64_t chat_count = 0;
     uint64_t tx_confirm_count = 0;
     uint64_t ticks_sent = 0;
@@ -81,8 +80,6 @@ private:
 
     uint64_t last_tick_update_ns_ = 0;
     uint64_t tick_accum_ns_ = 0;
-    float prev_sent_yaw_ = 0.0f;
-    float prev_sent_pitch_ = 0.0f;
 
     std::vector<IncomingPacket> rx_scratch_;
     std::vector<std::string> tab_matches_;

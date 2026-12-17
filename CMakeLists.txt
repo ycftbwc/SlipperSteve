@@ -24,6 +24,8 @@ if(SLIPPERSTEVE_BUILD_TESTS)
         src/world/block_palette.cpp
         src/world/chunk_world.cpp
         src/world/chunk_mesher.cpp
+        src/physics/collision.cpp
+        src/physics/player_physics.cpp
     )
     target_include_directories(slippersteve_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     target_link_libraries(slippersteve_tests PRIVATE ZLIB::ZLIB pthread)
@@ -80,6 +82,8 @@ if(SLIPPERSTEVE_BUILD_CLIENT)
         src/world/block_palette.cpp
         src/world/chunk_world.cpp
         src/world/chunk_mesher.cpp
+        src/physics/collision.cpp
+        src/physics/player_physics.cpp
         src/bench/arena_scene.cpp
         ${PROTO_SRCS}
     )
