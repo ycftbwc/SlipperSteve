@@ -59,11 +59,6 @@ public:
     uint32_t total_sections() const { return static_cast<uint32_t>(sections_.size()); }
 
 private:
-    struct VisibleEntry {
-        uint32_t section_idx;
-        float dist2;
-    };
-
     bool create_shaders();
     bool create_render_scale_fbo();
     void destroy_render_scale_fbo();
@@ -101,7 +96,7 @@ private:
     uint64_t total_quads_ = 0;
 
     std::vector<SectionMeshInfo> sections_;
-    std::vector<VisibleEntry> visible_scratch_;
+    std::vector<uint64_t> visible_keys_;
 };
 
 }  // namespace ss

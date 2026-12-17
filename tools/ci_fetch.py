@@ -120,7 +120,6 @@ def main() -> int:
                     raw_log = gh_request(
                         f"https://api.github.com/repos/{REPO}/actions/jobs/{job['id']}/logs",
                         token,
-                        accept="application/octet-stream",
                     ).decode("utf-8", "replace")
                     tail = "\n".join(raw_log.splitlines()[-120:])
                     print(f"--- Log tail for {job['name']} ---\n{tail}\n--- End log ---", file=sys.stderr)
@@ -139,7 +138,7 @@ def main() -> int:
         return 1
 
     print(f"Downloading artifact '{ARTIFACT_NAME}' ({target.get('size_in_bytes')} B compressed)...")
-    zip_bytes = gh_request(target["archive_download_url"], token, accept="application/octet-stream")
+    zip_bytes = gh_request(target["archive_download_url"], token)
 
     out_dir = os.path.dirname(args.out)
     if out_dir:

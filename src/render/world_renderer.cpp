@@ -5,6 +5,7 @@
 #include "render/gl_loader.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cstdio>
 #include <cstring>
 
@@ -23,6 +24,33 @@ layout(std430, binding = 1) readonly buffer OriginBuffer {
 uniform mat4 uViewProj;
 
 layout(location = 0) out vec3 vColor;
+
+const vec3 kFaceOffset[6] = vec3[6](
+    vec3(1.0, 0.0, 0.0), // +X
+    vec3(0.0, 0.0, 0.0), // -X
+    vec3(0.0, 1.0, 0.0), // +Y
+    vec3(0.0, 0.0, 0.0), // -Y
+    vec3(0.0, 0.0, 1.0), // +Z
+    vec3(0.0, 0.0, 0.0)  // -Z
+);
+
+const vec3 kFaceAxisU[6] = vec3[6](
+    vec3(0.0, 1.0, 0.0), // +X: u=+Y
+    vec3(0.0, 0.0, 1.0), // -X: u=+Z
+    vec3(0.0, 0.0, 1.0), // +Y: u=+Z
+    vec3(1.0, 0.0, 0.0), // -Y: u=+X
+    vec3(1.0, 0.0, 0.0), // +Z: u=+X
+    vec3(0.0, 1.0, 0.0)  // -Z: u=+Y
+);
+
+const vec3 kFaceAxisV[6] = vec3[6](
+    vec3(0.0, 0.0, 1.0), // +X: v=+Z
+    vec3(0.0, 1.0, 0.0), // -X: v=+Y
+    vec3(1.0, 0.0, 0.0), // +Y: v=+X
+    vec3(0.0, 0.0, 1.0), // -Y: v=+Z
+    vec3(0.0, 1.0, 0.0), // +Z: v=+Y
+    vec3(1.0, 0.0, 0.0)  // -Z: v=+X
+);
 
 const float kFaceShade[6] = float[6](
     0.68, // +X
@@ -45,31 +73,18 @@ void main() {
         float((w0 >> 8u) & 15u));
     float w = float(((w0 >> 12u) & 15u) + 1u);
     float h = float(((w0 >> 16u) & 15u) + 1u);
-    uint face = (w0 >> 20u) & 7u;
+    uint face = min((w0 >> 20u) & 7u, 5u);
 
-    float cu = (corner == 1u || corner == 2u) ? w : 0.0;
-    float cv = (corner == 2u || corner == 3u) ? h : 0.0;
+    float cu = ((corner == 1u) || (corner == 2u)) ? w : 0.0;
+    float cv = (corner >= 2u) ? h : 0.0;
 
-    vec3 localPos = base;
-    if (face == 0u) {          // +X: u=+Y, v=+Z
-        localPos += vec3(1.0, cu, cv);
-    } else if (face == 1u) {   // -X: u=+Z, v=+Y
-        localPos += vec3(0.0, cv, cu);
-    } else if (face == 2u) {   // +Y: u=+Z, v=+X
-        localPos += vec3(cv, 1.0, cu);
-    } else if (face == 3u) {   // -Y: u=+X, v=+Z
-        localPos += vec3(cu, 0.0, cv);
-    } else if (face == 4u) {   // +Z: u=+X, v=+Y
-        localPos += vec3(cu, cv, 1.0);
-    } else {                   // -Z: u=+Y, v=+X
-        localPos += vec3(cv, cu, 0.0);
-    }
+    vec3 localPos = base + kFaceOffset[face] + kFaceAxisU[face] * cu + kFaceAxisV[face] * cv;
 
     ivec3 secOrigin = origins[gl_DrawID].xyz;
     gl_Position = uViewProj * vec4(vec3(secOrigin) + localPos, 1.0);
 
     vec4 rgba = unpackUnorm4x8(q.y);
-    vColor = rgba.rgb * kFaceShade[min(face, 5u)];
+    vColor = rgba.rgb * kFaceShade[face];
 }
 )GLSL";
 
@@ -235,7 +250,7 @@ bool WorldRenderer::init(uint32_t win_w, uint32_t win_h, float render_scale, uin
     gl::glFrontFace(GL_CCW);
     gl::glClearColor(0.52f, 0.72f, 0.96f, 1.0f);
 
-    visible_scratch_.reserve(max_sections_);
+    visible_keys_.reserve(max_sections_);
     return true;
 }
 
@@ -249,7 +264,7 @@ void WorldRenderer::resize(uint32_t win_w, uint32_t win_h) {
 void WorldRenderer::upload_static_world(const std::vector<PackedQuad>& quads, const std::vector<SectionMeshInfo>& sections) {
     sections_ = sections;
     total_quads_ = quads.size();
-    visible_scratch_.reserve(std::max<size_t>(visible_scratch_.capacity(), sections_.size()));
+    visible_keys_.reserve(std::max<size_t>(visible_keys_.capacity(), sections_.size()));
 
     if (quad_ssbo_) {
         gl::glDeleteBuffers(1, &quad_ssbo_);
@@ -295,8 +310,8 @@ RenderFrameMetrics WorldRenderer::render_frame(const Vec3& eye, const Mat4& view
                    static_cast<GLsizei>(use_fbo ? fbo_h_ : win_h_));
     gl::glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
-    // CPU frustum cull + front-to-back sort (zero allocations)
-    visible_scratch_.clear();
+    // CPU frustum cull + front-to-back uint64 key sort (zero allocations)
+    visible_keys_.clear();
     if (!sections_.empty() && quad_ssbo_) {
         const Frustum frustum = Frustum::from_view_proj(view_proj);
         const size_t n = sections_.size();
@@ -312,18 +327,20 @@ RenderFrameMetrics WorldRenderer::render_frame(const Vec3& eye, const Mat4& view
             const float dx = (min_x + 8.0f) - eye.x;
             const float dy = (min_y + 8.0f) - eye.y;
             const float dz = (min_z + 8.0f) - eye.z;
-            visible_scratch_.push_back({static_cast<uint32_t>(i), dx * dx + dy * dy + dz * dz});
+            const float dist2 = dx * dx + dy * dy + dz * dz;
+            const uint32_t d_bits = std::bit_cast<uint32_t>(dist2);
+            visible_keys_.push_back((static_cast<uint64_t>(d_bits) << 32) | static_cast<uint64_t>(i));
         }
-        std::sort(visible_scratch_.begin(), visible_scratch_.end(),
-                  [](const VisibleEntry& a, const VisibleEntry& b) { return a.dist2 < b.dist2; });
+        std::sort(visible_keys_.begin(), visible_keys_.end());
     }
 
-    const uint32_t vis_count = std::min<uint32_t>(static_cast<uint32_t>(visible_scratch_.size()), max_sections_);
+    const uint32_t vis_count = std::min<uint32_t>(static_cast<uint32_t>(visible_keys_.size()), max_sections_);
     if (vis_count > 0u) {
         DrawElementsIndirectCommand* cmds = indirect_ptr_[slot];
         SectionOriginGPU* origs = origin_ptr_[slot];
         for (uint32_t i = 0; i < vis_count; ++i) {
-            const SectionMeshInfo& s = sections_[visible_scratch_[i].section_idx];
+            const uint32_t sidx = static_cast<uint32_t>(visible_keys_[i] & 0xFFFFFFFFu);
+            const SectionMeshInfo& s = sections_[sidx];
             cmds[i].count = s.quad_count * 6u;
             cmds[i].instanceCount = 1u;
             cmds[i].firstIndex = 0u;

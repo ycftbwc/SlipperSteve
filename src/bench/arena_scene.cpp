@@ -115,6 +115,33 @@ void build_arena_specs(int render_distance, std::vector<IslandSpec>& islands) {
 void populate_chunk_column(int chunk_x, int chunk_z, const std::vector<IslandSpec>& islands, ChunkColumn& col) {
     const int base_x = chunk_x * 16;
     const int base_z = chunk_z * 16;
+    const int max_x = base_x + 15;
+    const int max_z = base_z + 15;
+
+    // Pre-filter islands overlapping this 16x16 chunk column
+    IslandSpec local_islands[32];
+    int local_count = 0;
+    for (const IslandSpec& isl : islands) {
+        const int r = isl.radius + 2;
+        if (max_x >= isl.cx - r && base_x <= isl.cx + r &&
+            max_z >= isl.cz - r && base_z <= isl.cz + r) {
+            if (local_count < 32) {
+                local_islands[local_count++] = isl;
+            }
+        }
+    }
+
+    const bool has_mid = (max_x >= -26 && base_x <= 26 && max_z >= -26 && base_z <= 26);
+    const bool has_cardinal_bridge =
+        ((max_z >= -1 && base_z <= 1) && (max_x >= 22 || base_x <= -22) && (base_x <= 145 && max_x >= -145)) ||
+        ((max_x >= -1 && base_x <= 1) && (max_z >= 22 || base_z <= -22) && (base_z <= 145 && max_z >= -145));
+    const bool has_diag_bridge =
+        (std::max(std::abs(base_x), std::abs(max_x)) >= 18 && std::min(std::abs(base_x), std::abs(max_x)) <= 108 &&
+         std::max(std::abs(base_z), std::abs(max_z)) >= 18 && std::min(std::abs(base_z), std::abs(max_z)) <= 108);
+
+    if (!has_mid && !has_cardinal_bridge && !has_diag_bridge && local_count == 0) {
+        return;
+    }
 
     // Helper: set using absolute world Y in [48..95]
     auto set_world = [&](int lx, int wy, int lz, uint16_t id) {
@@ -128,7 +155,7 @@ void populate_chunk_column(int chunk_x, int chunk_z, const std::vector<IslandSpe
             const int r2_mid = wx * wx + wz * wz;
 
             // 1. Central mid island (radius 24)
-            if (r2_mid <= 24 * 24) {
+            if (has_mid && r2_mid <= 24 * 24) {
                 const float dist = std::sqrt(static_cast<float>(r2_mid));
                 const int depth = static_cast<int>(12.0f * (1.0f - (dist / 25.0f) * (dist / 25.0f)));
                 const int top_y = 63;
@@ -161,24 +188,30 @@ void populate_chunk_column(int chunk_x, int chunk_z, const std::vector<IslandSpe
             }
 
             // 2. Cardinal + diagonal wool PvP bridges from mid outward
-            const int ax = std::abs(wx);
-            const int az = std::abs(wz);
-            if ((az <= 1 && ax >= 22 && ax <= 145) || (ax <= 1 && az >= 22 && az <= 145)) {
-                const int step = std::max(ax, az);
-                const int wave_y = 63 + ((step / 8) & 1);
-                set_world(lx, wave_y, lz, (ax <= 1) ? BLK_WOOL_RED : BLK_WOOL_BLUE);
-                if (az == 1 || ax == 1) {
-                    if ((step & 3) == 0) set_world(lx, wave_y + 1, lz, BLK_SANDSTONE);
+            if (has_cardinal_bridge) {
+                const int ax = std::abs(wx);
+                const int az = std::abs(wz);
+                if ((az <= 1 && ax >= 22 && ax <= 145) || (ax <= 1 && az >= 22 && az <= 145)) {
+                    const int step = std::max(ax, az);
+                    const int wave_y = 63 + ((step / 8) & 1);
+                    set_world(lx, wave_y, lz, (ax <= 1) ? BLK_WOOL_RED : BLK_WOOL_BLUE);
+                    if (az == 1 || ax == 1) {
+                        if ((step & 3) == 0) set_world(lx, wave_y + 1, lz, BLK_SANDSTONE);
+                    }
                 }
             }
-            // Diagonal bridges
-            const int d1 = std::abs(ax - az);
-            if (d1 <= 1 && ax >= 18 && ax <= 108) {
-                set_world(lx, 63, lz, BLK_PLANKS);
+            if (has_diag_bridge) {
+                const int ax = std::abs(wx);
+                const int az = std::abs(wz);
+                const int d1 = std::abs(ax - az);
+                if (d1 <= 1 && ax >= 18 && ax <= 108) {
+                    set_world(lx, 63, lz, BLK_PLANKS);
+                }
             }
 
             // 3. Base islands with bed defense domes & wood towers
-            for (const IslandSpec& isl : islands) {
+            for (int ii = 0; ii < local_count; ++ii) {
+                const IslandSpec& isl = local_islands[ii];
                 const int dx = wx - isl.cx;
                 const int dz = wz - isl.cz;
                 const int d2 = dx * dx + dz * dz;
@@ -232,7 +265,7 @@ ArenaBuildResult build_pvp_arena(int render_distance) {
     build_arena_specs(render_distance, islands);
 
     std::vector<ChunkColumn> columns(static_cast<size_t>(num_chunks));
-    const int num_threads = std::min(2, std::max(1, static_cast<int>(std::thread::hardware_concurrency())));
+    const int num_threads = std::min(4, std::max(1, static_cast<int>(std::thread::hardware_concurrency())));
 
     // Pass 1: generate chunk columns across 2 worker threads
     {
