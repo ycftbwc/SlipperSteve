@@ -2,7 +2,7 @@
 
 Last updated: 2026-12-17  
 Repository: https://github.com/ycftbwc/SlipperSteve  
-Current Milestone: **All 7 Milestones + PvP UX Polish #2 Complete & Verified** (`7dfacaa`, CI `50115365742`)
+Current Milestone: **All 7 Milestones + Complete 1.8.9 PvP Gameplay & Scaled FBO Fixes Verified** (`3416a7f`, CI `50123627386`)
 
 ---
 
@@ -111,7 +111,16 @@ Current Milestone: **All 7 Milestones + PvP UX Polish #2 Complete & Verified** (
   - `connect 127.0.0.1:25598 --hit-delay-fix --no-armor-hud --auto-combat`: `[auto-combat] PASS`, **835.4 FPS avg**, 444.0 1% low, `entities=2`, RSS `69.84 MiB`.
   - `--connect=127.0.0.1:25599 --windowed --no-keystrokes --auto-menu-test`: `[auto-menu] PASS`, **856.0 FPS avg**, RSS `73.64 MiB`.
 - **Live `play.pika-network.net:25565` (5s)**: `state=3`, `entities=28`, `quads=6`, `pack_textures=97`, **1395.7 FPS avg**, `p50=0.722 ms`, launch `126.96 ms`, RSS `57.89 MiB`.
-- **M1 8-chunk regression (`--chunks 8`, 3s)**: **816.0 FPS avg**, 387.9 1% low, `p50=1.202 ms`, launch `268.14 ms`, RSS `53.64 MiB`; `AVX_COUNT=0` verified via `objdump -d`.
+### M1 8-chunk regression (`--chunks 8`, 3s): **816.0 FPS avg**, 387.9 1% low, `p50=1.202 ms`, launch `268.14 ms`, RSS `53.64 MiB`; `AVX_COUNT=0` verified via `objdump -d`.
+
+### Complete 1.8.9 PvP Gameplay, Hit-Reg, Knockback & Render-Scale Fix (`3416a7f`, CI `50123627386`, 506,328 B)
+- **Changes**: Fixed `--render-scale < 1.0` missing HUD and entity viewport/depth mismatch (`GL_RGBA8` FBO texture + fullscreen blit shader + `begin_world_pass`/`end_world_pass` wrapping `EntityRenderer`); fixed choppy knockback/speed sync (`S20 EntityProperties` VarInt EID, removed `S39` `generic.movementSpeed` overwrite, full sprint/effect reset on spawn); fixed PvP hit-registration (`bounding_box_at(alpha)` interpolated hitboxes, attackable invisible players, `consume_mouse_delta` before clicks/ticks, snap large teleports `>10` blocks); added 1.8.9 block breaking (`block_break_damage_per_tick`, held LMB tick progress + `C07` start/abort/finish + `ench` Efficiency NBT parsing + Haste/Fatigue); expanded `kKnownItems` & `512×256` `ItemTextureAtlas` (**336** icons loaded) + right-click handling for bows, golden apples, food, potions, milk, sword blocking, pearls/rods/throwables, buckets, fireballs, interactive blocks; culled fire (`51`) and portal (`90`) to `BLK_KIND_AIR` (`101` iron bars translucent); added crosshair break/bow/eat progress bar.
+- **Exact user command (`--chunks=4 --render-scale=0.8 --fov=90 --hit-delay-fix --always-sprint --sens=0.8 --fullscreen --menu`)**: `item_icons=336`, `Server Switcher ready (6 entries)`, **446.1 FPS avg**, `launch=964.90 ms`, RSS `58.54 MiB`.
+- **Scaled live `play.pika-network.net:25565` (`--chunks=4 --render-scale=0.8`)**: `state=3`, `entities=28`, `quads=6`, **592.9 FPS avg**, `launch=200.37 ms`, RSS `58.33 MiB`.
+- **Mock E2E (`tools/mock_server_189.py`) at `render-scale=0.8` & `1.0`**:
+  - `--auto-combat` (`25601` / `25602`): `[auto-combat] PASS`, **710.4 FPS** (`0.8`) / **799.9 FPS** (`1.0`).
+  - `--auto-menu-test` (`25603` / `25604`): `[auto-menu] PASS`, **673.4 FPS** (`0.8`) / **887.2 FPS** (`1.0`).
+- **M1 8-chunk regression (`--chunks 8`, 3s) & ABI/AVX audit**: **383.2 FPS avg**, `cpu=0.143 ms`, RSS `53.97 MiB`, `ldd` clean, `AVX_COUNT=0`.
 
 ---
 
