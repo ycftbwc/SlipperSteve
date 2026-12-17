@@ -2,7 +2,7 @@
 
 Last updated: 2026-12-17  
 Repository: https://github.com/ycftbwc/SlipperSteve  
-Current Milestone: **All 7 Milestones + PvP UX Polish Complete & Verified** (`2d4ed19`, CI `50109704619`)
+Current Milestone: **All 7 Milestones + PvP UX Polish #2 Complete & Verified** (`7dfacaa`, CI `50115365742`)
 
 ---
 
@@ -104,6 +104,15 @@ Current Milestone: **All 7 Milestones + PvP UX Polish Complete & Verified** (`2d
 - **Live `play.pika-network.net:25565` (5s)**: `entities=28`, `item_icons=160`, **1892.8 FPS avg**, `p50=0.440 ms`, launch `128.45 ms`, RSS `57.97 MiB`.
 - **M1 8-chunk regression (`--chunks 8`, 3s standalone)**: **1105.0 FPS avg**, 441.1 1% low, `p50=0.751 ms`, CPU `0.141 ms`, launch `126.57 ms`, RSS `53.55 MiB`.
 
+### PvP UX Polish #2: Armor HUD, CLI Flags, Wayland Pointer Auto-Lock & Software Cursor, Non-Hitbox Block Culling (`7dfacaa`, CI `50115365742`, 465,912 B)
+- **Changes**: Armor HUD (left-edge worn tiles + HP armor bar) hidden by default (`--armor-hud` opt-in); full `--flag=val` + symmetric `--no-*` + `--port`/`-p`/`--server`/`-c`/`connect` CLI parsing + proper exit codes (`0` help, `1` error) + clean `--menu`/`--connect` interaction with other flags; automatic Wayland pointer lock on connect/spawn/UI-close while respecting `ESC` pause unlock and keeping `--menu` unlocked on launch; crisp pixel-art software arrow cursor rendered when unlocked (`HudRenderer::push_cursor`) with compositor cursor suppressed inside window; non-hitbox & flat decoration blocks (`171` carpet, `50` torch, `78:0` 0-layer snow, open fence gates `107/183..187` with `meta&4`, `93/94/149/150` diodes, `111` lilypad, `119` end_portal, `127` cocoa, `140` flower_pot, `144` skull, `176/177` banners) culled to `BLK_KIND_AIR` while preserving vanilla `collision.cpp` physics bounds.
+- **CLI flag checks**: `--help` exit `0`; `--bogus-flag` exit `1`; `--menu --windowed --fov=89 --no-audio` (**1489.5 FPS avg**, `launch=131.56 ms`); `--menu --connect=play.pika-network.net` (**868.7 FPS avg**).
+- **Mock E2E combined-flag verification**:
+  - `connect 127.0.0.1:25598 --hit-delay-fix --no-armor-hud --auto-combat`: `[auto-combat] PASS`, **835.4 FPS avg**, 444.0 1% low, `entities=2`, RSS `69.84 MiB`.
+  - `--connect=127.0.0.1:25599 --windowed --no-keystrokes --auto-menu-test`: `[auto-menu] PASS`, **856.0 FPS avg**, RSS `73.64 MiB`.
+- **Live `play.pika-network.net:25565` (5s)**: `state=3`, `entities=28`, `quads=6`, `pack_textures=97`, **1395.7 FPS avg**, `p50=0.722 ms`, launch `126.96 ms`, RSS `57.89 MiB`.
+- **M1 8-chunk regression (`--chunks 8`, 3s)**: **816.0 FPS avg**, 387.9 1% low, `p50=1.202 ms`, launch `268.14 ms`, RSS `53.64 MiB`; `AVX_COUNT=0` verified via `objdump -d`.
+
 ---
 
 ## 4. Verification Status
@@ -123,4 +132,4 @@ Current Milestone: **All 7 Milestones + PvP UX Polish Complete & Verified** (`2d
 - Fetch/download latest release binary built by CI: `python3 tools/ci_fetch.py`
 - Launch Server Switcher from `servers.dat`: `./bin/slippersteve --menu`
 - Connect directly: `./bin/slippersteve --connect play.pika-network.net:25565`
-- Key flags: `--user NAME`, `--fov 89`, `--sens 1.0`, `--hit-delay-fix`, `--item-scroller-ticks N`, `--no-blobbies`, `--no-audio`, `--no-pvp-hud`, `--keystrokes`, `--scoreboard`, `--scoreboard-numbers`, `--no-always-sprint`, `--no-occlusion`, `--vsync`, `--windowed`
+- **Key flags**: `--user NAME`, `--fov 89`, `--sens 1.0`, `--hit-delay-fix`, `--item-scroller-ticks N`, `--armor-hud`, `--keystrokes`, `--scoreboard`, `--scoreboard-numbers`, `--no-always-sprint`, `--no-blobbies`, `--no-audio`, `--no-pvp-hud`, `--no-occlusion`, `--vsync`, `--windowed` (both `--flag VAL` and `--flag=VAL` supported).
