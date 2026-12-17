@@ -148,14 +148,20 @@ void main() {
 
 const char* kHudFS = R"GLSL(#version 460 core
 layout(binding = 0) uniform sampler2D uFontTex;
+layout(binding = 1) uniform sampler2D uItemTex;
 layout(location = 0) in vec4 vColor;
 layout(location = 1) in vec2 vUV;
 layout(location = 2) flat in uint vMode;
 layout(location = 0) out vec4 outColor;
 
 void main() {
-    float a = (vMode == 1u) ? texture(uFontTex, vUV).r : 1.0;
-    outColor = vec4(vColor.rgb, vColor.a * a);
+    if (vMode == 2u) {
+        outColor = texture(uItemTex, vUV) * vColor;
+    } else if (vMode == 1u) {
+        outColor = vec4(vColor.rgb, vColor.a * texture(uFontTex, vUV).r);
+    } else {
+        outColor = vColor;
+    }
 }
 )GLSL";
 
@@ -238,6 +244,13 @@ bool HudRenderer::init() {
     gl::glTextureParameteri(font_tex_, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
     gl::glTextureParameteri(font_tex_, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
 
+    gl::glCreateTextures(GL_TEXTURE_2D, 1, &item_tex_);
+    gl::glTextureStorage2D(item_tex_, 1, GL_RGBA8, 256, 256);
+    gl::glTextureParameteri(item_tex_, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    gl::glTextureParameteri(item_tex_, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    gl::glTextureParameteri(item_tex_, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    gl::glTextureParameteri(item_tex_, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+
     quads_.reserve(kMaxQuads);
     return true;
 }
@@ -259,6 +272,10 @@ void HudRenderer::destroy() {
         gl::glDeleteTextures(1, &font_tex_);
         font_tex_ = 0;
     }
+    if (item_tex_) {
+        gl::glDeleteTextures(1, &item_tex_);
+        item_tex_ = 0;
+    }
     if (vao_) {
         gl::glDeleteVertexArrays(1, &vao_);
         vao_ = 0;
@@ -273,9 +290,22 @@ void HudRenderer::begin_frame() {
     quads_.clear();
 }
 
+void HudRenderer::upload_item_atlas(const uint8_t* rgba256x256) {
+    if (!item_tex_ || !rgba256x256) return;
+    gl::glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    gl::glTextureSubImage2D(item_tex_, 0, 0, 0, 256, 256, GL_RGBA, GL_UNSIGNED_BYTE, rgba256x256);
+}
+
 void HudRenderer::push_rect(float x, float y, float w, float h, uint32_t rgba) {
     if (quads_.size() >= kMaxQuads) return;
     quads_.push_back({x, y, w, h, 0.0f, 0.0f, 1.0f, 1.0f, rgba, 0u});
+}
+
+void HudRenderer::push_textured_rect(
+    float x, float y, float w, float h,
+    float u0, float v0, float u1, float v1, uint32_t rgba) {
+    if (quads_.size() >= kMaxQuads) return;
+    quads_.push_back({x, y, w, h, u0, v0, u1, v1, rgba, 2u});
 }
 
 void HudRenderer::push_text(float x, float y, float scale, uint32_t rgba, std::string_view text) {
@@ -333,6 +363,7 @@ void HudRenderer::end_and_draw(uint32_t win_w, uint32_t win_h) {
     gl::glUniform2f(u_screen_loc_, static_cast<float>(win_w), static_cast<float>(win_h));
     gl::glBindVertexArray(vao_);
     gl::glBindTextureUnit(0, font_tex_);
+    gl::glBindTextureUnit(1, item_tex_);
     gl::glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, ssbo_[slot]);
     gl::glDrawArraysInstanced(GL_TRIANGLES, 0, 6, static_cast<GLsizei>(count));
 

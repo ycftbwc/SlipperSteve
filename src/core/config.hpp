@@ -37,6 +37,10 @@ struct Config {
     bool disable_glthread = false;              // A/B tunable via --no-glthread
     bool enable_audio = true;                  // Q3: hit/block sound cues via --no-audio toggle
     bool show_pvp_hud = true;                  // PvP HUD widgets toggle via --no-pvp-hud
+    bool show_keystrokes = false;              // Disabled by default (--keystrokes to enable)
+    bool show_scoreboard = false;              // Disabled by default (--scoreboard or F7 to enable)
+    bool scoreboard_numbers = false;           // Disabled by default (--scoreboard-numbers to show)
+    bool always_sprint = true;                 // Always Sprint ON by default (F toggles, Ctrl holds)
 
     // Offline identity & connection (Q4: randomized default)
     std::string username;
@@ -147,7 +151,12 @@ inline bool parse_cli(int argc, char** argv, Config& cfg) {
                 "  --auto-combat           Run automated aim->C0A->C02->S1A combat test\n"
                 "  --no-blobbies           Disable Blobbies smooth silhouette styling\n"
                 "  --no-audio              Disable hit/crit/hurt/block audio cues\n"
-                "  --no-pvp-hud            Disable keystrokes/armor/CPS/scoreboard PvP HUD\n"
+                "  --no-pvp-hud            Disable HUD info/armor/CPS bars\n"
+                "  --keystrokes            Show WASD/LMB/RMB/SPACE keystrokes HUD\n"
+                "  --scoreboard            Show right-side scoreboard sidebar (default off, F7)\n"
+                "  --scoreboard-numbers    Show numeric scores on scoreboard sidebar\n"
+                "  --always-sprint         Start with ToggleSprint ON (default)\n"
+                "  --no-always-sprint      Start with ToggleSprint OFF (press F to toggle)\n"
                 "  --pack-dir PATH         Directory with local resource packs\n"
                 "  --jar-path PATH       Path to local 1.8.9 client jar\n"
                 "  --no-occlusion        Disable section BFS occlusion culling\n"
@@ -228,6 +237,16 @@ inline bool parse_cli(int argc, char** argv, Config& cfg) {
             cfg.enable_audio = false;
         } else if (std::strcmp(a, "--no-pvp-hud") == 0) {
             cfg.show_pvp_hud = false;
+        } else if (std::strcmp(a, "--keystrokes") == 0) {
+            cfg.show_keystrokes = true;
+        } else if (std::strcmp(a, "--scoreboard") == 0) {
+            cfg.show_scoreboard = true;
+        } else if (std::strcmp(a, "--scoreboard-numbers") == 0) {
+            cfg.scoreboard_numbers = true;
+        } else if (std::strcmp(a, "--always-sprint") == 0) {
+            cfg.always_sprint = true;
+        } else if (std::strcmp(a, "--no-always-sprint") == 0) {
+            cfg.always_sprint = false;
         } else if (std::strcmp(a, "--servers-dat") == 0) {
             const char* v = need_val(a);
             if (!v) return false;

@@ -15,6 +15,7 @@
 #include "physics/player_physics.hpp"
 #include "render/frustum.hpp"
 #include "render/greedy_mesher.hpp"
+#include "render/item_atlas.hpp"
 #include "render/quad_pool.hpp"
 #include "world/block_palette.hpp"
 #include "world/chunk_mesher.hpp"
@@ -764,6 +765,22 @@ void test_hud_state_and_audio() {
         for (int16_t s : pcm) max_amp = std::max(max_amp, std::abs(static_cast<int>(s)));
         SS_CHECK(max_amp > 1000 && max_amp <= 32767);
     }
+
+    // 5. Simple ItemTextureAtlas procedural fallbacks + Config UX defaults
+    ss::ItemTextureAtlas atlas;
+    atlas.init_fallbacks();
+    SS_CHECK(atlas.pixels.size() == 256u * 256u * 4u);
+    const ss::IconUV uv_sw = atlas.lookup(276, 0);   // Diamond sword -> kFbSword (no tint_fallback)
+    const ss::IconUV uv_cp = atlas.lookup(345, 0);   // Compass -> kFbCompass
+    const ss::IconUV uv_bd = atlas.lookup(355, 14);  // Bed -> kFbBed
+    const ss::IconUV uv_un = atlas.lookup(999, 0);   // Unknown -> tint_fallback == true
+    SS_CHECK(uv_sw.u0 >= 0.0f && uv_sw.u1 <= 1.0f && !uv_sw.tint_fallback);
+    SS_CHECK(uv_cp.u0 != uv_sw.u0 && !uv_cp.tint_fallback);
+    SS_CHECK(uv_bd.u0 != uv_sw.u0 && !uv_bd.tint_fallback);
+    SS_CHECK(uv_un.tint_fallback);
+
+    ss::Config ux_cfg;
+    SS_CHECK(ux_cfg.always_sprint && !ux_cfg.show_keystrokes && !ux_cfg.show_scoreboard && !ux_cfg.scoreboard_numbers);
 
     std::printf("[PASS] test_hud_state_and_audio\n");
 }

@@ -32,6 +32,7 @@ if(SLIPPERSTEVE_BUILD_TESTS)
         src/game/combat.cpp
         src/game/hud_state.cpp
         src/audio/sound_cues.cpp
+        src/render/item_atlas.cpp
     )
     target_include_directories(slippersteve_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     target_link_libraries(slippersteve_tests PRIVATE ZLIB::ZLIB pthread dl)
@@ -83,6 +84,7 @@ if(SLIPPERSTEVE_BUILD_CLIENT)
         src/render/world_renderer.cpp
         src/render/entity_renderer.cpp
         src/render/hud_renderer.cpp
+        src/render/item_atlas.cpp
         src/net/packet_framer.cpp
         src/net/net_client.cpp
         src/game/inventory.cpp
