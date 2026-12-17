@@ -18,6 +18,8 @@ struct PlayerInput {
     bool sprint_hold = false;
     bool toggle_sprint = false;
     bool using_item = false;
+    bool lmb_held = false;
+    bool rmb_held = false;
 };
 
 struct MotionPacketOut {

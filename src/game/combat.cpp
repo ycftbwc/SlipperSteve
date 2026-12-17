@@ -159,7 +159,8 @@ bool raycast_world_block(
 RaycastResult raycast_combat(
     const Vec3& eye, float yaw_deg, float pitch_deg,
     double block_reach, double entity_reach, int32_t self_eid,
-    const ChunkWorld& world, const EntityManager& entities) {
+    const ChunkWorld& world, const EntityManager& entities,
+    double alpha) {
     const Vec3 dir = normalize(mc_look_vector(yaw_deg, pitch_deg));
 
     RaycastResult block_hit{};
@@ -171,11 +172,11 @@ RaycastResult raycast_combat(
     bool hit_entity = false;
 
     for (const auto& [eid, e] : entities.entities) {
-        if (eid == self_eid || e.invisible) continue;
+        if (eid == self_eid) continue;
         if (e.kind != Entity::Kind::PLAYER && e.kind != Entity::Kind::MOB) continue;
 
         // Vanilla 1.8.9 getCollisionBorderSize() adds +0.1f expansion on every face
-        const AABB box = e.bounding_box().expand(0.1, 0.1, 0.1);
+        const AABB box = e.bounding_box_at(alpha).expand(0.1, 0.1, 0.1);
         double ht = 0.0;
         int8_t hf = 1;
         if (intersect_ray_aabb(eye.x, eye.y, eye.z, dir.x, dir.y, dir.z, box, best_e_dist, ht, hf)) {
@@ -191,6 +192,214 @@ RaycastResult raycast_combat(
 
     (void)hit_entity;
     return best;
+}
+
+namespace {
+
+enum class ToolCat : uint8_t {
+    NONE = 0,
+    PICK,
+    AXE,
+    SHOVEL,
+    SWORD,
+    SHEARS,
+};
+
+struct BlockBreakSpec {
+    float hardness = 1.5f;
+    ToolCat req_tool = ToolCat::PICK;
+    uint8_t min_tier = 0;
+    bool hand_harvestable = false;
+};
+
+void classify_held_tool(int16_t id, ToolCat& cat, uint8_t& tier, float& speed) {
+    cat = ToolCat::NONE;
+    tier = 0;
+    speed = 1.0f;
+    switch (id) {
+        case 269: cat = ToolCat::SHOVEL; tier = 0; speed = 2.0f; break;
+        case 273: cat = ToolCat::SHOVEL; tier = 1; speed = 4.0f; break;
+        case 256: cat = ToolCat::SHOVEL; tier = 2; speed = 6.0f; break;
+        case 277: cat = ToolCat::SHOVEL; tier = 3; speed = 8.0f; break;
+        case 284: cat = ToolCat::SHOVEL; tier = 0; speed = 12.0f; break;
+
+        case 270: cat = ToolCat::PICK; tier = 0; speed = 2.0f; break;
+        case 274: cat = ToolCat::PICK; tier = 1; speed = 4.0f; break;
+        case 257: cat = ToolCat::PICK; tier = 2; speed = 6.0f; break;
+        case 278: cat = ToolCat::PICK; tier = 3; speed = 8.0f; break;
+        case 285: cat = ToolCat::PICK; tier = 0; speed = 12.0f; break;
+
+        case 271: cat = ToolCat::AXE; tier = 0; speed = 2.0f; break;
+        case 275: cat = ToolCat::AXE; tier = 1; speed = 4.0f; break;
+        case 258: cat = ToolCat::AXE; tier = 2; speed = 6.0f; break;
+        case 279: cat = ToolCat::AXE; tier = 3; speed = 8.0f; break;
+        case 286: cat = ToolCat::AXE; tier = 0; speed = 12.0f; break;
+
+        case 268: cat = ToolCat::SWORD; tier = 0; speed = 1.5f; break;
+        case 272: cat = ToolCat::SWORD; tier = 1; speed = 1.5f; break;
+        case 267: cat = ToolCat::SWORD; tier = 2; speed = 1.5f; break;
+        case 276: cat = ToolCat::SWORD; tier = 3; speed = 1.5f; break;
+        case 283: cat = ToolCat::SWORD; tier = 0; speed = 1.5f; break;
+
+        case 359: cat = ToolCat::SHEARS; tier = 0; speed = 1.5f; break;
+        default: break;
+    }
+}
+
+BlockBreakSpec block_break_spec(uint16_t id) {
+    switch (id) {
+        case 0: case 7: case 8: case 9: case 10: case 11:
+        case 119: case 120: case 137: case 166:
+            return {-1.0f, ToolCat::NONE, 0, false};  // Unbreakable / fluid
+
+        case 6: case 31: case 32: case 37: case 38: case 39: case 40:
+        case 46: case 50: case 51: case 55: case 59: case 75: case 76:
+        case 83: case 90: case 93: case 94: case 104: case 105: case 111:
+        case 115: case 131: case 132: case 140: case 141: case 142:
+        case 149: case 150: case 165: case 175: case 177:
+            return {0.0f, ToolCat::NONE, 0, true};    // Instant break
+
+        case 1: return {1.5f, ToolCat::PICK, 0, false};
+        case 2: return {0.6f, ToolCat::SHOVEL, 0, true};
+        case 3: return {0.5f, ToolCat::SHOVEL, 0, true};
+        case 4: case 43: case 44: case 45: case 48: case 67: case 108:
+        case 112: case 113: case 114: case 125: case 126: case 139:
+            return {2.0f, ToolCat::PICK, 0, false};
+        case 5: case 17: case 47: case 53: case 58: case 84: case 85:
+        case 107: case 134: case 135: case 136: case 162: case 163: case 164:
+        case 183: case 184: case 185: case 186: case 187:
+        case 188: case 189: case 190: case 191: case 192:
+            return {2.0f, ToolCat::AXE, 0, true};
+        case 54: case 146: return {2.5f, ToolCat::AXE, 0, true};
+        case 63: case 68: case 86: case 91: case 103: case 170:
+            return {1.0f, ToolCat::AXE, 0, true};
+        case 64: case 193: case 194: case 195: case 196: case 197:
+            return {3.0f, ToolCat::AXE, 0, true};
+        case 71: return {5.0f, ToolCat::PICK, 0, false};
+        case 96: return {3.0f, ToolCat::AXE, 0, true};
+        case 167: return {5.0f, ToolCat::PICK, 0, false};
+        case 65: return {0.4f, ToolCat::AXE, 0, true};
+        case 12: case 13: case 60: case 82: case 88: case 110:
+            return {(id == 13 || id == 60 || id == 82 || id == 110) ? 0.6f : 0.5f, ToolCat::SHOVEL, 0, true};
+        case 78: return {0.1f, ToolCat::SHOVEL, 0, false};
+        case 80: return {0.2f, ToolCat::SHOVEL, 0, false};
+        case 14: case 56: case 73: case 74: case 129:
+            return {3.0f, ToolCat::PICK, 2, false};
+        case 15: case 21:
+            return {3.0f, ToolCat::PICK, 1, false};
+        case 16:
+            return {3.0f, ToolCat::PICK, 0, false};
+        case 18: case 161: return {0.2f, ToolCat::SHEARS, 0, true};
+        case 19: return {0.6f, ToolCat::NONE, 0, true};
+        case 20: case 95: case 102: case 160:
+            return {0.3f, ToolCat::NONE, 0, true};
+        case 22: case 121: case 138:
+            return {3.0f, ToolCat::PICK, 0, id == 138};
+        case 23: case 61: case 62: case 158:
+            return {3.5f, ToolCat::PICK, 0, false};
+        case 24: case 128: case 155: case 156: case 179: case 180: case 181: case 182:
+            return {0.8f, ToolCat::PICK, 0, false};
+        case 25: case 151: case 178:
+            return {0.8f, ToolCat::AXE, 0, true};
+        case 26: return {0.2f, ToolCat::NONE, 0, true};
+        case 27: case 28: case 66: case 157:
+            return {0.7f, ToolCat::PICK, 0, true};
+        case 29: case 33: case 69: case 70: case 72: case 77: case 143: case 147: case 148:
+            return {0.5f, ToolCat::NONE, 0, true};
+        case 30: return {4.0f, ToolCat::SHEARS, 0, false};
+        case 35: return {0.8f, ToolCat::SHEARS, 0, true};
+        case 41: return {3.0f, ToolCat::PICK, 2, false};
+        case 42: return {5.0f, ToolCat::PICK, 1, false};
+        case 49: return {50.0f, ToolCat::PICK, 3, false};
+        case 52: case 116: case 145:
+            return {5.0f, ToolCat::PICK, 0, false};
+        case 57: case 133:
+            return {5.0f, ToolCat::PICK, 2, false};
+        case 79: case 174:
+            return {0.5f, ToolCat::PICK, 0, true};
+        case 81: return {0.4f, ToolCat::NONE, 0, true};
+        case 87: return {0.4f, ToolCat::PICK, 0, false};
+        case 89: case 169:
+            return {0.3f, ToolCat::NONE, 0, true};
+        case 98: case 109:
+            return {1.5f, ToolCat::PICK, 0, false};
+        case 101: return {5.0f, ToolCat::PICK, 0, false};
+        case 106: return {0.2f, ToolCat::AXE, 0, true};
+        case 130: return {22.5f, ToolCat::PICK, 0, false};
+        case 152: case 173:
+            return {5.0f, ToolCat::PICK, 0, false};
+        case 154: return {3.0f, ToolCat::PICK, 0, false};
+        case 159: case 172:
+            return {1.25f, ToolCat::PICK, 0, false};
+        case 168: return {1.5f, ToolCat::PICK, 0, false};
+        case 171: return {0.1f, ToolCat::NONE, 0, true};
+        default: return {1.5f, ToolCat::PICK, 0, true};
+    }
+}
+
+}  // namespace
+
+float block_break_damage_per_tick(
+    uint16_t block_id, const ItemStack& held,
+    bool on_ground, bool in_water,
+    int haste_amp, int mining_fatigue_amp) {
+    const BlockBreakSpec spec = block_break_spec(block_id);
+    if (spec.hardness < 0.0f) return 0.0f;
+    if (spec.hardness == 0.0f) return 1.0f;
+
+    ToolCat held_cat = ToolCat::NONE;
+    uint8_t held_tier = 0;
+    float held_speed = 1.0f;
+    if (!held.empty()) {
+        classify_held_tool(held.id, held_cat, held_tier, held_speed);
+    }
+
+    bool effective = false;
+    float tool_speed = 1.0f;
+    if (held_cat != ToolCat::NONE) {
+        if (held_cat == ToolCat::SWORD) {
+            if (block_id == 30) {
+                effective = true;
+                tool_speed = 15.0f;
+            } else if (spec.hand_harvestable && block_id != 35) {
+                tool_speed = 1.5f;
+            }
+        } else if (held_cat == ToolCat::SHEARS) {
+            if (block_id == 35) {
+                effective = true;
+                tool_speed = 5.0f;
+            } else if (block_id == 18 || block_id == 161 || block_id == 30) {
+                effective = true;
+                tool_speed = 15.0f;
+            } else if (block_id == 106) {
+                effective = true;
+                tool_speed = 2.0f;
+            }
+        } else if (held_cat == spec.req_tool) {
+            effective = true;
+            tool_speed = held_speed;
+        }
+    }
+
+    // Apply Efficiency when the tool has a speed bonus (> 1.0f) or matches the block
+    float speed = tool_speed;
+    if (speed > 1.0f && held.efficiency_level > 0) {
+        speed += static_cast<float>(held.efficiency_level * held.efficiency_level + 1);
+    }
+
+    if (haste_amp >= 0) {
+        speed *= 1.0f + static_cast<float>(haste_amp + 1) * 0.2f;
+    }
+    if (mining_fatigue_amp >= 0) {
+        static constexpr float kFatigueMul[4] = {0.3f, 0.09f, 0.0027f, 0.00081f};
+        speed *= kFatigueMul[std::min(mining_fatigue_amp, 3)];
+    }
+    if (in_water) speed *= 0.2f;
+    if (!on_ground) speed *= 0.2f;
+
+    const bool can_harvest = spec.hand_harvestable || (effective && held_tier >= spec.min_tier);
+    const float divisor = can_harvest ? 30.0f : 100.0f;
+    return speed / spec.hardness / divisor;
 }
 
 void CombatTracker::clear() {

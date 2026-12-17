@@ -39,6 +39,8 @@ public:
     void select_hotbar_slot(uint8_t slot);
     void use_held_item();
     void drop_held_item(bool whole_stack);
+    void abort_digging();
+    void release_use_item(bool send_packet);
     void open_player_inventory();
     void close_active_inventory();
     void click_inventory_slot(int16_t slot, int8_t button, int8_t mode);
@@ -57,10 +59,20 @@ public:
     const std::string& chat_input() const { return chat_input_; }
     const std::deque<std::string>& chat_log() const { return chat_log_; }
     NetStats net_stats() const { return net_.stats(); }
-    double tick_alpha() const { return static_cast<double>(tick_accum_ns_) / 50000000.0; }
+    double tick_alpha() const {
+        const double a = static_cast<double>(tick_accum_ns_) / 50000000.0;
+        return (a < 0.0) ? 0.0 : (a > 1.0 ? 1.0 : a);
+    }
+    Vec3 interpolated_eye(double alpha) const;
+    bool is_using_item() const { return active_use_kind != ItemUseKind::NONE; }
     bool consume_hurt_cue() {
         const bool v = pending_hurt_cue;
         pending_hurt_cue = false;
+        return v;
+    }
+    bool consume_block_cue() {
+        const bool v = pending_block_cue;
+        pending_block_cue = false;
         return v;
     }
 
@@ -72,6 +84,23 @@ public:
     float health = 20.0f;
     int32_t food = 20;
     bool pending_hurt_cue = false;
+    bool pending_block_cue = false;
+    int haste_amp = -1;
+    int mining_fatigue_amp = -1;
+
+    bool is_digging = false;
+    int32_t dig_x = 0;
+    int32_t dig_y = 0;
+    int32_t dig_z = 0;
+    int8_t dig_face = 1;
+    float dig_progress = 0.0f;
+    int dig_delay_ticks = 0;
+
+    ItemUseKind active_use_kind = ItemUseKind::NONE;
+    int16_t active_use_item_id = -1;
+    int item_use_ticks = 0;
+    int item_use_max_ticks = 0;
+    int right_click_delay_ticks = 0;
 
     PlayerPhysics physics;
     InventoryState inv;
@@ -100,6 +129,7 @@ private:
     void handle_packet(const IncomingPacket& pkt, const Config& cfg);
     void push_chat_line(const std::string& line);
     void sync_entity_hud_meta();
+    bool start_digging_block(const RaycastResult& hit, const ChunkWorld& world);
 
     NetClient net_;
     bool active_ = false;

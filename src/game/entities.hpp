@@ -78,6 +78,21 @@ struct Entity {
             pos_z + static_cast<double>(half_width),
         };
     }
+
+    AABB bounding_box_at(double alpha) const {
+        const double t = (alpha < 0.0) ? 0.0 : (alpha > 1.0 ? 1.0 : alpha);
+        const double ix = prev_x + (pos_x - prev_x) * t;
+        const double iy = prev_y + (pos_y - prev_y) * t;
+        const double iz = prev_z + (pos_z - prev_z) * t;
+        return {
+            ix - static_cast<double>(half_width),
+            iy,
+            iz - static_cast<double>(half_width),
+            ix + static_cast<double>(half_width),
+            iy + static_cast<double>(height),
+            iz + static_cast<double>(half_width),
+        };
+    }
 };
 
 /// Decodes Protocol 47 entity packets and advances 20 TPS interpolation/animation state.

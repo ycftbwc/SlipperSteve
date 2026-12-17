@@ -91,7 +91,7 @@ void BlockPalette::init_defaults(bool remove_ground_foliage) {
     set_all_meta(30, rgba(220, 220, 220, 150), BLK_KIND_TRANSLUCENT);  // web
     set_all_meta(36, 0u, BLK_KIND_AIR);   // piston_extension
     set_all_meta(50, 0u, BLK_KIND_AIR);   // torch (no hitbox)
-    set_all_meta(51, rgba(255, 120, 20, 180), BLK_KIND_TRANSLUCENT);  // fire
+    set_all_meta(51, 0u, BLK_KIND_AIR);   // fire (does not alter movement bounds)
     set_all_meta(55, 0u, BLK_KIND_AIR);   // redstone_wire
     set_all_meta(63, 0u, BLK_KIND_AIR);   // standing_sign
     set_all_meta(66, 0u, BLK_KIND_AIR);   // rail
@@ -102,7 +102,7 @@ void BlockPalette::init_defaults(bool remove_ground_foliage) {
     set_all_meta(75, 0u, BLK_KIND_AIR);   // unlit_redstone_torch
     set_all_meta(76, 0u, BLK_KIND_AIR);   // redstone_torch
     set_all_meta(77, 0u, BLK_KIND_AIR);   // stone_button
-    set_all_meta(90, rgba(160, 60, 240, 160), BLK_KIND_TRANSLUCENT);  // portal
+    set_all_meta(90, 0u, BLK_KIND_AIR);   // portal (does not impede movement)
     set_all_meta(93, 0u, BLK_KIND_AIR);   // unpowered_repeater
     set_all_meta(94, 0u, BLK_KIND_AIR);   // powered_repeater
     set_all_meta(111, 0u, BLK_KIND_AIR);  // waterlily (flat decoration)
@@ -205,6 +205,7 @@ void BlockPalette::init_defaults(bool remove_ground_foliage) {
     set_all_meta(89, rgba(242, 206, 112)); // glowstone
     set_all_meta(91, rgba(232, 160, 48));  // lit_pumpkin
     set_all_meta(98, rgba(122, 122, 124)); // stonebrick
+    set_all_meta(101, rgba(110, 114, 118, 175), BLK_KIND_TRANSLUCENT); // iron_bars
     set_all_meta(102, rgba(200, 232, 242, 95), BLK_KIND_TRANSLUCENT); // glass_pane
     struct WoodVariant { int id; uint8_t wood_idx; };
     static constexpr WoodVariant kFenceGates[6] = {

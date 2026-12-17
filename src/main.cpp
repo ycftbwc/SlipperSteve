@@ -441,165 +441,6 @@ int main(int argc, char** argv) {
         window.poll_events();
         renderer.resize(window.width(), window.height());
 
-        if (online_mode) {
-            if (cfg.auto_walk_seconds > 0.0 && session.has_spawned &&
-                world.find_chunk(static_cast<int32_t>(std::floor(session.physics.pos_x)) >> 4,
-                                 static_cast<int32_t>(std::floor(session.physics.pos_z)) >> 4)) {
-                if (auto_walk_start_ns == 0) auto_walk_start_ns = t_frame_start;
-                const uint64_t aw_el = t_frame_start - auto_walk_start_ns;
-                live_input = ss::PlayerInput{};
-                if (aw_el < auto_walk_ns) {
-                    const double aw_s = static_cast<double>(aw_el) * 1e-9;
-                    if (aw_s < 1.8) {
-                        live_input.forward = true;
-                        live_input.toggle_sprint = true;
-                        live_input.jump = (std::fmod(aw_s, 0.85) < 0.2);
-                    } else if (aw_s < 3.4) {
-                        live_input.forward = true;
-                        live_input.left = true;
-                        live_input.toggle_sprint = true;
-                    } else if (aw_s < 4.8) {
-                        live_input.forward = true;
-                        live_input.sneak = true;
-                    }
-                }
-            }
-            session.update(t_frame_start, cfg, live_input, &world);
-            const ss::NetStats nst = session.net_stats();
-            if (nst.state == ss::NetState::Failed) {
-                std::fprintf(stderr, "[error] %s\n", nst.status_text.c_str());
-                exit_code = 1;
-                break;
-            }
-
-            // Stream chunk unloads, empty air connectivity, dirty meshing, and GPU uploads
-            if (!world.take_unloaded_sections().empty()) {
-                for (const ss::SectionKey& k : world.take_unloaded_sections()) {
-                    renderer.remove_section(k);
-                }
-                world.clear_unloaded_sections();
-            }
-            if (!world.air_sections().empty()) {
-                for (const ss::SectionKey& k : world.air_sections()) {
-                    renderer.upsert_empty_air_section(k);
-                }
-                world.clear_air_sections();
-            }
-
-            const size_t snap_budget = (renderer.total_quads() == 0u) ? 64u : 24u;
-            world.pop_dirty_snapshots(snap_budget, dirty_snaps);
-            const uint32_t gen = world.generation();
-            for (auto& snap : dirty_snaps) {
-                ss::MeshJob job;
-                job.key = snap.key;
-                job.generation = gen;
-                job.padded = snap.padded;
-                mesher.enqueue(std::move(job));
-            }
-
-            mesher.drain_completed(64u, done_meshes);
-            for (const auto& dm : done_meshes) {
-                if (dm.generation == gen) {
-                    renderer.upsert_section(dm.key, dm.opaque_quads, dm.translucent_quads, dm.vis_mask);
-                }
-            }
-
-            if (session.has_spawned) {
-                const double alpha = session.tick_alpha();
-                const auto lerp_d = [&](double a, double b) {
-                    return static_cast<float>(a + (b - a) * alpha);
-                };
-                eye = {
-                    lerp_d(session.physics.prev_pos_x, session.physics.pos_x),
-                    lerp_d(session.physics.prev_pos_y, session.physics.pos_y) + session.physics.eye_height(),
-                    lerp_d(session.physics.prev_pos_z, session.physics.pos_z),
-                };
-                yaw_deg = session.physics.yaw;
-                pitch_deg = session.physics.pitch;
-
-                if (cfg.auto_menu_test) {
-                    if (auto_menu_stage == 0 && session.inv.player_slots[36].id == 345) {
-                        session.select_hotbar_slot(1);
-                        session.select_hotbar_slot(0);
-                        session.use_held_item();
-                        auto_menu_stage = 1;
-                    } else if (auto_menu_stage == 1 && session.inv.container_window_id != 0 &&
-                               session.inv.container_slots.size() > 11u &&
-                               session.inv.container_slots[11].id == 355) {
-                        session.click_inventory_slot(11, 0, 0);
-                        auto_menu_stage = 2;
-                    } else if (auto_menu_stage == 2 && session.respawn_count >= 2 &&
-                               session.inv.container_window_id == 0) {
-                        std::printf("[auto-menu] PASS (held=0->1->0, C08 compass, S2D menu, C0E slot=11, S07 switched)\n");
-                        auto_menu_stage = 3;
-                    }
-                }
-
-                if (cfg.auto_combat_test) {
-                    const ss::Entity* bot = session.entities.find(200);
-                    if (auto_combat_stage == 0 && bot) {
-                        const double dx = bot->pos_x - session.physics.pos_x;
-                        const double dy = (bot->pos_y + 1.0) - (session.physics.pos_y + session.physics.eye_height());
-                        const double dz = bot->pos_z - session.physics.pos_z;
-                        const double horiz = std::sqrt(dx * dx + dz * dz);
-                        session.physics.yaw = static_cast<float>(std::atan2(-dx, dz) / kDegToRad);
-                        session.physics.pitch = static_cast<float>(-std::atan2(dy, std::max(0.01, horiz)) / kDegToRad);
-                        yaw_deg = session.physics.yaw;
-                        pitch_deg = session.physics.pitch;
-                        const ss::RaycastResult res = session.perform_left_click(t_frame_start, cfg, world);
-                        trigger_left_click_cue(audio, session, res);
-                        if (res.kind == ss::RaycastResult::Kind::ENTITY && res.entity_id == 200) {
-                            auto_combat_stage = 1;
-                        }
-                    } else if (auto_combat_stage == 1 && bot && bot->hurt_ticks > 0) {
-                        std::string sb_title;
-                        std::vector<ss::SidebarLine> sb_lines;
-                        session.hud_state.build_sidebar(sb_title, sb_lines);
-                        if (session.hud_state.tab_players.size() >= 2u && sb_lines.size() >= 2u) {
-                            std::printf(
-                                "[auto-combat] PASS (aimed eid=200 dist=%.2f, C0A->C02 sent, S1A hurt_ticks=%d, tab=%zu sidebar=%zu actionbar=\"%s\" audio=%d)\n",
-                                std::sqrt((bot->pos_x - session.physics.pos_x) * (bot->pos_x - session.physics.pos_x) +
-                                          (bot->pos_z - session.physics.pos_z) * (bot->pos_z - session.physics.pos_z)),
-                                bot->hurt_ticks,
-                                session.hud_state.tab_players.size(), sb_lines.size(),
-                                session.hud_state.actionbar_text.c_str(), audio_ready ? 1 : 0);
-                            auto_combat_stage = 2;
-                        }
-                    }
-                }
-            }
-
-            if (session.consume_hurt_cue()) {
-                audio.play(ss::SoundCue::Hurt);
-            }
-
-            const bool spawned_now = session.has_spawned;
-            const uint64_t joins_now = session.join_count;
-            const uint64_t respawns_now = session.respawn_count;
-            if (session.inv.container_window_id != 0 && prev_container_wid == 0) {
-                window.set_ui_open(true);
-                window.unlock_pointer();
-            } else if (session.inv.container_window_id == 0 && prev_container_wid != 0) {
-                if (!switcher_open && !session.inv.any_window_open() && !session.is_chat_open()) {
-                    window.set_ui_open(false);
-                    window.request_auto_lock();
-                }
-            }
-            if ((!prev_spawned && spawned_now) ||
-                (joins_now != prev_join_count) ||
-                (respawns_now != prev_respawn_count)) {
-                if (!switcher_open && !session.inv.any_window_open() && !session.is_chat_open()) {
-                    window.set_ui_open(false);
-                    window.set_chat_open(false);
-                    window.request_auto_lock();
-                }
-            }
-            prev_spawned = spawned_now;
-            prev_join_count = joins_now;
-            prev_respawn_count = respawns_now;
-            prev_container_wid = session.inv.container_window_id;
-        }
-
         if (cfg.auto_quit_seconds > 0.0 && (t_frame_start - t_loop_start) >= auto_quit_ns) {
             break;
         }
@@ -732,6 +573,7 @@ int main(int argc, char** argv) {
                             switcher_sel = row;
                             const auto& se = servers[static_cast<size_t>(row)];
                             connect_to_server(se.host, se.port);
+                            mouse_events.clear();
                             break;
                         }
                     }
@@ -770,19 +612,6 @@ int main(int argc, char** argv) {
                     const int next_slot = ((static_cast<int>(session.inv.selected_hotbar) + scroll_steps) % 9 + 9) % 9;
                     session.select_hotbar_slot(static_cast<uint8_t>(next_slot));
                 }
-                for (const ss::MouseEvent& me : mouse_events) {
-                    if (!me.pressed) continue;
-                    if (me.button == BTN_LEFT && window.is_pointer_locked()) {
-                        const ss::RaycastResult res = session.perform_left_click(t_frame_start, cfg, world);
-                        trigger_left_click_cue(audio, session, res);
-                    } else if (me.button == BTN_RIGHT) {
-                        const uint64_t prev_places = session.block_places_sent;
-                        session.perform_right_click(t_frame_start, world);
-                        if (session.block_places_sent > prev_places) {
-                            audio.play(ss::SoundCue::Block);
-                        }
-                    }
-                }
             }
 
             const bool modal_ui_open = switcher_open || (online_mode && session.inv.any_window_open());
@@ -793,9 +622,14 @@ int main(int argc, char** argv) {
             if (prev_suppress_world_input && !suppress_world_input) {
                 window.request_auto_lock();
             }
+            if (suppress_world_input && online_mode) {
+                session.abort_digging();
+                session.release_use_item(true);
+            }
             prev_suppress_world_input = suppress_world_input;
 
             if (!suppress_world_input) {
+                // Consume mouse delta BEFORE click events & physics ticks so aim is zero-latency
                 double raw_dx = 0.0, raw_dy = 0.0;
                 window.consume_mouse_delta(raw_dx, raw_dy);
                 if (raw_dx != 0.0 || raw_dy != 0.0) {
@@ -813,6 +647,29 @@ int main(int argc, char** argv) {
                     }
                 }
 
+                if (online_mode) {
+                    for (const ss::MouseEvent& me : mouse_events) {
+                        if (me.button == BTN_LEFT) {
+                            if (me.pressed && window.is_pointer_locked()) {
+                                const ss::RaycastResult res = session.perform_left_click(t_frame_start, cfg, world);
+                                trigger_left_click_cue(audio, session, res);
+                            } else if (!me.pressed) {
+                                session.abort_digging();
+                            }
+                        } else if (me.button == BTN_RIGHT) {
+                            if (me.pressed && window.is_pointer_locked()) {
+                                const uint64_t prev_places = session.block_places_sent;
+                                session.perform_right_click(t_frame_start, world);
+                                if (session.block_places_sent > prev_places) {
+                                    audio.play(ss::SoundCue::Block);
+                                }
+                            } else if (!me.pressed) {
+                                session.release_use_item(true);
+                            }
+                        }
+                    }
+                }
+
                 if (online_mode && cfg.auto_walk_seconds <= 0.0) {
                     live_input.forward = window.is_key_down(KEY_W);
                     live_input.back = window.is_key_down(KEY_S);
@@ -822,6 +679,8 @@ int main(int argc, char** argv) {
                     live_input.sneak = window.is_key_down(KEY_LEFTSHIFT);
                     live_input.sprint_hold = window.is_key_down(KEY_LEFTCTRL);
                     live_input.toggle_sprint = toggle_sprint;
+                    live_input.lmb_held = window.is_pointer_locked() && window.is_mouse_button_down(BTN_LEFT);
+                    live_input.rmb_held = window.is_pointer_locked() && window.is_mouse_button_down(BTN_RIGHT);
                 } else if (!online_mode) {
                     const ss::Vec3 fwd = ss::normalize(ss::mc_look_vector(yaw_deg, 0.0f));
                     const ss::Vec3 right = ss::normalize(ss::cross(fwd, ss::Vec3{0.0f, 1.0f, 0.0f}));
@@ -847,21 +706,182 @@ int main(int argc, char** argv) {
             }
         }
 
+        if (online_mode) {
+            if (cfg.auto_walk_seconds > 0.0 && session.has_spawned &&
+                world.find_chunk(static_cast<int32_t>(std::floor(session.physics.pos_x)) >> 4,
+                                 static_cast<int32_t>(std::floor(session.physics.pos_z)) >> 4)) {
+                if (auto_walk_start_ns == 0) auto_walk_start_ns = t_frame_start;
+                const uint64_t aw_el = t_frame_start - auto_walk_start_ns;
+                live_input = ss::PlayerInput{};
+                if (aw_el < auto_walk_ns) {
+                    const double aw_s = static_cast<double>(aw_el) * 1e-9;
+                    if (aw_s < 1.8) {
+                        live_input.forward = true;
+                        live_input.toggle_sprint = true;
+                        live_input.jump = (std::fmod(aw_s, 0.85) < 0.2);
+                    } else if (aw_s < 3.4) {
+                        live_input.forward = true;
+                        live_input.left = true;
+                        live_input.toggle_sprint = true;
+                    } else if (aw_s < 4.8) {
+                        live_input.forward = true;
+                        live_input.sneak = true;
+                    }
+                }
+            }
+            const uint64_t prev_places = session.block_places_sent;
+            session.update(t_frame_start, cfg, live_input, &world);
+            if (session.block_places_sent > prev_places) {
+                audio.play(ss::SoundCue::Block);
+            }
+            if (session.consume_block_cue()) {
+                audio.play(ss::SoundCue::Block);
+            }
+            const ss::NetStats nst = session.net_stats();
+            if (nst.state == ss::NetState::Failed) {
+                std::fprintf(stderr, "[error] %s\n", nst.status_text.c_str());
+                exit_code = 1;
+                break;
+            }
+
+            // Stream chunk unloads, empty air connectivity, dirty meshing, and GPU uploads
+            if (!world.take_unloaded_sections().empty()) {
+                for (const ss::SectionKey& k : world.take_unloaded_sections()) {
+                    renderer.remove_section(k);
+                }
+                world.clear_unloaded_sections();
+            }
+            if (!world.air_sections().empty()) {
+                for (const ss::SectionKey& k : world.air_sections()) {
+                    renderer.upsert_empty_air_section(k);
+                }
+                world.clear_air_sections();
+            }
+
+            const size_t snap_budget = (renderer.total_quads() == 0u) ? 64u : 24u;
+            world.pop_dirty_snapshots(snap_budget, dirty_snaps);
+            const uint32_t gen = world.generation();
+            for (auto& snap : dirty_snaps) {
+                ss::MeshJob job;
+                job.key = snap.key;
+                job.generation = gen;
+                job.padded = snap.padded;
+                mesher.enqueue(std::move(job));
+            }
+
+            mesher.drain_completed(64u, done_meshes);
+            for (const auto& dm : done_meshes) {
+                if (dm.generation == gen) {
+                    renderer.upsert_section(dm.key, dm.opaque_quads, dm.translucent_quads, dm.vis_mask);
+                }
+            }
+
+            if (session.has_spawned) {
+                const double alpha = session.tick_alpha();
+                eye = session.interpolated_eye(alpha);
+                yaw_deg = session.physics.yaw;
+                pitch_deg = session.physics.pitch;
+
+                if (cfg.auto_menu_test) {
+                    if (auto_menu_stage == 0 && session.inv.player_slots[36].id == 345) {
+                        session.select_hotbar_slot(1);
+                        session.select_hotbar_slot(0);
+                        session.use_held_item();
+                        auto_menu_stage = 1;
+                    } else if (auto_menu_stage == 1 && session.inv.container_window_id != 0 &&
+                               session.inv.container_slots.size() > 11u &&
+                               session.inv.container_slots[11].id == 355) {
+                        session.click_inventory_slot(11, 0, 0);
+                        auto_menu_stage = 2;
+                    } else if (auto_menu_stage == 2 && session.respawn_count >= 2 &&
+                               session.inv.container_window_id == 0) {
+                        std::printf("[auto-menu] PASS (held=0->1->0, C08 compass, S2D menu, C0E slot=11, S07 switched)\n");
+                        auto_menu_stage = 3;
+                    }
+                }
+
+                if (cfg.auto_combat_test) {
+                    const ss::Entity* bot = session.entities.find(200);
+                    if (auto_combat_stage == 0 && bot) {
+                        const double dx = bot->pos_x - session.physics.pos_x;
+                        const double dy = (bot->pos_y + 1.0) - (session.physics.pos_y + session.physics.eye_height());
+                        const double dz = bot->pos_z - session.physics.pos_z;
+                        const double horiz = std::sqrt(dx * dx + dz * dz);
+                        session.physics.yaw = static_cast<float>(std::atan2(-dx, dz) / kDegToRad);
+                        session.physics.pitch = static_cast<float>(-std::atan2(dy, std::max(0.01, horiz)) / kDegToRad);
+                        yaw_deg = session.physics.yaw;
+                        pitch_deg = session.physics.pitch;
+                        const ss::RaycastResult res = session.perform_left_click(t_frame_start, cfg, world);
+                        trigger_left_click_cue(audio, session, res);
+                        if (res.kind == ss::RaycastResult::Kind::ENTITY && res.entity_id == 200) {
+                            auto_combat_stage = 1;
+                        }
+                    } else if (auto_combat_stage == 1 && bot && bot->hurt_ticks > 0) {
+                        std::string sb_title;
+                        std::vector<ss::SidebarLine> sb_lines;
+                        session.hud_state.build_sidebar(sb_title, sb_lines);
+                        if (session.hud_state.tab_players.size() >= 2u && sb_lines.size() >= 2u) {
+                            std::printf(
+                                "[auto-combat] PASS (aimed eid=200 dist=%.2f, C0A->C02 sent, S1A hurt_ticks=%d, tab=%zu sidebar=%zu actionbar=\"%s\" audio=%d)\n",
+                                std::sqrt((bot->pos_x - session.physics.pos_x) * (bot->pos_x - session.physics.pos_x) +
+                                          (bot->pos_z - session.physics.pos_z) * (bot->pos_z - session.physics.pos_z)),
+                                bot->hurt_ticks,
+                                session.hud_state.tab_players.size(), sb_lines.size(),
+                                session.hud_state.actionbar_text.c_str(), audio_ready ? 1 : 0);
+                            auto_combat_stage = 2;
+                        }
+                    }
+                }
+            }
+
+            if (session.consume_hurt_cue()) {
+                audio.play(ss::SoundCue::Hurt);
+            }
+
+            const bool spawned_now = session.has_spawned;
+            const uint64_t joins_now = session.join_count;
+            const uint64_t respawns_now = session.respawn_count;
+            if (session.inv.container_window_id != 0 && prev_container_wid == 0) {
+                window.set_ui_open(true);
+                window.unlock_pointer();
+            } else if (session.inv.container_window_id == 0 && prev_container_wid != 0) {
+                if (!switcher_open && !session.inv.any_window_open() && !session.is_chat_open()) {
+                    window.set_ui_open(false);
+                    window.request_auto_lock();
+                }
+            }
+            if ((!prev_spawned && spawned_now) ||
+                (joins_now != prev_join_count) ||
+                (respawns_now != prev_respawn_count)) {
+                if (!switcher_open && !session.inv.any_window_open() && !session.is_chat_open()) {
+                    window.set_ui_open(false);
+                    window.set_chat_open(false);
+                    window.request_auto_lock();
+                }
+            }
+            prev_spawned = spawned_now;
+            prev_join_count = joins_now;
+            prev_respawn_count = respawns_now;
+            prev_container_wid = session.inv.container_window_id;
+        }
+
         const ss::Mat4 vp = build_view_proj(eye, yaw_deg, pitch_deg);
-        const ss::RenderFrameMetrics rm = renderer.render_frame(eye, vp, cfg.occlusion_culling);
+        uint64_t world_pass_t0 = 0;
+        ss::RenderFrameMetrics rm = renderer.begin_world_pass(eye, vp, cfg.occlusion_culling, &world_pass_t0);
         if (rm.draw_calls > last_draw_calls) last_draw_calls = rm.draw_calls;
 
         const double frame_alpha = online_mode ? session.tick_alpha() : 0.0;
         if (online_mode) {
             entity_renderer.render(vp, session.entities, frame_alpha, cfg.blobbies, session.entity_id);
         }
+        renderer.end_world_pass(rm, world_pass_t0);
 
         ss::RaycastResult hover_hit{};
         if (online_mode && session.has_spawned && !switcher_open && !session.inv.any_window_open()) {
             const double hb = (session.gamemode == 1) ? 5.0 : 4.5;
             const double he = (session.gamemode == 1) ? 4.5 : 3.0;
             hover_hit = ss::raycast_combat(
-                eye, yaw_deg, pitch_deg, hb, he, session.entity_id, world, session.entities);
+                eye, yaw_deg, pitch_deg, hb, he, session.entity_id, world, session.entities, frame_alpha);
         }
 
         const bool draw_hud = (!offline_bench || cfg.show_hud_in_bench || online_mode || switcher_open);
@@ -871,6 +891,33 @@ int main(int argc, char** argv) {
                 const uint32_t cross_col =
                     (hover_hit.kind == ss::RaycastResult::Kind::ENTITY) ? 0xFFFF4444u : 0xE6FFFFFFu;
                 hud.push_crosshair(window.width(), window.height(), cross_col);
+
+                if (online_mode && session.is_digging) {
+                    const float p = std::clamp(session.dig_progress, 0.0f, 1.0f);
+                    const float bw = 44.0f;
+                    const float bx = std::floor((static_cast<float>(window.width()) - bw) * 0.5f);
+                    const float by = std::floor(static_cast<float>(window.height()) * 0.5f) + 12.0f;
+                    hud.push_rect(bx, by, bw, 5.0f, 0xAA101010u);
+                    hud.push_rect(bx + 1.0f, by + 1.0f, (bw - 2.0f) * p, 3.0f, 0xFF44BBFFu);
+                } else if (online_mode && session.is_using_item()) {
+                    const float bw = 44.0f;
+                    const float bx = std::floor((static_cast<float>(window.width()) - bw) * 0.5f);
+                    const float by = std::floor(static_cast<float>(window.height()) * 0.5f) + 12.0f;
+                    if (session.active_use_kind == ss::ItemUseKind::BOW) {
+                        const float charge = std::clamp(static_cast<float>(session.item_use_ticks) / 20.0f, 0.0f, 1.0f);
+                        const uint32_t col = (charge >= 1.0f) ? 0xFF44FF44u : 0xFF44DDFFu;
+                        hud.push_rect(bx, by, bw, 5.0f, 0xAA101010u);
+                        hud.push_rect(bx + 1.0f, by + 1.0f, (bw - 2.0f) * charge, 3.0f, col);
+                    } else if (session.active_use_kind == ss::ItemUseKind::FOOD ||
+                               session.active_use_kind == ss::ItemUseKind::GOLDEN_APPLE ||
+                               session.active_use_kind == ss::ItemUseKind::DRINK) {
+                        const float prog = std::clamp(static_cast<float>(session.item_use_ticks) / 32.0f, 0.0f, 1.0f);
+                        hud.push_rect(bx, by, bw, 5.0f, 0xAA101010u);
+                        hud.push_rect(bx + 1.0f, by + 1.0f, (bw - 2.0f) * prog, 3.0f, 0xFF44DDFFu);
+                    } else if (session.active_use_kind == ss::ItemUseKind::SWORD_BLOCK) {
+                        hud.push_rect(bx + 14.0f, by, 16.0f, 3.0f, 0xFFFFDD66u);
+                    }
+                }
             }
 
             if (online_mode && !switcher_open) {

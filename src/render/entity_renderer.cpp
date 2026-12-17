@@ -281,7 +281,6 @@ void EntityRenderer::render(
     last_box_count_ = count;
     std::memcpy(ssbo_ptr_[slot], boxes_.data(), count * sizeof(EntityBoxGPU));
 
-    gl::glBindFramebuffer(GL_FRAMEBUFFER, 0);
     gl::glEnable(GL_DEPTH_TEST);
     gl::glDepthFunc(GL_GREATER);
     gl::glDepthMask(GL_TRUE);

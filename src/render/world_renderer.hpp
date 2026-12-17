@@ -68,6 +68,8 @@ public:
     void remove_section(const SectionKey& key);
     void clear_sections();
 
+    RenderFrameMetrics begin_world_pass(const Vec3& eye, const Mat4& view_proj, bool occlusion_culling = true, uint64_t* out_t_start = nullptr);
+    void end_world_pass(RenderFrameMetrics& metrics, uint64_t t_start);
     RenderFrameMetrics render_frame(const Vec3& eye, const Mat4& view_proj, bool occlusion_culling = true);
 
     uint64_t total_quads() const { return total_quads_; }
@@ -114,6 +116,7 @@ private:
     static constexpr uint32_t kMaxQuadsPerSection = 16384;
 
     uint32_t program_ = 0;
+    uint32_t blit_program_ = 0;
     int32_t u_view_proj_loc_ = -1;
     uint32_t vao_ = 0;
     uint32_t ebo_ = 0;
@@ -133,7 +136,7 @@ private:
     bool query_issued_[kQueryRing]{};
 
     uint32_t fbo_ = 0;
-    uint32_t color_rb_ = 0;
+    uint32_t color_tex_ = 0;
     uint32_t depth_rb_ = 0;
     uint32_t fbo_w_ = 0;
     uint32_t fbo_h_ = 0;

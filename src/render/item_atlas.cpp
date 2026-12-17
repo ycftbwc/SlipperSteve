@@ -43,28 +43,88 @@ constexpr ItemTexSpec kStaticItemSpecs[] = {
     {5, 0, "assets/minecraft/textures/blocks/planks_oak.png"},
     {5, 1, "assets/minecraft/textures/blocks/planks_spruce.png"},
     {5, 2, "assets/minecraft/textures/blocks/planks_birch.png"},
+    {5, 3, "assets/minecraft/textures/blocks/planks_jungle.png"},
+    {5, 4, "assets/minecraft/textures/blocks/planks_acacia.png"},
+    {5, 5, "assets/minecraft/textures/blocks/planks_big_oak.png"},
     {7, 0, "assets/minecraft/textures/blocks/bedrock.png"},
+    {12, 0, "assets/minecraft/textures/blocks/sand.png"},
+    {12, 1, "assets/minecraft/textures/blocks/red_sand.png"},
+    {13, 0, "assets/minecraft/textures/blocks/gravel.png"},
+    {14, 0, "assets/minecraft/textures/blocks/gold_ore.png"},
+    {15, 0, "assets/minecraft/textures/blocks/iron_ore.png"},
+    {16, 0, "assets/minecraft/textures/blocks/coal_ore.png"},
     {17, 0, "assets/minecraft/textures/blocks/log_oak.png"},
+    {18, 0, "assets/minecraft/textures/blocks/leaves_oak.png"},
+    {19, 0, "assets/minecraft/textures/blocks/sponge.png"},
     {20, 0, "assets/minecraft/textures/blocks/glass.png"},
+    {21, 0, "assets/minecraft/textures/blocks/lapis_ore.png"},
+    {22, 0, "assets/minecraft/textures/blocks/lapis_block.png"},
+    {23, 0, "assets/minecraft/textures/blocks/dispenser_front_horizontal.png"},
     {24, 0, "assets/minecraft/textures/blocks/sandstone_normal.png"},
+    {25, 0, "assets/minecraft/textures/blocks/noteblock.png"},
+    {29, 0, "assets/minecraft/textures/blocks/piston_top_sticky.png"},
     {30, 0, "assets/minecraft/textures/blocks/web.png"},
+    {33, 0, "assets/minecraft/textures/blocks/piston_top_normal.png"},
     {41, 0, "assets/minecraft/textures/blocks/gold_block.png"},
     {42, 0, "assets/minecraft/textures/blocks/iron_block.png"},
+    {44, 0, "assets/minecraft/textures/blocks/stone_slab_side.png"},
     {45, 0, "assets/minecraft/textures/blocks/brick.png"},
     {46, 0, "assets/minecraft/textures/blocks/tnt_side.png"},
     {47, 0, "assets/minecraft/textures/blocks/bookshelf.png"},
+    {48, 0, "assets/minecraft/textures/blocks/cobblestone_mossy.png"},
     {49, 0, "assets/minecraft/textures/blocks/obsidian.png"},
     {50, 0, "assets/minecraft/textures/blocks/torch_on.png"},
+    {53, 0, "assets/minecraft/textures/blocks/planks_oak.png"},
     {54, 0, "assets/minecraft/textures/blocks/planks_oak.png"},
+    {56, 0, "assets/minecraft/textures/blocks/diamond_ore.png"},
     {57, 0, "assets/minecraft/textures/blocks/diamond_block.png"},
     {58, 0, "assets/minecraft/textures/blocks/crafting_table_front.png"},
     {61, 0, "assets/minecraft/textures/blocks/furnace_front_off.png"},
     {65, 0, "assets/minecraft/textures/blocks/ladder.png"},
+    {67, 0, "assets/minecraft/textures/blocks/cobblestone.png"},
+    {73, 0, "assets/minecraft/textures/blocks/redstone_ore.png"},
+    {78, 0, "assets/minecraft/textures/blocks/snow.png"},
+    {79, 0, "assets/minecraft/textures/blocks/ice.png"},
+    {80, 0, "assets/minecraft/textures/blocks/snow.png"},
+    {81, 0, "assets/minecraft/textures/blocks/cactus_side.png"},
+    {82, 0, "assets/minecraft/textures/blocks/clay.png"},
+    {84, 0, "assets/minecraft/textures/blocks/jukebox_top.png"},
+    {85, 0, "assets/minecraft/textures/blocks/planks_oak.png"},
+    {86, 0, "assets/minecraft/textures/blocks/pumpkin_face_off.png"},
+    {87, 0, "assets/minecraft/textures/blocks/netherrack.png"},
+    {88, 0, "assets/minecraft/textures/blocks/soul_sand.png"},
     {89, 0, "assets/minecraft/textures/blocks/glowstone.png"},
+    {96, 0, "assets/minecraft/textures/blocks/trapdoor.png"},
+    {98, 0, "assets/minecraft/textures/blocks/stonebrick.png"},
+    {101, 0, "assets/minecraft/textures/blocks/iron_bars.png"},
+    {102, 0, "assets/minecraft/textures/blocks/glass.png"},
+    {103, 0, "assets/minecraft/textures/blocks/melon_side.png"},
+    {106, 0, "assets/minecraft/textures/blocks/vine.png"},
+    {110, 0, "assets/minecraft/textures/blocks/mycelium_side.png"},
+    {111, 0, "assets/minecraft/textures/blocks/waterlily.png"},
+    {112, 0, "assets/minecraft/textures/blocks/nether_brick.png"},
+    {116, 0, "assets/minecraft/textures/blocks/enchanting_table_side.png"},
     {121, 0, "assets/minecraft/textures/blocks/end_stone.png"},
+    {126, 0, "assets/minecraft/textures/blocks/planks_oak.png"},
+    {129, 0, "assets/minecraft/textures/blocks/emerald_ore.png"},
     {130, 0, "assets/minecraft/textures/blocks/obsidian.png"},
     {133, 0, "assets/minecraft/textures/blocks/emerald_block.png"},
+    {138, 0, "assets/minecraft/textures/blocks/beacon.png"},
+    {139, 0, "assets/minecraft/textures/blocks/cobblestone.png"},
+    {145, 0, "assets/minecraft/textures/blocks/anvil_base.png"},
+    {146, 0, "assets/minecraft/textures/blocks/planks_oak.png"},
+    {152, 0, "assets/minecraft/textures/blocks/redstone_block.png"},
+    {154, 0, "assets/minecraft/textures/items/hopper.png"},
     {155, 0, "assets/minecraft/textures/blocks/quartz_block_side.png"},
+    {158, 0, "assets/minecraft/textures/blocks/dropper_front_horizontal.png"},
+    {165, 0, "assets/minecraft/textures/blocks/slime.png"},
+    {168, 0, "assets/minecraft/textures/blocks/prismarine_rough.png"},
+    {169, 0, "assets/minecraft/textures/blocks/sea_lantern.png"},
+    {170, 0, "assets/minecraft/textures/blocks/hay_block_side.png"},
+    {172, 0, "assets/minecraft/textures/blocks/hardened_clay.png"},
+    {173, 0, "assets/minecraft/textures/blocks/coal_block.png"},
+    {174, 0, "assets/minecraft/textures/blocks/ice_packed.png"},
+    {179, 0, "assets/minecraft/textures/blocks/red_sandstone_normal.png"},
 
     {256, 0, "assets/minecraft/textures/items/iron_shovel.png"},
     {257, 0, "assets/minecraft/textures/items/iron_pickaxe.png"},
@@ -79,13 +139,34 @@ constexpr ItemTexSpec kStaticItemSpecs[] = {
     {266, 0, "assets/minecraft/textures/items/gold_ingot.png"},
     {267, 0, "assets/minecraft/textures/items/iron_sword.png"},
     {268, 0, "assets/minecraft/textures/items/wood_sword.png"},
+    {269, 0, "assets/minecraft/textures/items/wood_shovel.png"},
+    {270, 0, "assets/minecraft/textures/items/wood_pickaxe.png"},
+    {271, 0, "assets/minecraft/textures/items/wood_axe.png"},
     {272, 0, "assets/minecraft/textures/items/stone_sword.png"},
+    {273, 0, "assets/minecraft/textures/items/stone_shovel.png"},
+    {274, 0, "assets/minecraft/textures/items/stone_pickaxe.png"},
+    {275, 0, "assets/minecraft/textures/items/stone_axe.png"},
     {276, 0, "assets/minecraft/textures/items/diamond_sword.png"},
+    {277, 0, "assets/minecraft/textures/items/diamond_shovel.png"},
     {278, 0, "assets/minecraft/textures/items/diamond_pickaxe.png"},
     {279, 0, "assets/minecraft/textures/items/diamond_axe.png"},
     {280, 0, "assets/minecraft/textures/items/stick.png"},
+    {281, 0, "assets/minecraft/textures/items/bowl.png"},
     {282, 0, "assets/minecraft/textures/items/mushroom_stew.png"},
     {283, 0, "assets/minecraft/textures/items/gold_sword.png"},
+    {284, 0, "assets/minecraft/textures/items/gold_shovel.png"},
+    {285, 0, "assets/minecraft/textures/items/gold_pickaxe.png"},
+    {286, 0, "assets/minecraft/textures/items/gold_axe.png"},
+    {287, 0, "assets/minecraft/textures/items/string.png"},
+    {288, 0, "assets/minecraft/textures/items/feather.png"},
+    {289, 0, "assets/minecraft/textures/items/gunpowder.png"},
+    {290, 0, "assets/minecraft/textures/items/wood_hoe.png"},
+    {291, 0, "assets/minecraft/textures/items/stone_hoe.png"},
+    {292, 0, "assets/minecraft/textures/items/iron_hoe.png"},
+    {293, 0, "assets/minecraft/textures/items/diamond_hoe.png"},
+    {294, 0, "assets/minecraft/textures/items/gold_hoe.png"},
+    {295, 0, "assets/minecraft/textures/items/seeds_wheat.png"},
+    {296, 0, "assets/minecraft/textures/items/wheat.png"},
     {297, 0, "assets/minecraft/textures/items/bread.png"},
     {298, 0, "assets/minecraft/textures/items/leather_helmet.png"},
     {299, 0, "assets/minecraft/textures/items/leather_chestplate.png"},
@@ -107,12 +188,25 @@ constexpr ItemTexSpec kStaticItemSpecs[] = {
     {315, 0, "assets/minecraft/textures/items/gold_chestplate.png"},
     {316, 0, "assets/minecraft/textures/items/gold_leggings.png"},
     {317, 0, "assets/minecraft/textures/items/gold_boots.png"},
+    {318, 0, "assets/minecraft/textures/items/flint.png"},
+    {319, 0, "assets/minecraft/textures/items/porkchop_raw.png"},
     {320, 0, "assets/minecraft/textures/items/porkchop_cooked.png"},
+    {321, 0, "assets/minecraft/textures/items/painting.png"},
     {322, 0, "assets/minecraft/textures/items/apple_golden.png"},
+    {323, 0, "assets/minecraft/textures/items/sign.png"},
+    {324, 0, "assets/minecraft/textures/items/door_wood.png"},
     {325, 0, "assets/minecraft/textures/items/bucket_empty.png"},
     {326, 0, "assets/minecraft/textures/items/bucket_water.png"},
     {327, 0, "assets/minecraft/textures/items/bucket_lava.png"},
+    {330, 0, "assets/minecraft/textures/items/door_iron.png"},
+    {331, 0, "assets/minecraft/textures/items/redstone_dust.png"},
     {332, 0, "assets/minecraft/textures/items/snowball.png"},
+    {333, 0, "assets/minecraft/textures/items/boat.png"},
+    {334, 0, "assets/minecraft/textures/items/leather.png"},
+    {335, 0, "assets/minecraft/textures/items/bucket_milk.png"},
+    {336, 0, "assets/minecraft/textures/items/brick.png"},
+    {337, 0, "assets/minecraft/textures/items/clay_ball.png"},
+    {338, 0, "assets/minecraft/textures/items/reeds.png"},
     {339, 0, "assets/minecraft/textures/items/paper.png"},
     {340, 0, "assets/minecraft/textures/items/book_normal.png"},
     {341, 0, "assets/minecraft/textures/items/slimeball.png"},
@@ -120,19 +214,69 @@ constexpr ItemTexSpec kStaticItemSpecs[] = {
     {345, 0, "assets/minecraft/textures/items/compass.png"},
     {346, 0, "assets/minecraft/textures/items/fishing_rod_uncast.png"},
     {347, 0, "assets/minecraft/textures/items/clock.png"},
+    {348, 0, "assets/minecraft/textures/items/glowstone_dust.png"},
+    {349, 0, "assets/minecraft/textures/items/fish_cod_raw.png"},
+    {350, 0, "assets/minecraft/textures/items/fish_cod_cooked.png"},
+    {352, 0, "assets/minecraft/textures/items/bone.png"},
+    {353, 0, "assets/minecraft/textures/items/sugar.png"},
     {354, 0, "assets/minecraft/textures/items/cake.png"},
     {355, 0, "assets/minecraft/textures/items/bed.png"},
+    {356, 0, "assets/minecraft/textures/items/repeater.png"},
+    {357, 0, "assets/minecraft/textures/items/cookie.png"},
+    {358, 0, "assets/minecraft/textures/items/map_filled.png"},
     {359, 0, "assets/minecraft/textures/items/shears.png"},
+    {360, 0, "assets/minecraft/textures/items/melon.png"},
+    {363, 0, "assets/minecraft/textures/items/beef_raw.png"},
     {364, 0, "assets/minecraft/textures/items/beef_cooked.png"},
+    {365, 0, "assets/minecraft/textures/items/chicken_raw.png"},
+    {366, 0, "assets/minecraft/textures/items/chicken_cooked.png"},
+    {367, 0, "assets/minecraft/textures/items/rotten_flesh.png"},
     {368, 0, "assets/minecraft/textures/items/ender_pearl.png"},
+    {369, 0, "assets/minecraft/textures/items/blaze_rod.png"},
+    {370, 0, "assets/minecraft/textures/items/ghast_tear.png"},
+    {371, 0, "assets/minecraft/textures/items/gold_nugget.png"},
+    {372, 0, "assets/minecraft/textures/items/nether_wart.png"},
     {373, 0, "assets/minecraft/textures/items/potion_bottle_drinkable.png"},
     {373, 1, "assets/minecraft/textures/items/potion_bottle_splash.png"},
+    {374, 0, "assets/minecraft/textures/items/potion_bottle_empty.png"},
+    {375, 0, "assets/minecraft/textures/items/spider_eye.png"},
+    {376, 0, "assets/minecraft/textures/items/spider_eye_fermented.png"},
     {377, 0, "assets/minecraft/textures/items/blaze_powder.png"},
+    {378, 0, "assets/minecraft/textures/items/magma_cream.png"},
+    {379, 0, "assets/minecraft/textures/items/brewing_stand.png"},
+    {380, 0, "assets/minecraft/textures/items/cauldron.png"},
+    {381, 0, "assets/minecraft/textures/items/ender_eye.png"},
+    {382, 0, "assets/minecraft/textures/items/melon_speckled.png"},
+    {383, 0, "assets/minecraft/textures/items/spawn_egg.png"},
     {384, 0, "assets/minecraft/textures/items/experience_bottle.png"},
     {385, 0, "assets/minecraft/textures/items/fireball.png"},
+    {386, 0, "assets/minecraft/textures/items/book_writable.png"},
+    {387, 0, "assets/minecraft/textures/items/book_written.png"},
     {388, 0, "assets/minecraft/textures/items/emerald.png"},
+    {389, 0, "assets/minecraft/textures/items/item_frame.png"},
+    {390, 0, "assets/minecraft/textures/items/flower_pot.png"},
+    {391, 0, "assets/minecraft/textures/items/carrot.png"},
+    {392, 0, "assets/minecraft/textures/items/potato.png"},
+    {393, 0, "assets/minecraft/textures/items/potato_baked.png"},
+    {394, 0, "assets/minecraft/textures/items/potato_poisonous.png"},
+    {396, 0, "assets/minecraft/textures/items/carrot_golden.png"},
     {399, 0, "assets/minecraft/textures/items/nether_star.png"},
+    {400, 0, "assets/minecraft/textures/items/pumpkin_pie.png"},
+    {401, 0, "assets/minecraft/textures/items/fireworks.png"},
     {403, 0, "assets/minecraft/textures/items/book_enchanted.png"},
+    {404, 0, "assets/minecraft/textures/items/comparator.png"},
+    {405, 0, "assets/minecraft/textures/items/netherbrick.png"},
+    {406, 0, "assets/minecraft/textures/items/quartz.png"},
+    {411, 0, "assets/minecraft/textures/items/rabbit_raw.png"},
+    {412, 0, "assets/minecraft/textures/items/rabbit_cooked.png"},
+    {413, 0, "assets/minecraft/textures/items/rabbit_stew.png"},
+    {414, 0, "assets/minecraft/textures/items/rabbit_foot.png"},
+    {415, 0, "assets/minecraft/textures/items/rabbit_hide.png"},
+    {416, 0, "assets/minecraft/textures/items/wooden_armorstand.png"},
+    {420, 0, "assets/minecraft/textures/items/lead.png"},
+    {421, 0, "assets/minecraft/textures/items/name_tag.png"},
+    {423, 0, "assets/minecraft/textures/items/mutton_raw.png"},
+    {424, 0, "assets/minecraft/textures/items/mutton_cooked.png"},
 };
 
 void draw_bitmap_16(uint8_t* dst_atlas, uint32_t slot, const uint16_t rows[16], uint32_t rgba_le) {
@@ -144,7 +288,7 @@ void draw_bitmap_16(uint8_t* dst_atlas, uint32_t slot, const uint16_t rows[16], 
         const uint16_t bits = rows[y];
         for (uint32_t x = 0; x < 16u; ++x) {
             if ((bits & static_cast<uint16_t>(0x8000u >> x)) == 0u) continue;
-            const size_t off = (static_cast<size_t>(by + y) * ItemTextureAtlas::kAtlasSize + (bx + x)) * 4u;
+            const size_t off = (static_cast<size_t>(by + y) * ItemTextureAtlas::kAtlasW + (bx + x)) * 4u;
             std::memcpy(dst_atlas + off, &rgba_le, 4u);
         }
     }
@@ -202,7 +346,7 @@ void build_procedural_fallbacks(uint8_t* atlas) {
 }  // namespace
 
 void ItemTextureAtlas::init_fallbacks() {
-    pixels.assign(static_cast<size_t>(kAtlasSize) * kAtlasSize * 4u, 0u);
+    pixels.assign(static_cast<size_t>(kAtlasW) * kAtlasH * 4u, 0u);
     slot_map_.clear();
     loaded_pack_icons = 0;
     next_slot_ = kFbCount;
@@ -222,7 +366,7 @@ void ItemTextureAtlas::blit_rgba_tile(uint32_t slot, const uint8_t* src, uint32_
         for (uint32_t x = 0; x < kTile; ++x) {
             const uint32_t sx = (x * w) / kTile;
             const size_t soff = (static_cast<size_t>(sy) * w + sx) * 4u;
-            const size_t doff = (static_cast<size_t>(by + y) * kAtlasSize + (bx + x)) * 4u;
+            const size_t doff = (static_cast<size_t>(by + y) * kAtlasW + (bx + x)) * 4u;
             std::memcpy(pixels.data() + doff, src + soff, 4u);
         }
     }
@@ -273,7 +417,9 @@ void ItemTextureAtlas::load(const std::string& pack_dir, const std::string& jar_
     for (int16_t d = 0; d < 16; ++d) {
         const char* nm = kDyeNames[d];
         load_one(35, d, std::string("assets/minecraft/textures/blocks/wool_colored_") + nm + ".png");
+        load_one(171, d, std::string("assets/minecraft/textures/blocks/wool_colored_") + nm + ".png");
         load_one(95, d, std::string("assets/minecraft/textures/blocks/glass_") + nm + ".png");
+        load_one(160, d, std::string("assets/minecraft/textures/blocks/glass_") + nm + ".png");
         load_one(159, d, std::string("assets/minecraft/textures/blocks/hardened_clay_stained_") + nm + ".png");
         // In 1.8.9 dye metadata 0=black(15), 15=white(0)
         load_one(351, static_cast<int16_t>(15 - d),
@@ -284,17 +430,25 @@ void ItemTextureAtlas::load(const std::string& pack_dir, const std::string& jar_
 IconUV ItemTextureAtlas::slot_uv(uint32_t slot, bool tint_fallback) const {
     const float col = static_cast<float>(slot % kCols);
     const float row = static_cast<float>(slot / kCols);
-    const float inv = static_cast<float>(kTile) / static_cast<float>(kAtlasSize);
-    return {col * inv, row * inv, (col + 1.0f) * inv, (row + 1.0f) * inv, tint_fallback};
+    const float inv_u = static_cast<float>(kTile) / static_cast<float>(kAtlasW);
+    const float inv_v = static_cast<float>(kTile) / static_cast<float>(kAtlasH);
+    return {col * inv_u, row * inv_v, (col + 1.0f) * inv_u, (row + 1.0f) * inv_v, tint_fallback};
 }
 
 uint32_t ItemTextureAtlas::fallback_slot_for(int16_t id) const {
-    if (id == 267 || id == 268 || id == 272 || id == 276 || id == 283) return kFbSword;
-    if (id == 345 || id == 347) return kFbCompass;
+    if ((id >= 256 && id <= 258) || (id >= 267 && id <= 279) ||
+        (id >= 283 && id <= 286) || (id >= 290 && id <= 294) || id == 359) {
+        return kFbSword;
+    }
+    if (id == 261 || id == 345 || id == 346 || id == 347) return kFbCompass;
     if (id == 355) return kFbBed;
-    if (id == 260 || id == 322) return kFbApple;
-    if (id == 373 || id == 384) return kFbPotion;
-    if (id == 368 || id == 332 || id == 344 || id == 341) return kFbOrb;
+    if (id == 260 || id == 282 || id == 297 || id == 319 || id == 320 || id == 322 ||
+        id == 349 || id == 350 || id == 357 || id == 360 || (id >= 363 && id <= 367) ||
+        (id >= 391 && id <= 396) || id == 400 || (id >= 411 && id <= 413) || id == 423 || id == 424) {
+        return kFbApple;
+    }
+    if (id == 373 || id == 384 || id == 335) return kFbPotion;
+    if (id == 368 || id == 332 || id == 344 || id == 341 || id == 381 || id == 385) return kFbOrb;
     if (id >= 298 && id <= 317) return kFbArmor;
     if (id >= 1 && id < 256) return kFbBlock;
     return kFbGeneric;

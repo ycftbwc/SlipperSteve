@@ -15,13 +15,15 @@ struct IconUV {
     bool tint_fallback = false;
 };
 
-/// 256x256 RGBA8 item/block icon atlas (256 16x16 slots) loaded from local 1.8.9 packs with procedural fallbacks.
+/// 512x256 RGBA8 item/block icon atlas (512 16x16 slots) loaded from local 1.8.9 packs with procedural fallbacks.
 class ItemTextureAtlas {
 public:
-    static constexpr uint32_t kAtlasSize = 256;
+    static constexpr uint32_t kAtlasW = 512;
+    static constexpr uint32_t kAtlasH = 256;
     static constexpr uint32_t kTile = 16;
-    static constexpr uint32_t kCols = 16;
-    static constexpr uint32_t kMaxSlots = 256;
+    static constexpr uint32_t kCols = 32;
+    static constexpr uint32_t kRows = 16;
+    static constexpr uint32_t kMaxSlots = 512;
 
     std::vector<uint8_t> pixels;
     uint32_t loaded_pack_icons = 0;

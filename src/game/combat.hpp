@@ -2,6 +2,7 @@
 
 #include "core/types.hpp"
 #include "game/entities.hpp"
+#include "game/inventory.hpp"
 #include "world/chunk_world.hpp"
 
 #include <cstdint>
@@ -32,11 +33,18 @@ bool raycast_world_block(
     const Vec3& eye, const Vec3& dir, double max_dist,
     const ChunkWorld& world, RaycastResult& out);
 
-/// Vanilla 1.8.9 combat raycast: block occlusion + 0.1-expanded entity AABB reach test.
+/// Vanilla 1.8.9 combat raycast: block occlusion + 0.1-expanded interpolated entity AABB reach test.
 RaycastResult raycast_combat(
     const Vec3& eye, float yaw_deg, float pitch_deg,
     double block_reach, double entity_reach, int32_t self_eid,
-    const ChunkWorld& world, const EntityManager& entities);
+    const ChunkWorld& world, const EntityManager& entities,
+    double alpha = 1.0);
+
+/// Vanilla 1.8.9 per-tick block breaking progress (returns >=1.0 for instant break, 0.0 for unbreakable).
+float block_break_damage_per_tick(
+    uint16_t block_id, const ItemStack& held,
+    bool on_ground, bool in_water,
+    int haste_amp, int mining_fatigue_amp);
 
 /// Tracks vanilla 1.8.9 leftClickCounter (miss penalty) and sliding-window CPS counters.
 struct CombatTracker {

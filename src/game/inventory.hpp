@@ -11,6 +11,19 @@
 
 namespace ss {
 
+enum class ItemUseKind : uint8_t {
+    NONE = 0,
+    BOW = 1,
+    FOOD = 2,
+    GOLDEN_APPLE = 3,
+    DRINK = 4,
+    SWORD_BLOCK = 5,
+    THROWABLE = 6,
+    BUCKET = 7,
+    PLACEABLE_ITEM = 8,
+    ARMOR = 9,
+};
+
 struct ItemMeta {
     const char* name;
     const char* tag;
@@ -21,11 +34,18 @@ struct ItemMeta {
 /// Returns built-in Minecraft 1.8.9 display metadata (name, short tag, color, stack limit).
 ItemMeta item_meta_for(int16_t id, int16_t damage);
 
+/// Classifies Minecraft 1.8.9 right-click item behavior (bow, food, gapple, potion, sword block, etc.).
+ItemUseKind item_use_kind(int16_t id, int16_t damage);
+
+/// True for blocks that normally open a UI or toggle state on vanilla right-click unless sneaking.
+bool is_interactive_block(uint16_t block_id);
+
 /// Minecraft 1.8.9 Protocol 47 Slot representation preserving exact NBT bytes for C0E/C08 round-trips.
 struct ItemStack {
     int16_t id = -1;
     int8_t count = 0;
     int16_t damage = 0;
+    uint8_t efficiency_level = 0;
     std::vector<uint8_t> raw_nbt;
     std::string display_name;
     std::vector<std::string> lore;
@@ -36,6 +56,7 @@ struct ItemStack {
         id = -1;
         count = 0;
         damage = 0;
+        efficiency_level = 0;
         raw_nbt.clear();
         display_name.clear();
         lore.clear();
@@ -94,6 +115,7 @@ public:
     int16_t total_view_slots() const;
 
     const ItemStack& held_item() const { return player_slots[36u + selected_hotbar]; }
+    bool has_item(int16_t id) const;
     const ItemStack* view_slot(int16_t window_slot) const;
     ItemStack* view_slot_mut(int16_t window_slot);
 

@@ -330,6 +330,9 @@ void test_png_and_palette() {
     SS_CHECK(pal.kind_for_state((107 << 4) | 4) == ss::BLK_KIND_AIR);   // open gate culled
     SS_CHECK(pal.kind_for_state((107 << 4) | 0) == ss::BLK_KIND_OPAQUE);// closed gate visible
     SS_CHECK(pal.kind_for_state(65 << 4) == ss::BLK_KIND_TRANSLUCENT);  // ladder translucent
+    SS_CHECK(pal.kind_for_state(51 << 4) == ss::BLK_KIND_AIR);          // fire culled
+    SS_CHECK(pal.kind_for_state(90 << 4) == ss::BLK_KIND_AIR);          // portal culled
+    SS_CHECK(pal.kind_for_state(101 << 4) == ss::BLK_KIND_TRANSLUCENT); // iron bars translucent
     pal.init_defaults(false);
     SS_CHECK(pal.kind_for_state(31 << 4) == ss::BLK_KIND_OPAQUE);
 
@@ -510,11 +513,34 @@ void test_physics_and_collisions() {
     for (int t = 0; t < 30; ++t) p.tick(in, world);
     SS_CHECK(p.pos_y == 64.0 && p.pos_z <= 16.35);
 
-    // 5. S12 velocity & S08 zeroing
+    // 5. S12 velocity, S08 zeroing, S20 VarInt generic.movementSpeed, S39 non-overwrite, using_item slow
     p.apply_velocity(4000, 3200, -4000);
     SS_CHECK(std::abs(p.motion_x - 0.5) < 1e-9 && std::abs(p.motion_y - 0.4) < 1e-9);
     p.apply_pos_look(1.0, 70.0, 2.0, 90.0f, 0.0f, 0x00);
     SS_CHECK(p.motion_x == 0.0 && p.motion_y == 0.0 && p.motion_z == 0.0);
+
+    ss::ByteWriter s20;
+    s20.write_varint(77);
+    s20.write_i32(1);
+    s20.write_string("generic.movementSpeed");
+    s20.write_f64(0.15);
+    s20.write_varint(0);
+    p.apply_attributes_packet(s20.buf.data(), s20.buf.size(), 77);
+    SS_CHECK(std::abs(p.base_move_speed - 0.15) < 1e-9);
+    p.apply_abilities(0, 0.05f, 0.1f);
+    SS_CHECK(std::abs(p.base_move_speed - 0.15) < 1e-9);
+
+    p.reset_spawn(8.5, 64.0, 8.5, 0.0f, 0.0f);
+    SS_CHECK(std::abs(p.base_move_speed - 0.10000000149011612) < 1e-9);
+    p.on_ground = true;
+    in = ss::PlayerInput{};
+    in.forward = true;
+    in.toggle_sprint = true;
+    in.using_item = true;
+    p.tick(in, world);
+    SS_CHECK(!p.is_sprinting);
+    const double use_step = p.pos_z - p.prev_pos_z;
+    SS_CHECK(use_step > 0.0 && use_step < 0.10);
 
     std::printf("[PASS] test_physics_and_collisions\n");
 }
@@ -547,16 +573,35 @@ void test_inventory_and_servers_dat() {
     write_nbt_str_raw(slot_w, "\xC2\xA7" "7Line 1");
     write_nbt_str_raw(slot_w, "Line 2");
     slot_w.write_u8(0);   // end display
+    slot_w.write_u8(9);   // TAG_List ench
+    write_nbt_str_raw(slot_w, "ench");
+    slot_w.write_u8(10);  // TAG_Compound elements
+    slot_w.write_i32(1);
+    slot_w.write_u8(2); write_nbt_str_raw(slot_w, "id"); slot_w.write_i16(32);
+    slot_w.write_u8(2); write_nbt_str_raw(slot_w, "lvl"); slot_w.write_i16(3);
+    slot_w.write_u8(0);
     slot_w.write_u8(0);   // end root
 
     ss::ByteReader slot_r(slot_w.buf.data(), slot_w.buf.size());
     ss::ItemStack parsed;
     SS_CHECK(ss::ItemStack::read_wire(slot_r, parsed));
     SS_CHECK(slot_r.remaining() == 0);
-    SS_CHECK(parsed.id == 345 && parsed.count == 1);
+    SS_CHECK(parsed.id == 345 && parsed.count == 1 && parsed.efficiency_level == 3);
     SS_CHECK(parsed.display_name == "Game Selector");
     SS_CHECK(parsed.lore.size() == 2 && parsed.lore[0] == "Line 1" && parsed.lore[1] == "Line 2");
     SS_CHECK(parsed.encode_wire() == slot_w.buf);
+
+    SS_CHECK(ss::item_use_kind(261, 0) == ss::ItemUseKind::BOW);
+    SS_CHECK(ss::item_use_kind(322, 1) == ss::ItemUseKind::GOLDEN_APPLE);
+    SS_CHECK(ss::item_use_kind(364, 0) == ss::ItemUseKind::FOOD);
+    SS_CHECK(ss::item_use_kind(373, 0) == ss::ItemUseKind::DRINK);
+    SS_CHECK(ss::item_use_kind(373, 16385) == ss::ItemUseKind::THROWABLE);
+    SS_CHECK(ss::item_use_kind(276, 0) == ss::ItemUseKind::SWORD_BLOCK);
+    SS_CHECK(ss::item_use_kind(368, 0) == ss::ItemUseKind::THROWABLE);
+    SS_CHECK(ss::item_use_kind(326, 0) == ss::ItemUseKind::BUCKET);
+    SS_CHECK(ss::item_use_kind(323, 0) == ss::ItemUseKind::PLACEABLE_ITEM);
+    SS_CHECK(ss::item_use_kind(311, 0) == ss::ItemUseKind::ARMOR);
+    SS_CHECK(ss::is_interactive_block(54) && ss::is_interactive_block(58) && !ss::is_interactive_block(35));
 
     // 2. InventoryState S2D container + S2F player mapping + C0E pre-click Slot wire
     ss::InventoryState inv;
@@ -570,6 +615,7 @@ void test_inventory_and_servers_dat() {
     inv.on_set_slot(1, 11, bed);
     inv.on_set_slot(1, 54, parsed);  // slot 54 in 27-slot chest == player hotbar 0 (player_slots[36])
     SS_CHECK(inv.player_slots[36].id == 345);
+    SS_CHECK(inv.has_item(345) && !inv.has_item(262));
 
     ss::InventoryClickWire click{};
     SS_CHECK(inv.click_slot(11, 0, 0, click));
@@ -727,6 +773,54 @@ void test_entities_and_combat() {
     for (int t = 0; t < 10; ++t) ct.tick();
     SS_CHECK(ct.can_left_click(false));
 
+    // Interpolated entity raycast (alpha = 0.5) & invisible player attackable
+    mgr.clear();
+    ss::ByteWriter sp_m;
+    sp_m.write_varint(101);
+    for (int i = 0; i < 16; ++i) sp_m.write_u8(2);
+    sp_m.write_i32(-32);      // x = -1.0
+    sp_m.write_i32(64 * 32);
+    sp_m.write_i32(64);       // z = 2.0
+    sp_m.write_i8(0); sp_m.write_i8(0); sp_m.write_i16(-1);
+    sp_m.write_u8(0); sp_m.write_i8(0x20);  // invisible flag set in metadata
+    sp_m.write_u8(0x7F);
+    SS_CHECK(mgr.handle_packet(0x0C, sp_m.buf.data(), sp_m.buf.size()));
+    ss::ByteWriter tp_m;
+    tp_m.write_varint(101);
+    tp_m.write_i32(64);       // x = +2.0 (lerp target over 3 ticks -> tick 1 ends at 0.0, alpha=0.5 interpolated at -0.5 -> inside expanded box at x=0.0!)
+    tp_m.write_i32(64 * 32);
+    tp_m.write_i32(64);
+    tp_m.write_i8(0); tp_m.write_i8(0); tp_m.write_bool(true);
+    SS_CHECK(mgr.handle_packet(0x18, tp_m.buf.data(), tp_m.buf.size()));
+    mgr.tick();  // prev_x = -1.0, pos_x = 0.0 -> alpha=0.5 midpoint x = -0.5 (expanded +-0.4 reaches -0.1)
+    ss::ChunkWorld clear_w;
+    const ss::RaycastResult h_mid = ss::raycast_combat(
+        ss::Vec3{-0.5f, 65.0f, 0.0f}, 0.0f, 0.0f, 4.5, 3.0, 1, clear_w, mgr, 0.5);
+    SS_CHECK(h_mid.kind == ss::RaycastResult::Kind::ENTITY && h_mid.entity_id == 101);
+
+    // Block breaking speeds (1.8.9 exact hardness + Efficiency + Haste/Fatigue + airborne /5)
+    ss::ItemStack shears; shears.id = 359; shears.count = 1;
+    const float wool_sh = ss::block_break_damage_per_tick(35, shears, true, false, -1, -1);
+    SS_CHECK(std::abs(wool_sh - (5.0f / 0.8f / 30.0f)) < 1e-5f);
+    shears.efficiency_level = 3;
+    const float wool_eff3 = ss::block_break_damage_per_tick(35, shears, true, false, -1, -1);
+    SS_CHECK(wool_eff3 > wool_sh * 2.5f);
+
+    ss::ItemStack dpick; dpick.id = 278; dpick.count = 1;
+    ss::ItemStack ipick; ipick.id = 257; ipick.count = 1;
+    const float obs_dpick = ss::block_break_damage_per_tick(49, dpick, true, false, -1, -1);
+    const float obs_air = ss::block_break_damage_per_tick(49, dpick, false, false, -1, -1);
+    const float obs_ipick = ss::block_break_damage_per_tick(49, ipick, true, false, -1, -1);
+    SS_CHECK(std::abs(obs_dpick - (8.0f / 50.0f / 30.0f)) < 1e-6f);
+    SS_CHECK(std::abs(obs_air - obs_dpick * 0.2f) < 1e-6f);
+    SS_CHECK(std::abs(obs_ipick - (1.0f / 50.0f / 100.0f)) < 1e-6f);
+
+    const float bed_hand = ss::block_break_damage_per_tick(26, ss::ItemStack{}, true, false, 0, -1);
+    const float bed_fat = ss::block_break_damage_per_tick(26, ss::ItemStack{}, true, false, -1, 0);
+    SS_CHECK(bed_hand > (1.0f / 0.2f / 30.0f) && bed_fat < (1.0f / 0.2f / 30.0f));
+    SS_CHECK(ss::block_break_damage_per_tick(7, dpick, true, false, -1, -1) == 0.0f);
+    SS_CHECK(ss::block_break_damage_per_tick(46, ss::ItemStack{}, true, false, -1, -1) >= 1.0f);
+
     std::printf("[PASS] test_entities_and_combat\n");
 }
 
@@ -824,13 +918,25 @@ void test_hud_state_and_audio() {
     // 5. Simple ItemTextureAtlas procedural fallbacks + Config UX defaults
     ss::ItemTextureAtlas atlas;
     atlas.init_fallbacks();
-    SS_CHECK(atlas.pixels.size() == 256u * 256u * 4u);
+    SS_CHECK(atlas.pixels.size() == 512u * 256u * 4u);
     const ss::IconUV uv_sw = atlas.lookup(276, 0);   // Diamond sword -> kFbSword (no tint_fallback)
     const ss::IconUV uv_cp = atlas.lookup(345, 0);   // Compass -> kFbCompass
+    const ss::IconUV uv_bw = atlas.lookup(261, 0);   // Bow -> kFbCompass fallback
+    const ss::IconUV uv_ap = atlas.lookup(260, 0);   // Apple -> kFbApple fallback
+    const ss::IconUV uv_st = atlas.lookup(364, 0);   // Steak -> kFbApple fallback
+    const ss::IconUV uv_pr = atlas.lookup(368, 0);   // Pearl -> kFbOrb fallback
+    const ss::IconUV uv_rd = atlas.lookup(346, 0);   // Rod -> kFbCompass fallback
+    const ss::IconUV uv_sh = atlas.lookup(359, 0);   // Shears -> kFbSword fallback
+    const ss::IconUV uv_fb = atlas.lookup(385, 0);   // Fireball -> kFbOrb fallback
+    const ss::IconUV uv_wb = atlas.lookup(326, 0);   // Water bucket -> generic tint fallback
     const ss::IconUV uv_bd = atlas.lookup(355, 14);  // Bed -> kFbBed
     const ss::IconUV uv_un = atlas.lookup(999, 0);   // Unknown -> tint_fallback == true
     SS_CHECK(uv_sw.u0 >= 0.0f && uv_sw.u1 <= 1.0f && !uv_sw.tint_fallback);
     SS_CHECK(uv_cp.u0 != uv_sw.u0 && !uv_cp.tint_fallback);
+    SS_CHECK(uv_bw.u0 == uv_cp.u0 && !uv_bw.tint_fallback);
+    SS_CHECK(!uv_ap.tint_fallback && uv_ap.u0 == uv_st.u0);
+    SS_CHECK(!uv_pr.tint_fallback && uv_pr.u0 == uv_fb.u0);
+    SS_CHECK(!uv_rd.tint_fallback && !uv_sh.tint_fallback && uv_wb.tint_fallback);
     SS_CHECK(uv_bd.u0 != uv_sw.u0 && !uv_bd.tint_fallback);
     SS_CHECK(uv_un.tint_fallback);
 

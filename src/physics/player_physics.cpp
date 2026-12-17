@@ -21,6 +21,12 @@ void PlayerPhysics::reset_spawn(double x, double y, double z, float y_deg, float
     is_sneaking = false;
     in_water = in_lava = in_web = false;
     jump_ticks = 0;
+    server_sprint_state_ = false;
+    server_sneak_state_ = false;
+    base_move_speed = 0.10000000149011612;
+    speed_amp = -1;
+    slowness_amp = -1;
+    jump_boost_amp = -1;
     reset_packet_tracker();
 }
 
@@ -51,17 +57,17 @@ void PlayerPhysics::apply_explosion_motion(float mx, float my, float mz) {
 }
 
 void PlayerPhysics::apply_abilities(int8_t flags, float f_speed, float w_speed) {
+    (void)w_speed;  // 1.8.9 S39 walkSpeed is FOV-only and must not overwrite generic.movementSpeed
     is_flying = (flags & 0x02) != 0;
     allow_flying = (flags & 0x04) != 0;
     fly_speed = f_speed;
-    base_move_speed = static_cast<double>(w_speed);
 }
 
 void PlayerPhysics::apply_attributes_packet(const uint8_t* data, size_t size, int32_t self_eid) {
     ByteReader r(data, size);
     int32_t eid = 0;
     int32_t prop_cnt = 0;
-    if (!r.read_i32(eid) || eid != self_eid || !r.read_i32(prop_cnt) || prop_cnt < 0 || prop_cnt > 64) {
+    if (!r.read_varint(eid) || eid != self_eid || !r.read_i32(prop_cnt) || prop_cnt < 0 || prop_cnt > 64) {
         return;
     }
     for (int32_t i = 0; i < prop_cnt; ++i) {

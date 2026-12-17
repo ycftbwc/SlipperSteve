@@ -246,7 +246,7 @@ bool HudRenderer::init() {
     gl::glTextureParameteri(font_tex_, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
 
     gl::glCreateTextures(GL_TEXTURE_2D, 1, &item_tex_);
-    gl::glTextureStorage2D(item_tex_, 1, GL_RGBA8, 256, 256);
+    gl::glTextureStorage2D(item_tex_, 1, GL_RGBA8, 512, 256);
     gl::glTextureParameteri(item_tex_, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
     gl::glTextureParameteri(item_tex_, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     gl::glTextureParameteri(item_tex_, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -291,10 +291,10 @@ void HudRenderer::begin_frame() {
     quads_.clear();
 }
 
-void HudRenderer::upload_item_atlas(const uint8_t* rgba256x256) {
-    if (!item_tex_ || !rgba256x256) return;
+void HudRenderer::upload_item_atlas(const uint8_t* rgba512x256) {
+    if (!item_tex_ || !rgba512x256) return;
     gl::glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-    gl::glTextureSubImage2D(item_tex_, 0, 0, 0, 256, 256, GL_RGBA, GL_UNSIGNED_BYTE, rgba256x256);
+    gl::glTextureSubImage2D(item_tex_, 0, 0, 0, 512, 256, GL_RGBA, GL_UNSIGNED_BYTE, rgba512x256);
 }
 
 void HudRenderer::push_rect(float x, float y, float w, float h, uint32_t rgba) {

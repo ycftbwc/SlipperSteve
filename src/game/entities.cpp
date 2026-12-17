@@ -285,7 +285,17 @@ bool EntityManager::handle_packet(int32_t id, const uint8_t* data, size_t size) 
             if (r.read_varint(eid) && r.read_i32(x) && r.read_i32(y) && r.read_i32(z) &&
                 r.read_i8(yb) && r.read_i8(pb) && r.read_bool(og)) {
                 if (auto it = entities.find(eid); it != entities.end()) {
-                    set_entity_target_fixed(it->second, x, y, z);
+                    const double nx = static_cast<double>(x) / 32.0;
+                    const double ny = static_cast<double>(y) / 32.0;
+                    const double nz = static_cast<double>(z) / 32.0;
+                    const double dx = nx - it->second.pos_x;
+                    const double dy = ny - it->second.pos_y;
+                    const double dz = nz - it->second.pos_z;
+                    if (dx * dx + dy * dy + dz * dz > 100.0) {
+                        init_entity_fixed_pos(it->second, x, y, z);
+                    } else {
+                        set_entity_target_fixed(it->second, x, y, z);
+                    }
                     it->second.yaw = mc_angle_deg(yb);
                     it->second.pitch = mc_angle_deg(pb);
                     it->second.on_ground = og;

@@ -98,6 +98,25 @@ void main() {
 }
 )GLSL";
 
+const char* kBlitVertexShaderSrc = R"GLSL(#version 460 core
+layout(location = 0) out vec2 vUV;
+void main() {
+    vec2 p = vec2((gl_VertexID == 1) ? 3.0 : -1.0,
+                  (gl_VertexID == 2) ? 3.0 : -1.0);
+    vUV = p * 0.5 + 0.5;
+    gl_Position = vec4(p, 0.0, 1.0);
+}
+)GLSL";
+
+const char* kBlitFragmentShaderSrc = R"GLSL(#version 460 core
+layout(binding = 0) uniform sampler2D uSceneTex;
+layout(location = 0) in vec2 vUV;
+layout(location = 0) out vec4 outColor;
+void main() {
+    outColor = vec4(texture(uSceneTex, vUV).rgb, 1.0);
+}
+)GLSL";
+
 GLuint compile_shader(GLenum type, const char* src) {
     GLuint sh = gl::glCreateShader(type);
     gl::glShaderSource(sh, 1, &src, nullptr);
@@ -150,6 +169,34 @@ bool WorldRenderer::create_shaders() {
         return false;
     }
     u_view_proj_loc_ = gl::glGetUniformLocation(program_, "uViewProj");
+
+    GLuint bvs = compile_shader(GL_VERTEX_SHADER, kBlitVertexShaderSrc);
+    GLuint bfs = compile_shader(GL_FRAGMENT_SHADER, kBlitFragmentShaderSrc);
+    if (!bvs || !bfs) {
+        if (bvs) gl::glDeleteShader(bvs);
+        if (bfs) gl::glDeleteShader(bfs);
+        gl::glDeleteProgram(program_);
+        program_ = 0;
+        return false;
+    }
+    blit_program_ = gl::glCreateProgram();
+    gl::glAttachShader(blit_program_, bvs);
+    gl::glAttachShader(blit_program_, bfs);
+    gl::glLinkProgram(blit_program_);
+    gl::glDeleteShader(bvs);
+    gl::glDeleteShader(bfs);
+    ok = 0;
+    gl::glGetProgramiv(blit_program_, GL_LINK_STATUS, &ok);
+    if (!ok) {
+        char log[1024]{};
+        gl::glGetProgramInfoLog(blit_program_, sizeof(log), nullptr, log);
+        std::fprintf(stderr, "Blit program link error: %s\n", log);
+        gl::glDeleteProgram(blit_program_);
+        blit_program_ = 0;
+        gl::glDeleteProgram(program_);
+        program_ = 0;
+        return false;
+    }
     return true;
 }
 
@@ -161,11 +208,16 @@ bool WorldRenderer::create_render_scale_fbo() {
     fbo_h_ = std::max(1u, static_cast<uint32_t>(static_cast<float>(win_h_) * render_scale_ + 0.5f));
 
     gl::glCreateFramebuffers(1, &fbo_);
-    gl::glCreateRenderbuffers(1, &color_rb_);
+    gl::glCreateTextures(GL_TEXTURE_2D, 1, &color_tex_);
+    gl::glTextureStorage2D(color_tex_, 1, GL_RGBA8, static_cast<GLsizei>(fbo_w_), static_cast<GLsizei>(fbo_h_));
+    gl::glTextureParameteri(color_tex_, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    gl::glTextureParameteri(color_tex_, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    gl::glTextureParameteri(color_tex_, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    gl::glTextureParameteri(color_tex_, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+
     gl::glCreateRenderbuffers(1, &depth_rb_);
-    gl::glNamedRenderbufferStorage(color_rb_, GL_RGB8, static_cast<GLsizei>(fbo_w_), static_cast<GLsizei>(fbo_h_));
     gl::glNamedRenderbufferStorage(depth_rb_, GL_DEPTH_COMPONENT24, static_cast<GLsizei>(fbo_w_), static_cast<GLsizei>(fbo_h_));
-    gl::glNamedFramebufferRenderbuffer(fbo_, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, color_rb_);
+    gl::glNamedFramebufferTexture(fbo_, GL_COLOR_ATTACHMENT0, color_tex_, 0);
     gl::glNamedFramebufferRenderbuffer(fbo_, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, depth_rb_);
 
     GLenum status = gl::glCheckNamedFramebufferStatus(fbo_, GL_FRAMEBUFFER);
@@ -179,7 +231,7 @@ bool WorldRenderer::create_render_scale_fbo() {
 
 void WorldRenderer::destroy_render_scale_fbo() {
     if (fbo_) { gl::glDeleteFramebuffers(1, &fbo_); fbo_ = 0; }
-    if (color_rb_) { gl::glDeleteRenderbuffers(1, &color_rb_); color_rb_ = 0; }
+    if (color_tex_) { gl::glDeleteTextures(1, &color_tex_); color_tex_ = 0; }
     if (depth_rb_) { gl::glDeleteRenderbuffers(1, &depth_rb_); depth_rb_ = 0; }
     fbo_w_ = 0;
     fbo_h_ = 0;
@@ -494,8 +546,9 @@ void WorldRenderer::clear_sections() {
     }
 }
 
-RenderFrameMetrics WorldRenderer::render_frame(const Vec3& eye, const Mat4& view_proj, bool occlusion_culling) {
+RenderFrameMetrics WorldRenderer::begin_world_pass(const Vec3& eye, const Mat4& view_proj, bool occlusion_culling, uint64_t* out_t_start) {
     const uint64_t t_start = now_ns();
+    if (out_t_start) *out_t_start = t_start;
     RenderFrameMetrics out{};
 
     const uint32_t slot = frame_index_ % kInFlight;
@@ -682,19 +735,37 @@ RenderFrameMetrics WorldRenderer::render_frame(const Vec3& eye, const Mat4& view
         }
     }
 
-    if (use_fbo) {
-        gl::glBlitNamedFramebuffer(fbo_, 0,
-                                   0, 0, static_cast<GLint>(fbo_w_), static_cast<GLint>(fbo_h_),
-                                   0, 0, static_cast<GLint>(win_w_), static_cast<GLint>(win_h_),
-                                   GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    out.visible_sections = op_vis + tr_vis;
+    return out;
+}
+
+void WorldRenderer::end_world_pass(RenderFrameMetrics& metrics, uint64_t t_start) {
+    if (fbo_ != 0 && color_tex_ != 0 && blit_program_ != 0) {
+        gl::glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        gl::glViewport(0, 0, static_cast<GLsizei>(win_w_), static_cast<GLsizei>(win_h_));
+        gl::glDisable(GL_DEPTH_TEST);
+        gl::glDisable(GL_CULL_FACE);
+        gl::glDisable(GL_BLEND);
+        gl::glUseProgram(blit_program_);
+        gl::glBindVertexArray(vao_);
+        gl::glBindTextureUnit(0, color_tex_);
+        gl::glDrawArraysInstanced(GL_TRIANGLES, 0, 3, 1);
+        gl::glEnable(GL_CULL_FACE);
+        gl::glEnable(GL_DEPTH_TEST);
     }
 
     gl::glEndQuery(GL_TIME_ELAPSED);
+    const uint32_t slot = frame_index_ % kInFlight;
     fences_[slot] = gl::glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
 
-    out.visible_sections = op_vis + tr_vis;
-    out.cpu_submit_ns = now_ns() - t_start;
+    metrics.cpu_submit_ns = now_ns() - t_start;
     ++frame_index_;
+}
+
+RenderFrameMetrics WorldRenderer::render_frame(const Vec3& eye, const Mat4& view_proj, bool occlusion_culling) {
+    uint64_t t_start = 0;
+    RenderFrameMetrics out = begin_world_pass(eye, view_proj, occlusion_culling, &t_start);
+    end_world_pass(out, t_start);
     return out;
 }
 
@@ -737,6 +808,7 @@ void WorldRenderer::destroy() {
     if (quad_ssbo_) { gl::glDeleteBuffers(1, &quad_ssbo_); quad_ssbo_ = 0; }
     if (ebo_) { gl::glDeleteBuffers(1, &ebo_); ebo_ = 0; }
     if (vao_) { gl::glDeleteVertexArrays(1, &vao_); vao_ = 0; }
+    if (blit_program_) { gl::glDeleteProgram(blit_program_); blit_program_ = 0; }
     if (program_) { gl::glDeleteProgram(program_); program_ = 0; }
 }
 
