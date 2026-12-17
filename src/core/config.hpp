@@ -55,6 +55,7 @@ struct Config {
     bool benchmark = false;
     bool start_menu = false;
     bool auto_menu_test = false;
+    bool auto_combat_test = false;
     double bench_seconds = 5.0;
     double bench_warmup_seconds = 0.5;
     double auto_walk_seconds = 0.0;
@@ -139,8 +140,10 @@ inline bool parse_cli(int argc, char** argv, Config& cfg) {
                 "  --servers-dat PATH      Path to servers.dat NBT file\n"
                 "  --cmd STRING            Send chat/command after joining (repeatable)\n"
                 "  --auto-quit N           Exit cleanly after N seconds\n"
-                "  --auto-walk N           Run automated walk/sprint/jump/sneak test for N sec\n"
+                "  --auto-walk N         Run automated walk/sprint/jump/sneak test for N sec\n"
                 "  --auto-menu-test        Run automated Compass->S2D->Click menu switch test\n"
+                "  --auto-combat           Run automated aim->C0A->C02->S1A combat test\n"
+                "  --no-blobbies           Disable Blobbies smooth silhouette styling\n"
                 "  --pack-dir PATH         Directory with local resource packs\n"
                 "  --jar-path PATH       Path to local 1.8.9 client jar\n"
                 "  --no-occlusion        Disable section BFS occlusion culling\n"
@@ -213,6 +216,10 @@ inline bool parse_cli(int argc, char** argv, Config& cfg) {
             cfg.start_menu = true;
         } else if (std::strcmp(a, "--auto-menu-test") == 0) {
             cfg.auto_menu_test = true;
+        } else if (std::strcmp(a, "--auto-combat") == 0) {
+            cfg.auto_combat_test = true;
+        } else if (std::strcmp(a, "--no-blobbies") == 0) {
+            cfg.blobbies = false;
         } else if (std::strcmp(a, "--servers-dat") == 0) {
             const char* v = need_val(a);
             if (!v) return false;

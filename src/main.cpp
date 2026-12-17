@@ -6,6 +6,7 @@
 #include "game/server_list.hpp"
 #include "game/session.hpp"
 #include "platform/wayland_window.hpp"
+#include "render/entity_renderer.hpp"
 #include "render/gl_loader.hpp"
 #include "render/hud_renderer.hpp"
 #include "render/world_renderer.hpp"
@@ -174,6 +175,11 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+    ss::EntityRenderer entity_renderer;
+    if (streaming_mode && !entity_renderer.init()) {
+        return 1;
+    }
+
     uint64_t static_quads = arena.quads.size();
     if (!streaming_mode) {
         renderer.upload_static_world(arena.quads, arena.sections);
@@ -257,7 +263,7 @@ int main(int argc, char** argv) {
 
     if (!cfg.json_output) {
         std::printf(
-            "SlipperSteve M5 | user=%s | %ux%u (scale=%.2f) | fullscreen=%d vsync=%d tearing=%d (active=%d) occ=%d | servers_dat=%zu\n"
+            "SlipperSteve M6 | user=%s | %ux%u (scale=%.2f) | fullscreen=%d vsync=%d tearing=%d (active=%d) occ=%d | servers_dat=%zu\n"
             "GL: %s | %s | %s\n",
             cfg.username.c_str(), window.width(), window.height(), cfg.render_scale,
             cfg.fullscreen ? 1 : 0, cfg.vsync ? 1 : 0, cfg.tearing ? 1 : 0,
@@ -304,6 +310,7 @@ int main(int argc, char** argv) {
     uint64_t auto_walk_start_ns = 0;
     const uint64_t auto_walk_ns = static_cast<uint64_t>(cfg.auto_walk_seconds * 1e9);
     int auto_menu_stage = 0;
+    int auto_combat_stage = 0;
     uint8_t prev_container_wid = 0;
 
     while (!window.should_close()) {
@@ -405,6 +412,30 @@ int main(int argc, char** argv) {
                                session.inv.container_window_id == 0) {
                         std::printf("[auto-menu] PASS (held=0->1->0, C08 compass, S2D menu, C0E slot=11, S07 switched)\n");
                         auto_menu_stage = 3;
+                    }
+                }
+
+                if (cfg.auto_combat_test) {
+                    const ss::Entity* bot = session.entities.find(200);
+                    if (auto_combat_stage == 0 && bot) {
+                        const double dx = bot->pos_x - session.physics.pos_x;
+                        const double dy = (bot->pos_y + 1.0) - (session.physics.pos_y + session.physics.eye_height());
+                        const double dz = bot->pos_z - session.physics.pos_z;
+                        const double horiz = std::sqrt(dx * dx + dz * dz);
+                        session.physics.yaw = static_cast<float>(std::atan2(-dx, dz) / kDegToRad);
+                        session.physics.pitch = static_cast<float>(-std::atan2(dy, std::max(0.01, horiz)) / kDegToRad);
+                        yaw_deg = session.physics.yaw;
+                        pitch_deg = session.physics.pitch;
+                        const ss::RaycastResult res = session.perform_left_click(t_frame_start, cfg, world);
+                        if (res.kind == ss::RaycastResult::Kind::ENTITY && res.entity_id == 200) {
+                            auto_combat_stage = 1;
+                        }
+                    } else if (auto_combat_stage == 1 && bot && bot->hurt_ticks > 0) {
+                        std::printf("[auto-combat] PASS (aimed eid=200 dist=%.2f, C0A->C02 sent, S1A hurt_ticks=%d)\n",
+                                    std::sqrt((bot->pos_x - session.physics.pos_x) * (bot->pos_x - session.physics.pos_x) +
+                                              (bot->pos_z - session.physics.pos_z) * (bot->pos_z - session.physics.pos_z)),
+                                    bot->hurt_ticks);
+                        auto_combat_stage = 2;
                     }
                 }
             }
@@ -582,8 +613,11 @@ int main(int argc, char** argv) {
                     session.select_hotbar_slot(static_cast<uint8_t>(next_slot));
                 }
                 for (const ss::MouseEvent& me : mouse_events) {
-                    if (me.pressed && me.button == BTN_RIGHT) {
-                        session.use_held_item();
+                    if (!me.pressed) continue;
+                    if (me.button == BTN_LEFT && window.is_pointer_locked()) {
+                        session.perform_left_click(t_frame_start, cfg, world);
+                    } else if (me.button == BTN_RIGHT) {
+                        session.perform_right_click(t_frame_start, world);
                     }
                 }
             }
@@ -648,11 +682,48 @@ int main(int argc, char** argv) {
         const ss::RenderFrameMetrics rm = renderer.render_frame(eye, vp, cfg.occlusion_culling);
         if (rm.draw_calls > last_draw_calls) last_draw_calls = rm.draw_calls;
 
+        const double frame_alpha = online_mode ? session.tick_alpha() : 0.0;
+        if (online_mode) {
+            entity_renderer.render(vp, session.entities, frame_alpha, cfg.blobbies, session.entity_id);
+        }
+
+        ss::RaycastResult hover_hit{};
+        if (online_mode && session.has_spawned && !switcher_open && !session.inv.any_window_open()) {
+            const double hb = (session.gamemode == 1) ? 5.0 : 4.5;
+            const double he = (session.gamemode == 1) ? 4.5 : 3.0;
+            hover_hit = ss::raycast_combat(
+                eye, yaw_deg, pitch_deg, hb, he, session.entity_id, world, session.entities);
+        }
+
         const bool draw_hud = (!cfg.benchmark || cfg.show_hud_in_bench || online_mode || switcher_open);
         if (draw_hud) {
             hud.begin_frame();
             if (!switcher_open && !(online_mode && session.inv.any_window_open())) {
-                hud.push_crosshair(window.width(), window.height());
+                const uint32_t cross_col =
+                    (hover_hit.kind == ss::RaycastResult::Kind::ENTITY) ? 0xFFFF4444u : 0xE6FFFFFFu;
+                hud.push_crosshair(window.width(), window.height(), cross_col);
+            }
+
+            if (online_mode && !switcher_open) {
+                for (const auto& [eid, ent] : session.entities.entities) {
+                    if (eid == session.entity_id || ent.invisible || ent.kind != ss::Entity::Kind::PLAYER) continue;
+                    const ss::Vec3 ep = ent.interpolated_pos(frame_alpha);
+                    const float dx = ep.x - eye.x, dy = ep.y - eye.y, dz = ep.z - eye.z;
+                    if (dx * dx + dy * dy + dz * dz > 32.0f * 32.0f) continue;
+                    const float nx = ep.x, ny = ep.y + ent.height + 0.35f, nz = ep.z;
+                    const float cw = vp.m[3] * nx + vp.m[7] * ny + vp.m[11] * nz + vp.m[15];
+                    if (cw <= 0.1f) continue;
+                    const float cx = (vp.m[0] * nx + vp.m[4] * ny + vp.m[8] * nz + vp.m[12]) / cw;
+                    const float cy = (vp.m[1] * nx + vp.m[5] * ny + vp.m[9] * nz + vp.m[13]) / cw;
+                    if (std::abs(cx) < 0.98f && std::abs(cy) < 0.98f) {
+                        const std::string tag = ent.name.empty() ? ("P#" + std::to_string(eid)) : ent.name;
+                        const float tw = static_cast<float>(tag.size()) * 8.0f + 8.0f;
+                        const float sx = std::floor((cx * 0.5f + 0.5f) * static_cast<float>(window.width()) - tw * 0.5f);
+                        const float sy = std::floor((0.5f - cy * 0.5f) * static_cast<float>(window.height()) - 12.0f);
+                        hud.push_rect(sx, sy, tw, 13.0f, 0x77000000u);
+                        hud.push_text(sx + 4.0f, sy + 3.0f, 1.0f, 0xFFFFFFFFu, tag);
+                    }
+                }
             }
 
             char line[224];
@@ -819,6 +890,10 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "[auto-menu] FAIL stage=%d\n", auto_menu_stage);
         exit_code = 2;
     }
+    if (cfg.auto_combat_test && auto_combat_stage != 2) {
+        std::fprintf(stderr, "[auto-combat] FAIL stage=%d\n", auto_combat_stage);
+        exit_code = 2;
+    }
 
     if (streaming_mode) {
         mesher.stop();
@@ -828,6 +903,7 @@ int main(int argc, char** argv) {
                 "[net summary] state=%d (%s) | rx=%llu tx=%llu | keepalives=%llu tx_confirms=%llu | "
                 "joins=%llu respawns=%llu poslooks=%llu setbacks=%llu ticks=%llu chats=%llu | "
                 "open_win=%llu set_slot=%llu win_items=%llu clicks=%llu servers_dat=%zu(%d) | "
+                "entities=%zu swings=%llu attacks=%llu digs=%llu places=%llu | "
                 "chunks=%zu quads=%llu | pos=(%.2f,%.2f,%.2f)\n",
                 static_cast<int>(ns.state), ns.status_text.c_str(),
                 static_cast<unsigned long long>(ns.rx_packets),
@@ -845,6 +921,11 @@ int main(int argc, char** argv) {
                 static_cast<unsigned long long>(session.window_items_count),
                 static_cast<unsigned long long>(session.window_click_sent),
                 servers_dat_count, servers_dat_ok ? 1 : 0,
+                session.entities.entities.size(),
+                static_cast<unsigned long long>(session.swings_sent),
+                static_cast<unsigned long long>(session.attacks_sent),
+                static_cast<unsigned long long>(session.block_digs_sent),
+                static_cast<unsigned long long>(session.block_places_sent),
                 world.chunk_count(),
                 static_cast<unsigned long long>(renderer.total_quads()),
                 session.physics.pos_x, session.physics.pos_y, session.physics.pos_z);
@@ -862,6 +943,7 @@ int main(int argc, char** argv) {
         ss::BenchRecorder::print_summary(stats, cfg.json_output);
     }
 
+    entity_renderer.destroy();
     hud.destroy();
     renderer.destroy();
     window.destroy();

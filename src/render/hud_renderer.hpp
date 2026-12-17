@@ -30,7 +30,7 @@ public:
     void begin_frame();
     void push_rect(float x, float y, float w, float h, uint32_t rgba);
     void push_text(float x, float y, float scale, uint32_t rgba, std::string_view text);
-    void push_crosshair(uint32_t win_w, uint32_t win_h);
+    void push_crosshair(uint32_t win_w, uint32_t win_h, uint32_t rgba = 0xE6FFFFFFu);
     void end_and_draw(uint32_t win_w, uint32_t win_h);
 
 private:

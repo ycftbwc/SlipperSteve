@@ -27,6 +27,10 @@ void GameSession::start(const Config& cfg) {
     set_slot_count = 0;
     window_items_count = 0;
     window_click_sent = 0;
+    attacks_sent = 0;
+    swings_sent = 0;
+    block_digs_sent = 0;
+    block_places_sent = 0;
     ticks_sent = 0;
     chat_log_.clear();
     pending_auto_cmds_ = cfg.auto_cmds;
@@ -37,6 +41,8 @@ void GameSession::start(const Config& cfg) {
     tick_accum_ns_ = 0;
     physics.reset_spawn(0.0, 64.0, 0.0, 0.0f, 0.0f);
     inv.reset_all();
+    entities.clear();
+    combat.clear();
 
     net_.start_connect(cfg.connect_host, cfg.connect_port, cfg.username);
 }
@@ -119,6 +125,77 @@ void GameSession::click_inventory_slot(int16_t slot, int8_t button, int8_t mode)
     }
 }
 
+RaycastResult GameSession::perform_left_click(uint64_t now_ns_val, const Config& cfg, const ChunkWorld& world) {
+    combat.record_lmb(now_ns_val);
+    if (!active_ || !has_spawned || net_.stats().state != NetState::Play) return {};
+    if (!combat.can_left_click(cfg.hit_delay_fix)) return {};
+
+    const Vec3 eye{
+        static_cast<float>(physics.pos_x),
+        static_cast<float>(physics.pos_y) + physics.eye_height(),
+        static_cast<float>(physics.pos_z),
+    };
+    const double reach_b = (gamemode == 1) ? 5.0 : 4.5;
+    const double reach_e = (gamemode == 1) ? 4.5 : 3.0;
+    const RaycastResult hit = raycast_combat(
+        eye, physics.yaw, physics.pitch, reach_b, reach_e, entity_id, world, entities);
+
+    // Vanilla 1.8.9 order: ALWAYS emit C0A Animation BEFORE C02 UseEntity / C07 Digging
+    net_.send_packet(p47::build_animation());
+    ++swings_sent;
+
+    if (hit.kind == RaycastResult::Kind::ENTITY) {
+        net_.send_packet(p47::build_use_entity_attack(hit.entity_id));
+        ++attacks_sent;
+        if (physics.is_sprinting) {
+            physics.motion_x *= 0.6;
+            physics.motion_z *= 0.6;
+            physics.is_sprinting = false;
+        }
+    } else if (hit.kind == RaycastResult::Kind::BLOCK) {
+        net_.send_packet(p47::build_player_digging(0, hit.bx, hit.by, hit.bz, hit.face));
+        const uint16_t bid = world.get_block(hit.bx, hit.by, hit.bz) >> 4;
+        if (gamemode == 1 || bid == 31 || bid == 50 || bid == 171) {
+            net_.send_packet(p47::build_player_digging(2, hit.bx, hit.by, hit.bz, hit.face));
+        }
+        ++block_digs_sent;
+    } else {
+        combat.on_miss(cfg.hit_delay_fix);
+    }
+    return hit;
+}
+
+RaycastResult GameSession::perform_right_click(uint64_t now_ns_val, const ChunkWorld& world) {
+    combat.record_rmb(now_ns_val);
+    if (!active_ || !has_spawned || net_.stats().state != NetState::Play) return {};
+
+    const Vec3 eye{
+        static_cast<float>(physics.pos_x),
+        static_cast<float>(physics.pos_y) + physics.eye_height(),
+        static_cast<float>(physics.pos_z),
+    };
+    const RaycastResult hit = raycast_combat(
+        eye, physics.yaw, physics.pitch, 4.5, 3.0, entity_id, world, entities);
+
+    if (hit.kind == RaycastResult::Kind::ENTITY) {
+        net_.send_packet(p47::build_use_entity_interact(hit.entity_id));
+    } else if (hit.kind == RaycastResult::Kind::BLOCK &&
+               !inv.held_item().empty() && inv.held_item().id >= 1 && inv.held_item().id < 256) {
+        const std::vector<uint8_t> hw = inv.held_item().encode_wire();
+        const int8_t cx = static_cast<int8_t>(std::clamp(static_cast<int>(hit.hit_cx * 16.0f), 0, 15));
+        const int8_t cy = static_cast<int8_t>(std::clamp(static_cast<int>(hit.hit_cy * 16.0f), 0, 15));
+        const int8_t cz = static_cast<int8_t>(std::clamp(static_cast<int>(hit.hit_cz * 16.0f), 0, 15));
+        net_.send_packet(p47::build_block_placement(
+            hit.bx, hit.by, hit.bz, hit.face, hw.data(), hw.size(), cx, cy, cz));
+        net_.send_packet(p47::build_animation());
+        ++swings_sent;
+        ++block_places_sent;
+    } else {
+        use_held_item();
+    }
+    return hit;
+}
+
 void GameSession::open_chat(const std::string& initial_prefix) {
     chat_open_ = true;
     chat_input_ = initial_prefix;
@@ -179,6 +256,8 @@ void GameSession::handle_packet(const IncomingPacket& pkt, const Config& cfg) {
             physics.allow_flying = (gm == 1 || gm == 3);
             physics.is_flying = (gm == 3);
             inv.reset_all();
+            entities.clear();
+            combat.clear();
             if (on_world_reset_) on_world_reset_();
 
             net_.send_packet(p47::build_custom_payload_brand("vanilla"));
@@ -203,6 +282,8 @@ void GameSession::handle_packet(const IncomingPacket& pkt, const Config& cfg) {
             physics.allow_flying = (gm == 1 || gm == 3);
             physics.is_flying = (gm == 3);
             inv.reset_all();
+            entities.clear();
+            combat.clear();
             if (on_world_reset_) on_world_reset_();
             std::printf("[play] Respawn dim=%d gm=%u level=%s\n", dim, static_cast<unsigned>(gm), lvl.c_str());
             break;
@@ -413,6 +494,23 @@ void GameSession::handle_packet(const IncomingPacket& pkt, const Config& cfg) {
             }
             break;
         }
+        case p47::kS_Animation:
+        case p47::kS_SpawnPlayer:
+        case p47::kS_CollectItem:
+        case p47::kS_SpawnObject:
+        case p47::kS_SpawnMob:
+        case p47::kS_DestroyEntities:
+        case p47::kS_EntityRelMove:
+        case p47::kS_EntityLook:
+        case p47::kS_EntityMoveLook:
+        case p47::kS_EntityTeleport:
+        case p47::kS_EntityHeadLook:
+        case p47::kS_EntityStatus:
+        case p47::kS_EntityEquipment:
+        case p47::kS_EntityMetadata: {
+            entities.handle_packet(pkt.id, pkt.payload.data(), pkt.payload.size());
+            break;
+        }
         default:
             break;
     }
@@ -450,6 +548,8 @@ void GameSession::update(uint64_t now_ns_val, const Config& cfg, const PlayerInp
     while (tick_accum_ns_ >= kTickNs) {
         tick_accum_ns_ -= kTickNs;
         if (has_spawned && net_.stats().state == NetState::Play) {
+            entities.tick();
+            combat.tick();
             if (world) {
                 physics.tick(input, *world);
             }

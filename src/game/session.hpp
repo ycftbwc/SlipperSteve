@@ -1,6 +1,8 @@
 #pragma once
 
 #include "core/config.hpp"
+#include "game/combat.hpp"
+#include "game/entities.hpp"
 #include "game/inventory.hpp"
 #include "net/net_client.hpp"
 #include "physics/player_physics.hpp"
@@ -39,6 +41,8 @@ public:
     void open_player_inventory();
     void close_active_inventory();
     void click_inventory_slot(int16_t slot, int8_t button, int8_t mode);
+    RaycastResult perform_left_click(uint64_t now_ns_val, const Config& cfg, const ChunkWorld& world);
+    RaycastResult perform_right_click(uint64_t now_ns_val, const ChunkWorld& world);
 
     void open_chat(const std::string& initial_prefix = "");
     void close_chat();
@@ -64,6 +68,8 @@ public:
 
     PlayerPhysics physics;
     InventoryState inv;
+    EntityManager entities;
+    CombatTracker combat;
 
     uint64_t join_count = 0;
     uint64_t respawn_count = 0;
@@ -76,6 +82,10 @@ public:
     uint64_t set_slot_count = 0;
     uint64_t window_items_count = 0;
     uint64_t window_click_sent = 0;
+    uint64_t attacks_sent = 0;
+    uint64_t swings_sent = 0;
+    uint64_t block_digs_sent = 0;
+    uint64_t block_places_sent = 0;
     uint64_t ticks_sent = 0;
 
 private:

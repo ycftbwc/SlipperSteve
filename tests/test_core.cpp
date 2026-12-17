@@ -1,6 +1,8 @@
 #include "core/bench.hpp"
 #include "core/config.hpp"
 #include "core/types.hpp"
+#include "game/combat.hpp"
+#include "game/entities.hpp"
 #include "game/inventory.hpp"
 #include "game/server_list.hpp"
 #include "net/byte_buf.hpp"
@@ -578,6 +580,98 @@ void test_inventory_and_servers_dat() {
     std::printf("[PASS] test_inventory_and_servers_dat\n");
 }
 
+void test_entities_and_combat() {
+    ss::EntityManager mgr;
+    // S0C SpawnPlayer eid=42 at (10.5, 64.0, -5.25) -> fixed 336, 2048, -168
+    ss::ByteWriter sp;
+    sp.write_varint(42);
+    for (int i = 0; i < 16; ++i) sp.write_u8(static_cast<uint8_t>(i + 1));
+    sp.write_i32(336);
+    sp.write_i32(2048);
+    sp.write_i32(-168);
+    sp.write_i8(0);
+    sp.write_i8(0);
+    sp.write_i16(276);  // Diamond Sword held
+    sp.write_u8(0x7F);
+    SS_CHECK(mgr.handle_packet(0x0C, sp.buf.data(), sp.buf.size()));
+    const ss::Entity* e = mgr.find(42);
+    SS_CHECK(e && e->kind == ss::Entity::Kind::PLAYER && e->equipment_id[0] == 276);
+    SS_CHECK(std::abs(e->pos_x - 10.5) < 1e-6 && std::abs(e->pos_y - 64.0) < 1e-6);
+
+    // Fixed-point S15 RelMove: +16 (=+0.5x), 0, -8 (=-0.25z), then 3 lerp ticks
+    ss::ByteWriter rm;
+    rm.write_varint(42);
+    rm.write_i8(16);
+    rm.write_i8(0);
+    rm.write_i8(-8);
+    rm.write_bool(true);
+    SS_CHECK(mgr.handle_packet(0x15, rm.buf.data(), rm.buf.size()));
+    for (int t = 0; t < 3; ++t) mgr.tick();
+    e = mgr.find(42);
+    SS_CHECK(std::abs(e->pos_x - 11.0) < 1e-6 && std::abs(e->pos_z - (-5.5)) < 1e-6);
+
+    // S1A EntityStatus (i32 eid = 42, status = 2 hurt)
+    ss::ByteWriter st;
+    st.write_i32(42);
+    st.write_i8(2);
+    SS_CHECK(mgr.handle_packet(0x1A, st.buf.data(), st.buf.size()));
+    SS_CHECK(mgr.find(42)->hurt_ticks == 10);
+
+    // 1.8.9 AABB +0.1 border expansion & 3.0 reach raycast (looking +Z, yaw=0)
+    ss::ChunkWorld empty_world;
+    mgr.clear();
+    ss::ByteWriter t1;
+    t1.write_varint(100);
+    for (int i = 0; i < 16; ++i) t1.write_u8(1);
+    t1.write_i32(16);           // X = 0.5
+    t1.write_i32(64 * 32);
+    t1.write_i32(105);          // Z = 3.28125 -> expanded front at 2.88125
+    t1.write_i8(0);
+    t1.write_i8(0);
+    t1.write_i16(-1);
+    t1.write_u8(0x7F);
+    mgr.handle_packet(0x0C, t1.buf.data(), t1.buf.size());
+
+    // Eye at (0.5, 65.0, 0), target front expanded face is at z=2.88125 <= 3.0 reach -> MUST hit!
+    const ss::RaycastResult h_in = ss::raycast_combat(
+        ss::Vec3{0.5f, 65.0f, 0.0f}, 0.0f, 0.0f, 4.5, 3.0, 1, empty_world, mgr);
+    SS_CHECK(h_in.kind == ss::RaycastResult::Kind::ENTITY && h_in.entity_id == 100);
+
+    // Move back to eye z=-0.25 -> dist = 3.13125 > 3.0 reach -> MUST miss!
+    const ss::RaycastResult h_out = ss::raycast_combat(
+        ss::Vec3{0.5f, 65.0f, -0.25f}, 0.0f, 0.0f, 4.5, 3.0, 1, empty_world, mgr);
+    SS_CHECK(h_out.kind == ss::RaycastResult::Kind::MISS);
+
+    // Block occlusion at (0, 65, 1) blocks reach behind wall
+    ss::ByteWriter s21;
+    s21.write_i32(0);
+    s21.write_i32(0);
+    s21.write_bool(true);
+    s21.write_u16(1u << 4);  // sy=4 (y=64..79)
+    s21.write_varint(8192 + 2048 + 2048 + 256);
+    std::vector<uint8_t> sec(8192, 0);
+    const size_t wall_off = static_cast<size_t>((1 * 16 + 1) * 16 + 0) * 2u;  // (0,65,1)
+    sec[wall_off] = static_cast<uint8_t>((1 << 4) & 0xFF);
+    s21.write_bytes(sec.data(), sec.size());
+    s21.buf.resize(s21.buf.size() + 2048 + 2048 + 256, 0xFFu);
+    SS_CHECK(empty_world.apply_map_chunk(s21.buf.data(), s21.buf.size()));
+
+    const ss::RaycastResult h_wall = ss::raycast_combat(
+        ss::Vec3{0.5f, 65.5f, 0.0f}, 0.0f, 0.0f, 4.5, 3.0, 1, empty_world, mgr);
+    SS_CHECK(h_wall.kind == ss::RaycastResult::Kind::BLOCK && h_wall.bx == 0 && h_wall.by == 65 && h_wall.bz == 1);
+
+    // hit_delay_fix=false (10-tick miss penalty) vs true (zero penalty)
+    ss::CombatTracker ct;
+    SS_CHECK(ct.can_left_click(false));
+    ct.on_miss(false);
+    SS_CHECK(!ct.can_left_click(false) && ct.left_click_counter == 10);
+    SS_CHECK(ct.can_left_click(true));
+    for (int t = 0; t < 10; ++t) ct.tick();
+    SS_CHECK(ct.can_left_click(false));
+
+    std::printf("[PASS] test_entities_and_combat\n");
+}
+
 }  // namespace
 
 int main() {
@@ -590,6 +684,7 @@ int main() {
     test_chunk_world_mesher_and_pool();
     test_physics_and_collisions();
     test_inventory_and_servers_dat();
-    std::printf("All SlipperSteve M1-M5 tests passed.\n");
+    test_entities_and_combat();
+    std::printf("All SlipperSteve M1-M6 tests passed.\n");
     return 0;
 }

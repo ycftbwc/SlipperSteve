@@ -33,7 +33,20 @@ constexpr int32_t kS_UpdateHealth = 0x06;
 constexpr int32_t kS_Respawn = 0x07;
 constexpr int32_t kS_PlayerPosLook = 0x08;
 constexpr int32_t kS_HeldItemSlot = 0x09;
+constexpr int32_t kS_Animation = 0x0B;
+constexpr int32_t kS_SpawnPlayer = 0x0C;
+constexpr int32_t kS_CollectItem = 0x0D;
+constexpr int32_t kS_SpawnObject = 0x0E;
+constexpr int32_t kS_SpawnMob = 0x0F;
 constexpr int32_t kS_EntityVelocity = 0x12;
+constexpr int32_t kS_DestroyEntities = 0x13;
+constexpr int32_t kS_EntityRelMove = 0x15;
+constexpr int32_t kS_EntityLook = 0x16;
+constexpr int32_t kS_EntityMoveLook = 0x17;
+constexpr int32_t kS_EntityTeleport = 0x18;
+constexpr int32_t kS_EntityHeadLook = 0x19;
+constexpr int32_t kS_EntityStatus = 0x1A;
+constexpr int32_t kS_EntityMetadata = 0x1C;
 constexpr int32_t kS_EntityEffect = 0x1D;
 constexpr int32_t kS_RemoveEntityEffect = 0x1E;
 constexpr int32_t kS_EntityProperties = 0x20;
@@ -227,6 +240,24 @@ inline RawPacket build_click_window(uint8_t window_id, int16_t slot, int8_t butt
     w.write_i8(mode);
     w.write_bytes(slot_bytes, slot_len);
     return {kC_ClickWindow, std::move(w.buf)};
+}
+
+inline RawPacket build_animation() {
+    return {kC_Animation, {}};
+}
+
+inline RawPacket build_use_entity_attack(int32_t target_id) {
+    ByteWriter w;
+    w.write_varint(target_id);
+    w.write_varint(1);
+    return {kC_UseEntity, std::move(w.buf)};
+}
+
+inline RawPacket build_use_entity_interact(int32_t target_id) {
+    ByteWriter w;
+    w.write_varint(target_id);
+    w.write_varint(0);
+    return {kC_UseEntity, std::move(w.buf)};
 }
 
 inline RawPacket build_entity_action(int32_t entity_id, int32_t action_id, int32_t jump_boost = 0) {

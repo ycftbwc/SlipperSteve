@@ -1,0 +1,94 @@
+#pragma once
+
+#include "core/types.hpp"
+#include "physics/collision.hpp"
+
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <unordered_map>
+
+namespace ss {
+
+/// Tracked remote entity in Protocol 47 world coordinates with exact 1/32 fixed-point positions.
+struct Entity {
+    enum class Kind : uint8_t {
+        PLAYER = 0,
+        MOB = 1,
+        ITEM = 2,
+        PROJECTILE = 3,
+        OTHER = 4,
+    };
+
+    int32_t id = 0;
+    Kind kind = Kind::OTHER;
+    uint8_t mob_type = 0;
+    uint8_t uuid[16]{};
+    std::string name;
+
+    // Fixed-point server coordinates (1/32 block units) preventing S15/S17 delta drift
+    int32_t srv_x = 0;
+    int32_t srv_y = 0;
+    int32_t srv_z = 0;
+
+    // 20 TPS interpolation state (vanilla 3-step lerp)
+    double prev_x = 0.0;
+    double prev_y = 0.0;
+    double prev_z = 0.0;
+    double pos_x = 0.0;
+    double pos_y = 0.0;
+    double pos_z = 0.0;
+    double target_x = 0.0;
+    double target_y = 0.0;
+    double target_z = 0.0;
+    int lerp_steps = 0;
+
+    float yaw = 0.0f;
+    float pitch = 0.0f;
+    float head_yaw = 0.0f;
+    bool on_ground = false;
+
+    float half_width = 0.3f;
+    float height = 1.8f;
+
+    int hurt_ticks = 0;
+    int swing_ticks = 0;
+    bool sneaking = false;
+    bool invisible = false;
+    bool on_fire = false;
+
+    int16_t equipment_id[5]{-1, -1, -1, -1, -1};  // 0=held, 1=boots..4=helmet
+    uint32_t team_rgba = 0;
+
+    Vec3 interpolated_pos(double alpha) const {
+        return {
+            static_cast<float>(prev_x + (pos_x - prev_x) * alpha),
+            static_cast<float>(prev_y + (pos_y - prev_y) * alpha),
+            static_cast<float>(prev_z + (pos_z - prev_z) * alpha),
+        };
+    }
+
+    AABB bounding_box() const {
+        return {
+            pos_x - static_cast<double>(half_width),
+            pos_y,
+            pos_z - static_cast<double>(half_width),
+            pos_x + static_cast<double>(half_width),
+            pos_y + static_cast<double>(height),
+            pos_z + static_cast<double>(half_width),
+        };
+    }
+};
+
+/// Decodes Protocol 47 entity packets and advances 20 TPS interpolation/animation state.
+class EntityManager {
+public:
+    std::unordered_map<int32_t, Entity> entities;
+
+    void clear();
+    void tick();
+    bool handle_packet(int32_t id, const uint8_t* data, size_t size);
+    const Entity* find(int32_t id) const;
+};
+
+}  // namespace ss

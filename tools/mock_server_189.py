@@ -199,6 +199,7 @@ class ClientSession:
             "keepalives": 0, "tx": 0, "flying": 0, "pos_moves": 0,
             "entity_actions": [], "last_pos": None, "chats": [], "brand": "",
             "held_changes": [], "uses": 0, "menu_clicks": [], "closes": [], "digs": [],
+            "combat_seq": [],
         }
 
     def send_packet(self, pid: int, payload: bytes):
@@ -272,6 +273,13 @@ class ClientSession:
             self.send_packet(0x2F, struct.pack(">bh", 0, 36) + pack_slot(345, 1, 0, "§aGame Selector", ["§7Right-click to open menu"]))
             self.send_packet(0x2F, struct.pack(">bh", 0, 37) + pack_slot(276, 1, 0, "§bPvP Sword"))
             self.send_packet(0x2F, struct.pack(">bh", 0, 38) + pack_slot(322, 8, 0, "§eGolden Apple"))
+            # Spawn opponent BotPvP (eid=200) 2.3 blocks in front + Zombie (eid=201)
+            bot_uuid = b"\x00" * 15 + b"\x02"
+            bx, by, bz = int(round(0.5 * 32)), int(round(66.0 * 32)), int(round(-22.2 * 32))
+            self.send_packet(0x0C, pack_varint(200) + bot_uuid + struct.pack(">iiibb", bx, by, bz, -128, 0) + struct.pack(">h", 276) + b"\x7f")
+            self.send_packet(0x04, pack_varint(200) + struct.pack(">h", 3) + pack_slot(311, 1, 0))
+            zx, zy, zz = int(round(4.0 * 32)), int(round(66.0 * 32)), int(round(-20.0 * 32))
+            self.send_packet(0x0F, pack_varint(201) + struct.pack(">Biiibbbhhh", 54, zx, zy, zz, 0, 0, 0, 0, 0, 0) + b"\x7f")
             self.send_chat("Welcome to Mock189! Type /register or /login or /switch.")
 
             def keepalive_loop():
@@ -292,6 +300,14 @@ class ClientSession:
                 pid, pl = self.read_packet()
                 if pid == 0x00:
                     self.stats["keepalives"] += 1
+                elif pid == 0x02:
+                    tgt, p2 = read_varint_buf(pl, 0)
+                    act, _ = read_varint_buf(pl, p2)
+                    self.stats["combat_seq"].append(("C02", tgt, act))
+                    if tgt == 200 and act == 1:
+                        self.send_packet(0x1A, struct.pack(">ib", 200, 2))
+                        self.send_packet(0x15, pack_varint(200) + struct.pack(">bbb?", 0, 8, 12, False))
+                        self.send_chat("Hit BotPvP!")
                 elif pid == 0x03:
                     self.stats["flying"] += 1
                 elif pid == 0x04:
@@ -318,6 +334,8 @@ class ClientSession:
                 elif pid == 0x09:
                     held = struct.unpack(">h", pl[:2])[0]
                     self.stats["held_changes"].append(held)
+                elif pid == 0x0A:
+                    self.stats["combat_seq"].append(("C0A",))
                 elif pid == 0x0D:
                     self.stats["closes"].append(pl[0])
                 elif pid == 0x0E:

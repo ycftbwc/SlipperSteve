@@ -1,0 +1,357 @@
+#include "game/entities.hpp"
+
+#include "game/inventory.hpp"
+#include "net/byte_buf.hpp"
+#include "net/chat_json.hpp"
+#include "net/protocol47.hpp"
+
+#include <cstring>
+
+namespace ss {
+
+namespace {
+
+float mc_angle_deg(int8_t raw) {
+    return static_cast<float>(static_cast<uint8_t>(raw)) * (360.0f / 256.0f);
+}
+
+void mob_dimensions(uint8_t type, float& hw, float& h) {
+    switch (type) {
+        case 50: hw = 0.3f; h = 1.7f; break;   // Creeper
+        case 51: hw = 0.3f; h = 1.95f; break;  // Skeleton
+        case 52: hw = 0.7f; h = 0.9f; break;   // Spider
+        case 54:
+        case 57:
+        case 66:
+        case 120: hw = 0.3f; h = 1.95f; break; // Zombie / PigZombie / Witch / Villager
+        case 55:
+        case 62: hw = 0.5f; h = 1.0f; break;   // Slime / MagmaCube
+        case 58: hw = 0.3f; h = 2.9f; break;   // Enderman
+        case 59: hw = 0.35f; h = 0.5f; break;  // CaveSpider
+        case 60:
+        case 65:
+        case 67:
+        case 93:
+        case 101: hw = 0.25f; h = 0.7f; break; // Silverfish / Bat / Chicken / Rabbit
+        case 90:
+        case 91:
+        case 95:
+        case 96:
+        case 98: hw = 0.45f; h = 0.9f; break;  // Pig / Sheep / Wolf / Ocelot
+        case 92: hw = 0.45f; h = 1.4f; break;  // Cow
+        case 99: hw = 0.7f; h = 2.9f; break;   // IronGolem
+        default: hw = 0.35f; h = 1.4f; break;
+    }
+}
+
+void init_entity_fixed_pos(Entity& e, int32_t sx, int32_t sy, int32_t sz) {
+    e.srv_x = sx;
+    e.srv_y = sy;
+    e.srv_z = sz;
+    e.pos_x = e.prev_x = e.target_x = static_cast<double>(sx) / 32.0;
+    e.pos_y = e.prev_y = e.target_y = static_cast<double>(sy) / 32.0;
+    e.pos_z = e.prev_z = e.target_z = static_cast<double>(sz) / 32.0;
+    e.lerp_steps = 0;
+}
+
+void set_entity_target_fixed(Entity& e, int32_t sx, int32_t sy, int32_t sz) {
+    e.srv_x = sx;
+    e.srv_y = sy;
+    e.srv_z = sz;
+    e.target_x = static_cast<double>(sx) / 32.0;
+    e.target_y = static_cast<double>(sy) / 32.0;
+    e.target_z = static_cast<double>(sz) / 32.0;
+    e.lerp_steps = 3;
+}
+
+bool parse_entity_metadata(ByteReader& r, Entity& e) {
+    for (;;) {
+        uint8_t item = 0;
+        if (!r.read_u8(item)) return false;
+        if (item == 0x7Fu) return true;
+        const uint8_t type = item >> 5;
+        const uint8_t idx = item & 0x1Fu;
+        switch (type) {
+            case 0: {
+                int8_t b = 0;
+                if (!r.read_i8(b)) return false;
+                if (idx == 0) {
+                    e.on_fire = (b & 0x01) != 0;
+                    e.sneaking = (b & 0x02) != 0;
+                    e.invisible = (b & 0x20) != 0;
+                }
+                break;
+            }
+            case 1: if (!r.skip(2)) return false; break;
+            case 2: if (!r.skip(4)) return false; break;
+            case 3: if (!r.skip(4)) return false; break;
+            case 4: {
+                std::string s;
+                if (!r.read_string(s)) return false;
+                if (idx == 2 && !s.empty() && e.kind != Entity::Kind::PLAYER) {
+                    e.name = strip_mc_formatting(s);
+                }
+                break;
+            }
+            case 5: if (!r.skip_slot()) return false; break;
+            case 6: if (!r.skip(12)) return false; break;
+            default: return false;
+        }
+    }
+}
+
+}  // namespace
+
+void EntityManager::clear() {
+    entities.clear();
+}
+
+void EntityManager::tick() {
+    for (auto& [eid, e] : entities) {
+        (void)eid;
+        e.prev_x = e.pos_x;
+        e.prev_y = e.pos_y;
+        e.prev_z = e.pos_z;
+        if (e.lerp_steps > 0) {
+            const double inv = 1.0 / static_cast<double>(e.lerp_steps);
+            e.pos_x += (e.target_x - e.pos_x) * inv;
+            e.pos_y += (e.target_y - e.pos_y) * inv;
+            e.pos_z += (e.target_z - e.pos_z) * inv;
+            --e.lerp_steps;
+        }
+        if (e.hurt_ticks > 0) --e.hurt_ticks;
+        if (e.swing_ticks > 0) --e.swing_ticks;
+    }
+}
+
+const Entity* EntityManager::find(int32_t id) const {
+    auto it = entities.find(id);
+    return (it == entities.end()) ? nullptr : &it->second;
+}
+
+bool EntityManager::handle_packet(int32_t id, const uint8_t* data, size_t size) {
+    ByteReader r(data, size);
+    switch (id) {
+        case p47::kS_SpawnPlayer: {
+            int32_t eid = 0, x = 0, y = 0, z = 0;
+            uint8_t uuid[16]{};
+            int8_t yaw_b = 0, pitch_b = 0;
+            int16_t cur_item = -1;
+            if (!r.read_varint(eid) || r.remaining() < 16u) return true;
+            std::memcpy(uuid, r.cursor(), 16u);
+            r.skip(16u);
+            if (!r.read_i32(x) || !r.read_i32(y) || !r.read_i32(z) ||
+                !r.read_i8(yaw_b) || !r.read_i8(pitch_b) || !r.read_i16(cur_item)) {
+                return true;
+            }
+            Entity& e = entities[eid];
+            e.id = eid;
+            e.kind = Entity::Kind::PLAYER;
+            std::memcpy(e.uuid, uuid, 16u);
+            init_entity_fixed_pos(e, x, y, z);
+            e.yaw = mc_angle_deg(yaw_b);
+            e.head_yaw = e.yaw;
+            e.pitch = mc_angle_deg(pitch_b);
+            e.half_width = 0.3f;
+            e.height = 1.8f;
+            e.equipment_id[0] = (cur_item > 0) ? cur_item : -1;
+            parse_entity_metadata(r, e);
+            return true;
+        }
+        case p47::kS_SpawnMob: {
+            int32_t eid = 0, x = 0, y = 0, z = 0;
+            uint8_t type = 0;
+            int8_t yaw_b = 0, pitch_b = 0, head_b = 0;
+            int16_t vx = 0, vy = 0, vz = 0;
+            if (!r.read_varint(eid) || !r.read_u8(type) ||
+                !r.read_i32(x) || !r.read_i32(y) || !r.read_i32(z) ||
+                !r.read_i8(yaw_b) || !r.read_i8(pitch_b) || !r.read_i8(head_b) ||
+                !r.read_i16(vx) || !r.read_i16(vy) || !r.read_i16(vz)) {
+                return true;
+            }
+            (void)vx;
+            (void)vy;
+            (void)vz;
+            Entity& e = entities[eid];
+            e.id = eid;
+            e.kind = Entity::Kind::MOB;
+            e.mob_type = type;
+            init_entity_fixed_pos(e, x, y, z);
+            e.yaw = mc_angle_deg(yaw_b);
+            e.pitch = mc_angle_deg(pitch_b);
+            e.head_yaw = mc_angle_deg(head_b);
+            mob_dimensions(type, e.half_width, e.height);
+            parse_entity_metadata(r, e);
+            return true;
+        }
+        case p47::kS_SpawnObject: {
+            int32_t eid = 0, x = 0, y = 0, z = 0, obj_data = 0;
+            int8_t type = 0, pitch_b = 0, yaw_b = 0;
+            if (!r.read_varint(eid) || !r.read_i8(type) ||
+                !r.read_i32(x) || !r.read_i32(y) || !r.read_i32(z) ||
+                !r.read_i8(pitch_b) || !r.read_i8(yaw_b) || !r.read_i32(obj_data)) {
+                return true;
+            }
+            (void)obj_data;
+            Entity& e = entities[eid];
+            e.id = eid;
+            e.mob_type = static_cast<uint8_t>(type);
+            init_entity_fixed_pos(e, x, y, z);
+            e.yaw = mc_angle_deg(yaw_b);
+            e.head_yaw = e.yaw;
+            e.pitch = mc_angle_deg(pitch_b);
+            if (type == 2) {
+                e.kind = Entity::Kind::ITEM;
+                e.half_width = 0.125f;
+                e.height = 0.25f;
+            } else if (type == 60 || type == 61 || type == 62 || type == 63 ||
+                       type == 64 || type == 65 || type == 66 || type == 73 || type == 90) {
+                e.kind = Entity::Kind::PROJECTILE;
+                e.half_width = 0.125f;
+                e.height = 0.25f;
+            } else if (type == 78) {
+                e.kind = Entity::Kind::OTHER;
+                e.half_width = 0.25f;
+                e.height = 1.975f;
+            } else {
+                e.kind = Entity::Kind::OTHER;
+                e.half_width = 0.35f;
+                e.height = 0.7f;
+            }
+            return true;
+        }
+        case p47::kS_DestroyEntities: {
+            int32_t cnt = 0;
+            if (!r.read_varint(cnt) || cnt < 0 || cnt > 65536) return true;
+            for (int32_t i = 0; i < cnt; ++i) {
+                int32_t eid = 0;
+                if (!r.read_varint(eid)) break;
+                entities.erase(eid);
+            }
+            return true;
+        }
+        case p47::kS_CollectItem: {
+            int32_t collected = 0, collector = 0;
+            if (r.read_varint(collected) && r.read_varint(collector)) {
+                (void)collector;
+                entities.erase(collected);
+            }
+            return true;
+        }
+        case p47::kS_EntityRelMove: {
+            int32_t eid = 0;
+            int8_t dx = 0, dy = 0, dz = 0;
+            bool og = false;
+            if (r.read_varint(eid) && r.read_i8(dx) && r.read_i8(dy) && r.read_i8(dz) && r.read_bool(og)) {
+                if (auto it = entities.find(eid); it != entities.end()) {
+                    set_entity_target_fixed(it->second, it->second.srv_x + dx, it->second.srv_y + dy, it->second.srv_z + dz);
+                    it->second.on_ground = og;
+                }
+            }
+            return true;
+        }
+        case p47::kS_EntityLook: {
+            int32_t eid = 0;
+            int8_t yb = 0, pb = 0;
+            bool og = false;
+            if (r.read_varint(eid) && r.read_i8(yb) && r.read_i8(pb) && r.read_bool(og)) {
+                if (auto it = entities.find(eid); it != entities.end()) {
+                    it->second.yaw = mc_angle_deg(yb);
+                    it->second.pitch = mc_angle_deg(pb);
+                    it->second.on_ground = og;
+                }
+            }
+            return true;
+        }
+        case p47::kS_EntityMoveLook: {
+            int32_t eid = 0;
+            int8_t dx = 0, dy = 0, dz = 0, yb = 0, pb = 0;
+            bool og = false;
+            if (r.read_varint(eid) && r.read_i8(dx) && r.read_i8(dy) && r.read_i8(dz) &&
+                r.read_i8(yb) && r.read_i8(pb) && r.read_bool(og)) {
+                if (auto it = entities.find(eid); it != entities.end()) {
+                    set_entity_target_fixed(it->second, it->second.srv_x + dx, it->second.srv_y + dy, it->second.srv_z + dz);
+                    it->second.yaw = mc_angle_deg(yb);
+                    it->second.pitch = mc_angle_deg(pb);
+                    it->second.on_ground = og;
+                }
+            }
+            return true;
+        }
+        case p47::kS_EntityTeleport: {
+            int32_t eid = 0, x = 0, y = 0, z = 0;
+            int8_t yb = 0, pb = 0;
+            bool og = false;
+            if (r.read_varint(eid) && r.read_i32(x) && r.read_i32(y) && r.read_i32(z) &&
+                r.read_i8(yb) && r.read_i8(pb) && r.read_bool(og)) {
+                if (auto it = entities.find(eid); it != entities.end()) {
+                    set_entity_target_fixed(it->second, x, y, z);
+                    it->second.yaw = mc_angle_deg(yb);
+                    it->second.pitch = mc_angle_deg(pb);
+                    it->second.on_ground = og;
+                }
+            }
+            return true;
+        }
+        case p47::kS_EntityHeadLook: {
+            int32_t eid = 0;
+            int8_t hy = 0;
+            if (r.read_varint(eid) && r.read_i8(hy)) {
+                if (auto it = entities.find(eid); it != entities.end()) {
+                    it->second.head_yaw = mc_angle_deg(hy);
+                }
+            }
+            return true;
+        }
+        case p47::kS_Animation: {
+            int32_t eid = 0;
+            uint8_t anim = 0;
+            if (r.read_varint(eid) && r.read_u8(anim)) {
+                if (anim == 0) {
+                    if (auto it = entities.find(eid); it != entities.end()) {
+                        it->second.swing_ticks = 6;
+                    }
+                }
+            }
+            return true;
+        }
+        case p47::kS_EntityStatus: {
+            int32_t eid = 0;
+            int8_t status = 0;
+            if (r.read_i32(eid) && r.read_i8(status)) {
+                if (status == 2) {
+                    if (auto it = entities.find(eid); it != entities.end()) {
+                        it->second.hurt_ticks = 10;
+                    }
+                }
+            }
+            return true;
+        }
+        case p47::kS_EntityEquipment: {
+            int32_t eid = 0;
+            int16_t slot = 0;
+            ItemStack item;
+            if (r.read_varint(eid) && r.read_i16(slot) && ItemStack::read_wire(r, item)) {
+                if (slot >= 0 && slot < 5) {
+                    if (auto it = entities.find(eid); it != entities.end()) {
+                        it->second.equipment_id[slot] = item.empty() ? -1 : item.id;
+                    }
+                }
+            }
+            return true;
+        }
+        case p47::kS_EntityMetadata: {
+            int32_t eid = 0;
+            if (r.read_varint(eid)) {
+                if (auto it = entities.find(eid); it != entities.end()) {
+                    parse_entity_metadata(r, it->second);
+                }
+            }
+            return true;
+        }
+        default:
+            return false;
+    }
+}
+
+}  // namespace ss

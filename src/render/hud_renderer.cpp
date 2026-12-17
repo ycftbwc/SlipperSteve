@@ -303,12 +303,11 @@ void HudRenderer::push_text(float x, float y, float scale, uint32_t rgba, std::s
     }
 }
 
-void HudRenderer::push_crosshair(uint32_t win_w, uint32_t win_h) {
+void HudRenderer::push_crosshair(uint32_t win_w, uint32_t win_h, uint32_t rgba) {
     const float cx = static_cast<float>(win_w) * 0.5f;
     const float cy = static_cast<float>(win_h) * 0.5f;
-    const uint32_t white = 0xE6FFFFFFu;
-    push_rect(cx - 5.0f, cy - 1.0f, 10.0f, 2.0f, white);
-    push_rect(cx - 1.0f, cy - 5.0f, 2.0f, 10.0f, white);
+    push_rect(cx - 5.0f, cy - 1.0f, 10.0f, 2.0f, rgba);
+    push_rect(cx - 1.0f, cy - 5.0f, 2.0f, 10.0f, rgba);
 }
 
 void HudRenderer::end_and_draw(uint32_t win_w, uint32_t win_h) {

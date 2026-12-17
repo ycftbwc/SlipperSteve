@@ -28,6 +28,8 @@ if(SLIPPERSTEVE_BUILD_TESTS)
         src/physics/player_physics.cpp
         src/game/inventory.cpp
         src/game/server_list.cpp
+        src/game/entities.cpp
+        src/game/combat.cpp
     )
     target_include_directories(slippersteve_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     target_link_libraries(slippersteve_tests PRIVATE ZLIB::ZLIB pthread)
@@ -77,11 +79,14 @@ if(SLIPPERSTEVE_BUILD_CLIENT)
         src/render/gl_loader.cpp
         src/render/greedy_mesher.cpp
         src/render/world_renderer.cpp
+        src/render/entity_renderer.cpp
         src/render/hud_renderer.cpp
         src/net/packet_framer.cpp
         src/net/net_client.cpp
         src/game/inventory.cpp
         src/game/server_list.cpp
+        src/game/entities.cpp
+        src/game/combat.cpp
         src/game/session.cpp
         src/world/block_palette.cpp
         src/world/chunk_world.cpp
