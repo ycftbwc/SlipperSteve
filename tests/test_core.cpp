@@ -811,9 +811,11 @@ void test_entities_and_combat() {
     const float obs_dpick = ss::block_break_damage_per_tick(49, dpick, true, false, -1, -1);
     const float obs_air = ss::block_break_damage_per_tick(49, dpick, false, false, -1, -1);
     const float obs_ipick = ss::block_break_damage_per_tick(49, ipick, true, false, -1, -1);
+    const float obs_hand = ss::block_break_damage_per_tick(49, ss::ItemStack{}, true, false, -1, -1);
     SS_CHECK(std::abs(obs_dpick - (8.0f / 50.0f / 30.0f)) < 1e-6f);
     SS_CHECK(std::abs(obs_air - obs_dpick * 0.2f) < 1e-6f);
-    SS_CHECK(std::abs(obs_ipick - (1.0f / 50.0f / 100.0f)) < 1e-6f);
+    SS_CHECK(std::abs(obs_ipick - (6.0f / 50.0f / 100.0f)) < 1e-6f);
+    SS_CHECK(std::abs(obs_hand - (1.0f / 50.0f / 100.0f)) < 1e-6f);
 
     const float bed_hand = ss::block_break_damage_per_tick(26, ss::ItemStack{}, true, false, 0, -1);
     const float bed_fat = ss::block_break_damage_per_tick(26, ss::ItemStack{}, true, false, -1, 0);
