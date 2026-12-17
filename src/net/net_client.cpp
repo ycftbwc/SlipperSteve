@@ -1,4 +1,5 @@
 #include "net/net_client.hpp"
+#include "core/clock.hpp"
 #include "net/byte_buf.hpp"
 #include "net/chat_json.hpp"
 
@@ -33,6 +34,7 @@ void NetClient::start_connect(const std::string& host, uint16_t port, const std:
     rx_packets_.store(0, std::memory_order_relaxed);
     tx_packets_.store(0, std::memory_order_relaxed);
     keepalives_echoed_.store(0, std::memory_order_relaxed);
+    tcp_rtt_ms_.store(0, std::memory_order_relaxed);
     {
         std::lock_guard<std::mutex> lk(status_mu_);
         status_text_ = "Connecting to " + host + ":" + std::to_string(port);
@@ -110,6 +112,7 @@ NetStats NetClient::stats() const {
     s.tx_packets = tx_packets_.load(std::memory_order_relaxed);
     s.keepalives_echoed = keepalives_echoed_.load(std::memory_order_relaxed);
     s.compression_threshold = compression_threshold_.load(std::memory_order_acquire);
+    s.tcp_rtt_ms = tcp_rtt_ms_.load(std::memory_order_relaxed);
     std::lock_guard<std::mutex> lk(status_mu_);
     s.status_text = status_text_;
     return s;
@@ -135,14 +138,19 @@ void NetClient::io_loop() {
         int one = 1;
         setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
 
+        const uint64_t t_conn_start = now_ns();
         int cr = connect(fd, p->ai_addr, p->ai_addrlen);
-        if (cr == 0) break;
+        if (cr == 0) {
+            tcp_rtt_ms_.store(static_cast<int32_t>((now_ns() - t_conn_start) / 1000000ULL), std::memory_order_relaxed);
+            break;
+        }
         if (errno == EINPROGRESS) {
             struct pollfd pfd{fd, POLLOUT, 0};
             const int pr = poll(&pfd, 1, 5000);
             int so_err = 0;
             socklen_t slen = sizeof(so_err);
             if (pr > 0 && getsockopt(fd, SOL_SOCKET, SO_ERROR, &so_err, &slen) == 0 && so_err == 0) {
+                tcp_rtt_ms_.store(static_cast<int32_t>((now_ns() - t_conn_start) / 1000000ULL), std::memory_order_relaxed);
                 break;
             }
         }

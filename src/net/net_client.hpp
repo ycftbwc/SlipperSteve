@@ -27,6 +27,7 @@ struct NetStats {
     uint64_t tx_packets = 0;
     uint64_t keepalives_echoed = 0;
     int32_t compression_threshold = -1;
+    int32_t tcp_rtt_ms = 0;
     std::string status_text;
 };
 
@@ -68,6 +69,7 @@ private:
     std::atomic<uint64_t> rx_packets_{0};
     std::atomic<uint64_t> tx_packets_{0};
     std::atomic<uint64_t> keepalives_echoed_{0};
+    std::atomic<int32_t> tcp_rtt_ms_{0};
 
     std::thread io_thread_;
 

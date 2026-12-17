@@ -1,8 +1,10 @@
+#include "audio/sound_cues.hpp"
 #include "core/bench.hpp"
 #include "core/config.hpp"
 #include "core/types.hpp"
 #include "game/combat.hpp"
 #include "game/entities.hpp"
+#include "game/hud_state.hpp"
 #include "game/inventory.hpp"
 #include "game/server_list.hpp"
 #include "net/byte_buf.hpp"
@@ -672,6 +674,100 @@ void test_entities_and_combat() {
     std::printf("[PASS] test_entities_and_combat\n");
 }
 
+void test_hud_state_and_audio() {
+    ss::HudState hs;
+    uint8_t u1[16]{}, u2[16]{};
+    u1[15] = 1;
+    u2[15] = 2;
+
+    // 1. S38 PlayerListItem add (2 players) + ping update + remove
+    ss::ByteWriter tab_add;
+    tab_add.write_varint(0);
+    tab_add.write_varint(2);
+    auto write_tab_entry = [&](const uint8_t* u, const char* name, int32_t ping) {
+        tab_add.write_bytes(u, 16);
+        tab_add.write_string(name);
+        tab_add.write_varint(0);
+        tab_add.write_varint(0);
+        tab_add.write_varint(ping);
+        tab_add.write_bool(false);
+    };
+    write_tab_entry(u1, "Slipper_1", 14);
+    write_tab_entry(u2, "BotPvP", 28);
+    SS_CHECK(hs.handle_packet(0x38, tab_add.buf.data(), tab_add.buf.size(), 1000));
+    SS_CHECK(hs.tab_players.size() == 2);
+    SS_CHECK(hs.lookup_player_name(u2) == "BotPvP");
+    SS_CHECK(hs.lookup_self_ping("Slipper_1") == 14);
+
+    ss::ByteWriter tab_ping;
+    tab_ping.write_varint(2);
+    tab_ping.write_varint(1);
+    tab_ping.write_bytes(u1, 16);
+    tab_ping.write_varint(9);
+    SS_CHECK(hs.handle_packet(0x38, tab_ping.buf.data(), tab_ping.buf.size(), 1000));
+    SS_CHECK(hs.lookup_self_ping("Slipper_1") == 9);
+
+    // 2. S3B/S3D/S3E/S3C Scoreboard sidebar with team prefix/suffix + color
+    ss::ByteWriter obj;
+    obj.write_string("pvp");
+    obj.write_i8(0);
+    obj.write_string("\xC2\xA7" "eSLIPPER PVP");
+    obj.write_string("integer");
+    SS_CHECK(hs.handle_packet(0x3B, obj.buf.data(), obj.buf.size(), 1000));
+
+    ss::ByteWriter disp;
+    disp.write_i8(1);
+    disp.write_string("pvp");
+    SS_CHECK(hs.handle_packet(0x3D, disp.buf.data(), disp.buf.size(), 1000));
+
+    ss::ByteWriter tm;
+    tm.write_string("red");
+    tm.write_i8(0);
+    tm.write_string("Red");
+    tm.write_string("\xC2\xA7" "c[RED] ");
+    tm.write_string("\xC2\xA7" "7*");
+    tm.write_i8(1);
+    tm.write_string("always");
+    tm.write_i8(12);
+    tm.write_varint(1);
+    tm.write_string("BotPvP");
+    SS_CHECK(hs.handle_packet(0x3E, tm.buf.data(), tm.buf.size(), 1000));
+    SS_CHECK(hs.team_color_for("BotPvP") == ss::mc_color_rgba(12));
+
+    ss::ByteWriter sc1, sc2;
+    sc1.write_string("Kills: 3"); sc1.write_varint(0); sc1.write_string("pvp"); sc1.write_varint(1);
+    sc2.write_string("BotPvP"); sc2.write_varint(0); sc2.write_string("pvp"); sc2.write_varint(5);
+    SS_CHECK(hs.handle_packet(0x3C, sc1.buf.data(), sc1.buf.size(), 1000));
+    SS_CHECK(hs.handle_packet(0x3C, sc2.buf.data(), sc2.buf.size(), 1000));
+
+    std::string sb_title;
+    std::vector<ss::SidebarLine> sb_lines;
+    hs.build_sidebar(sb_title, sb_lines);
+    SS_CHECK(sb_title == "SLIPPER PVP" && sb_lines.size() == 2);
+    SS_CHECK(sb_lines[0].score == 5 && sb_lines[0].text == "[RED] BotPvP*");
+    SS_CHECK(sb_lines[1].score == 1 && sb_lines[1].text == "Kills: 3");
+
+    // 3. S45 Title + ActionBar expiry
+    ss::ByteWriter ttl;
+    ttl.write_varint(0);
+    ttl.write_string("{\"text\":\"FIGHT!\"}");
+    SS_CHECK(hs.handle_packet(0x45, ttl.buf.data(), ttl.buf.size(), 1000));
+    SS_CHECK(hs.title_text == "FIGHT!" && hs.title_until_ns > 1000);
+    hs.set_actionbar("Ready", 1000);
+    SS_CHECK(hs.actionbar_text == "Ready" && hs.actionbar_until_ns > 1000);
+
+    // 4. Q3 PCM cue synthesis validation
+    for (ss::SoundCue c : {ss::SoundCue::Hit, ss::SoundCue::Crit, ss::SoundCue::Hurt, ss::SoundCue::Block}) {
+        const auto pcm = ss::generate_cue_pcm(c);
+        SS_CHECK(pcm.size() > 1000u && pcm.back() == 0);
+        int max_amp = 0;
+        for (int16_t s : pcm) max_amp = std::max(max_amp, std::abs(static_cast<int>(s)));
+        SS_CHECK(max_amp > 1000 && max_amp <= 32767);
+    }
+
+    std::printf("[PASS] test_hud_state_and_audio\n");
+}
+
 }  // namespace
 
 int main() {
@@ -685,6 +781,7 @@ int main() {
     test_physics_and_collisions();
     test_inventory_and_servers_dat();
     test_entities_and_combat();
-    std::printf("All SlipperSteve M1-M6 tests passed.\n");
+    test_hud_state_and_audio();
+    std::printf("All SlipperSteve M1-M7 tests passed.\n");
     return 0;
 }

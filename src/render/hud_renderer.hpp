@@ -35,7 +35,7 @@ public:
 
 private:
     static constexpr uint32_t kInFlight = 2;
-    static constexpr uint32_t kMaxQuads = 4096;
+    static constexpr uint32_t kMaxQuads = 8192;
 
     uint32_t program_ = 0;
     int32_t u_screen_loc_ = -1;

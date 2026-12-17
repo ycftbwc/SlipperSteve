@@ -60,11 +60,18 @@ constexpr int32_t kS_CloseWindow = 0x2E;
 constexpr int32_t kS_SetSlot = 0x2F;
 constexpr int32_t kS_WindowItems = 0x30;
 constexpr int32_t kS_ConfirmTransaction = 0x32;
+constexpr int32_t kS_PlayerListItem = 0x38;
 constexpr int32_t kS_PlayerAbilities = 0x39;
 constexpr int32_t kS_TabComplete = 0x3A;
+constexpr int32_t kS_ScoreboardObjective = 0x3B;
+constexpr int32_t kS_UpdateScore = 0x3C;
+constexpr int32_t kS_DisplayScoreboard = 0x3D;
+constexpr int32_t kS_Teams = 0x3E;
 constexpr int32_t kS_CustomPayload = 0x3F;
 constexpr int32_t kS_Disconnect = 0x40;
+constexpr int32_t kS_Title = 0x45;
 constexpr int32_t kS_PlaySetCompression = 0x46;
+constexpr int32_t kS_PlayerListHeaderFooter = 0x47;
 constexpr int32_t kS_ResourcePackSend = 0x48;
 
 // Play Serverbound IDs (Protocol 47)

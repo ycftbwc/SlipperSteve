@@ -273,8 +273,21 @@ class ClientSession:
             self.send_packet(0x2F, struct.pack(">bh", 0, 36) + pack_slot(345, 1, 0, "§aGame Selector", ["§7Right-click to open menu"]))
             self.send_packet(0x2F, struct.pack(">bh", 0, 37) + pack_slot(276, 1, 0, "§bPvP Sword"))
             self.send_packet(0x2F, struct.pack(">bh", 0, 38) + pack_slot(322, 8, 0, "§eGolden Apple"))
-            # Spawn opponent BotPvP (eid=200) 2.3 blocks in front + Zombie (eid=201)
+            # Send M7 Tab list (S38 + S47), Scoreboard Sidebar/Team (S3B..S3E), ActionBar (S02 pos=2)
+            self_uuid = b"\x00" * 6 + b"\x30\x00\x80\x00" + b"\x00" * 5 + b"\x01"
             bot_uuid = b"\x00" * 15 + b"\x02"
+            tab_pl = bytearray(pack_varint(0) + pack_varint(2))
+            for u_b, uname, ping in [(self_uuid, username, 12), (bot_uuid, "BotPvP", 24)]:
+                tab_pl.extend(u_b + pack_str(uname) + pack_varint(0) + pack_varint(0) + pack_varint(ping) + b"\x00")
+            self.send_packet(0x38, bytes(tab_pl))
+            self.send_packet(0x47, pack_str(json.dumps({"text": "SlipperSteve Arena"})) + pack_str(json.dumps({"text": "1.8.9 PvP"})))
+            self.send_packet(0x3B, pack_str("pvp") + struct.pack(">b", 0) + pack_str("§eSLIPPER PVP") + pack_str("integer"))
+            self.send_packet(0x3D, struct.pack(">b", 1) + pack_str("pvp"))
+            self.send_packet(0x3E, pack_str("red") + struct.pack(">b", 0) + pack_str("Red") + pack_str("§c[RED] ") + pack_str("") + struct.pack(">b", 1) + pack_str("always") + struct.pack(">b", 12) + pack_varint(1) + pack_str("BotPvP"))
+            self.send_packet(0x3C, pack_str("Mode: Duels") + pack_varint(0) + pack_str("pvp") + pack_varint(2))
+            self.send_packet(0x3C, pack_str("Kills: 3") + pack_varint(0) + pack_str("pvp") + pack_varint(1))
+            self.send_packet(0x02, pack_str(json.dumps({"text": "Combat Ready"})) + b"\x02")
+            # Spawn opponent BotPvP (eid=200) 2.3 blocks in front + Zombie (eid=201)
             bx, by, bz = int(round(0.5 * 32)), int(round(66.0 * 32)), int(round(-22.2 * 32))
             self.send_packet(0x0C, pack_varint(200) + bot_uuid + struct.pack(">iiibb", bx, by, bz, -128, 0) + struct.pack(">h", 276) + b"\x7f")
             self.send_packet(0x04, pack_varint(200) + struct.pack(">h", 3) + pack_slot(311, 1, 0))

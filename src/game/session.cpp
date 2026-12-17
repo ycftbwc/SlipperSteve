@@ -43,6 +43,9 @@ void GameSession::start(const Config& cfg) {
     inv.reset_all();
     entities.clear();
     combat.clear();
+    hud_state.clear();
+    pending_hurt_cue = false;
+    last_update_ns_ = 0;
 
     net_.start_connect(cfg.connect_host, cfg.connect_port, cfg.username);
 }
@@ -60,6 +63,20 @@ void GameSession::push_chat_line(const std::string& line) {
         chat_log_.pop_front();
     }
     chat_log_.push_back(line);
+}
+
+void GameSession::sync_entity_hud_meta() {
+    for (auto& [eid, ent] : entities.entities) {
+        (void)eid;
+        if (ent.kind != Entity::Kind::PLAYER) continue;
+        if (ent.name.empty()) {
+            ent.name = hud_state.lookup_player_name(ent.uuid);
+        }
+        if (!ent.name.empty()) {
+            const uint32_t col = hud_state.team_color_for(ent.name);
+            if (col != 0) ent.team_rgba = col;
+        }
+    }
 }
 
 void GameSession::send_chat(const std::string& msg) {
@@ -258,6 +275,8 @@ void GameSession::handle_packet(const IncomingPacket& pkt, const Config& cfg) {
             inv.reset_all();
             entities.clear();
             combat.clear();
+            hud_state.clear();
+            pending_hurt_cue = false;
             if (on_world_reset_) on_world_reset_();
 
             net_.send_packet(p47::build_custom_payload_brand("vanilla"));
@@ -284,6 +303,8 @@ void GameSession::handle_packet(const IncomingPacket& pkt, const Config& cfg) {
             inv.reset_all();
             entities.clear();
             combat.clear();
+            hud_state.clear();
+            pending_hurt_cue = false;
             if (on_world_reset_) on_world_reset_();
             std::printf("[play] Respawn dim=%d gm=%u level=%s\n", dim, static_cast<unsigned>(gm), lvl.c_str());
             break;
@@ -429,8 +450,11 @@ void GameSession::handle_packet(const IncomingPacket& pkt, const Config& cfg) {
             std::string raw;
             int8_t pos = 0;
             if (!r.read_string(raw) || !r.read_i8(pos)) return;
-            if (pos == 2) return;
             const std::string parsed = parse_chat_component(raw);
+            if (pos == 2) {
+                hud_state.set_actionbar(parsed, last_update_ns_);
+                return;
+            }
             if (!parsed.empty()) {
                 push_chat_line(parsed);
                 ++chat_count;
@@ -442,6 +466,7 @@ void GameSession::handle_packet(const IncomingPacket& pkt, const Config& cfg) {
             float hp = 20.0f;
             int32_t fd = 20;
             if (r.read_f32(hp) && r.read_varint(fd)) {
+                if (has_spawned && hp < health) pending_hurt_cue = true;
                 health = hp;
                 food = fd;
                 physics.food = fd;
@@ -509,6 +534,20 @@ void GameSession::handle_packet(const IncomingPacket& pkt, const Config& cfg) {
         case p47::kS_EntityEquipment:
         case p47::kS_EntityMetadata: {
             entities.handle_packet(pkt.id, pkt.payload.data(), pkt.payload.size());
+            if (pkt.id == p47::kS_SpawnPlayer) sync_entity_hud_meta();
+            break;
+        }
+        case p47::kS_PlayerListItem:
+        case p47::kS_PlayerListHeaderFooter:
+        case p47::kS_ScoreboardObjective:
+        case p47::kS_UpdateScore:
+        case p47::kS_DisplayScoreboard:
+        case p47::kS_Teams:
+        case p47::kS_Title: {
+            hud_state.handle_packet(pkt.id, pkt.payload.data(), pkt.payload.size(), last_update_ns_);
+            if (pkt.id == p47::kS_PlayerListItem || pkt.id == p47::kS_Teams) {
+                sync_entity_hud_meta();
+            }
             break;
         }
         default:
@@ -518,6 +557,7 @@ void GameSession::handle_packet(const IncomingPacket& pkt, const Config& cfg) {
 
 void GameSession::update(uint64_t now_ns_val, const Config& cfg, const PlayerInput& input, const ChunkWorld* world) {
     if (!active_) return;
+    last_update_ns_ = now_ns_val;
 
     net_.drain_incoming(rx_scratch_);
     for (const IncomingPacket& pkt : rx_scratch_) {

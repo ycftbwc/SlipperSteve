@@ -35,6 +35,8 @@ struct Config {
     bool fullbright = true;
     bool blobbies = true;
     bool disable_glthread = false;              // A/B tunable via --no-glthread
+    bool enable_audio = true;                  // Q3: hit/block sound cues via --no-audio toggle
+    bool show_pvp_hud = true;                  // PvP HUD widgets toggle via --no-pvp-hud
 
     // Offline identity & connection (Q4: randomized default)
     std::string username;
@@ -144,6 +146,8 @@ inline bool parse_cli(int argc, char** argv, Config& cfg) {
                 "  --auto-menu-test        Run automated Compass->S2D->Click menu switch test\n"
                 "  --auto-combat           Run automated aim->C0A->C02->S1A combat test\n"
                 "  --no-blobbies           Disable Blobbies smooth silhouette styling\n"
+                "  --no-audio              Disable hit/crit/hurt/block audio cues\n"
+                "  --no-pvp-hud            Disable keystrokes/armor/CPS/scoreboard PvP HUD\n"
                 "  --pack-dir PATH         Directory with local resource packs\n"
                 "  --jar-path PATH       Path to local 1.8.9 client jar\n"
                 "  --no-occlusion        Disable section BFS occlusion culling\n"
@@ -220,6 +224,10 @@ inline bool parse_cli(int argc, char** argv, Config& cfg) {
             cfg.auto_combat_test = true;
         } else if (std::strcmp(a, "--no-blobbies") == 0) {
             cfg.blobbies = false;
+        } else if (std::strcmp(a, "--no-audio") == 0) {
+            cfg.enable_audio = false;
+        } else if (std::strcmp(a, "--no-pvp-hud") == 0) {
+            cfg.show_pvp_hud = false;
         } else if (std::strcmp(a, "--servers-dat") == 0) {
             const char* v = need_val(a);
             if (!v) return false;

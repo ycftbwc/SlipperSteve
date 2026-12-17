@@ -30,9 +30,11 @@ if(SLIPPERSTEVE_BUILD_TESTS)
         src/game/server_list.cpp
         src/game/entities.cpp
         src/game/combat.cpp
+        src/game/hud_state.cpp
+        src/audio/sound_cues.cpp
     )
     target_include_directories(slippersteve_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-    target_link_libraries(slippersteve_tests PRIVATE ZLIB::ZLIB pthread)
+    target_link_libraries(slippersteve_tests PRIVATE ZLIB::ZLIB pthread dl)
 endif()
 
 if(SLIPPERSTEVE_BUILD_CLIENT)
@@ -87,6 +89,8 @@ if(SLIPPERSTEVE_BUILD_CLIENT)
         src/game/server_list.cpp
         src/game/entities.cpp
         src/game/combat.cpp
+        src/game/hud_state.cpp
+        src/audio/sound_cues.cpp
         src/game/session.cpp
         src/world/block_palette.cpp
         src/world/chunk_world.cpp

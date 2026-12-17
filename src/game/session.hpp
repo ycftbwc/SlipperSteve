@@ -3,6 +3,7 @@
 #include "core/config.hpp"
 #include "game/combat.hpp"
 #include "game/entities.hpp"
+#include "game/hud_state.hpp"
 #include "game/inventory.hpp"
 #include "net/net_client.hpp"
 #include "physics/player_physics.hpp"
@@ -57,6 +58,11 @@ public:
     const std::deque<std::string>& chat_log() const { return chat_log_; }
     NetStats net_stats() const { return net_.stats(); }
     double tick_alpha() const { return static_cast<double>(tick_accum_ns_) / 50000000.0; }
+    bool consume_hurt_cue() {
+        const bool v = pending_hurt_cue;
+        pending_hurt_cue = false;
+        return v;
+    }
 
     bool has_joined = false;
     bool has_spawned = false;
@@ -65,11 +71,13 @@ public:
     int8_t dimension = 0;
     float health = 20.0f;
     int32_t food = 20;
+    bool pending_hurt_cue = false;
 
     PlayerPhysics physics;
     InventoryState inv;
     EntityManager entities;
     CombatTracker combat;
+    HudState hud_state;
 
     uint64_t join_count = 0;
     uint64_t respawn_count = 0;
@@ -91,6 +99,7 @@ public:
 private:
     void handle_packet(const IncomingPacket& pkt, const Config& cfg);
     void push_chat_line(const std::string& line);
+    void sync_entity_hud_meta();
 
     NetClient net_;
     bool active_ = false;
@@ -101,6 +110,7 @@ private:
     size_t next_auto_cmd_ = 0;
     uint64_t spawn_time_ns_ = 0;
     uint64_t last_auto_cmd_ns_ = 0;
+    uint64_t last_update_ns_ = 0;
 
     uint64_t last_tick_update_ns_ = 0;
     uint64_t tick_accum_ns_ = 0;
