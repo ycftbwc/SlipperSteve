@@ -2,7 +2,7 @@
 
 Last updated: 2026-12-17  
 Repository: https://github.com/ycftbwc/SlipperSteve  
-Current Milestone: **All 7 Milestones Complete & Verified** (`bcb430e`, CI `50103203564`)
+Current Milestone: **All 7 Milestones + PvP UX Polish Complete & Verified** (`2d4ed19`, CI `50109704619`)
 
 ---
 
@@ -97,6 +97,13 @@ Current Milestone: **All 7 Milestones Complete & Verified** (`bcb430e`, CI `5010
 - **ABI & Audio Cue audit (`ldd bin/slippersteve`)**: Zero `libX11`, `libGLX`, `libGL.so`, or `libpulse` link dependencies; `audio=1` opened PulseAudio/PipeWire cue stream cleanly via `dlopen("libpulse-simple.so.0")`.
 - **Live entity + HUD verification**: Decoded `entities=28` on both `play.pika-network.net:25565` and `play.jartexnetwork.com:25565`, `tab=1` on all 3 live servers, and full HUD overhead on 8-chunk arena was `+0.017 ms` CPU (`0.147 ms` -> `0.164 ms`).
 
+### PvP UX, Item Texture Atlas & Sprint Polish (`2d4ed19`, CI `50109704619`, 458,264 B)
+- **Changes**: Keystrokes widget hidden by default (`--keystrokes` to show) + clean headers with no keybind hints; transparent chat wrapped strictly left of 1st hotbar slot; scoreboard sidebar disabled by default (`F7` or `--scoreboard` toggles, compact `0.75x` scale, numbers hidden unless `--scoreboard-numbers`); `ItemTextureAtlas` (`256×256` RGBA8 `uItemTex`, **160** pack/jar icons loaded + procedural fallbacks); Always Sprint ON by default (`--no-always-sprint` to start off, `F` toggles ToggleSprint, `Ctrl` holds sprint).
+- **Mock E2E `--auto-combat` (`25579`, 4s)**: `item_icons=160`, `[auto-combat] PASS`, **996.4 FPS avg**, 418.4 1% low, `p50=0.984 ms`, RSS `71.57 MiB`.
+- **Mock E2E `--auto-menu-test` (`25580`, 5s)**: `item_icons=160`, `[auto-menu] PASS`, **1314.5 FPS avg**, 442.7 1% low, `p50=0.761 ms`, launch `125.46 ms`, RSS `73.47 MiB`.
+- **Live `play.pika-network.net:25565` (5s)**: `entities=28`, `item_icons=160`, **1892.8 FPS avg**, `p50=0.440 ms`, launch `128.45 ms`, RSS `57.97 MiB`.
+- **M1 8-chunk regression (`--chunks 8`, 3s standalone)**: **1105.0 FPS avg**, 441.1 1% low, `p50=0.751 ms`, CPU `0.141 ms`, launch `126.57 ms`, RSS `53.55 MiB`.
+
 ---
 
 ## 4. Verification Status
@@ -116,4 +123,4 @@ Current Milestone: **All 7 Milestones Complete & Verified** (`bcb430e`, CI `5010
 - Fetch/download latest release binary built by CI: `python3 tools/ci_fetch.py`
 - Launch Server Switcher from `servers.dat`: `./bin/slippersteve --menu`
 - Connect directly: `./bin/slippersteve --connect play.pika-network.net:25565`
-- Key flags: `--user NAME`, `--fov 89`, `--sens 1.0`, `--hit-delay-fix`, `--item-scroller-ticks N`, `--no-blobbies`, `--no-audio`, `--no-pvp-hud`, `--no-occlusion`, `--vsync`, `--windowed`
+- Key flags: `--user NAME`, `--fov 89`, `--sens 1.0`, `--hit-delay-fix`, `--item-scroller-ticks N`, `--no-blobbies`, `--no-audio`, `--no-pvp-hud`, `--keystrokes`, `--scoreboard`, `--scoreboard-numbers`, `--no-always-sprint`, `--no-occlusion`, `--vsync`, `--windowed`
