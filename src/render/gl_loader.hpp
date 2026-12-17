@@ -22,6 +22,7 @@ namespace ss::gl {
     X(PFNGLUSEPROGRAMPROC, glUseProgram) \
     X(PFNGLGETUNIFORMLOCATIONPROC, glGetUniformLocation) \
     X(PFNGLUNIFORMMATRIX4FVPROC, glUniformMatrix4fv) \
+    X(PFNGLUNIFORM2FPROC, glUniform2f) \
     X(PFNGLCREATEVERTEXARRAYSPROC, glCreateVertexArrays) \
     X(PFNGLBINDVERTEXARRAYPROC, glBindVertexArray) \
     X(PFNGLDELETEVERTEXARRAYSPROC, glDeleteVertexArrays) \
@@ -35,6 +36,15 @@ namespace ss::gl {
     X(PFNGLBINDBUFFERBASEPROC, glBindBufferBase) \
     X(PFNGLVERTEXARRAYELEMENTBUFFERPROC, glVertexArrayElementBuffer) \
     X(PFNGLMULTIDRAWELEMENTSINDIRECTPROC, glMultiDrawElementsIndirect) \
+    X(PFNGLDRAWARRAYSINSTANCEDPROC, glDrawArraysInstanced) \
+    X(PFNGLCREATETEXTURESPROC, glCreateTextures) \
+    X(PFNGLTEXTURESTORAGE2DPROC, glTextureStorage2D) \
+    X(PFNGLTEXTURESUBIMAGE2DPROC, glTextureSubImage2D) \
+    X(PFNGLTEXTUREPARAMETERIPROC, glTextureParameteri) \
+    X(PFNGLBINDTEXTUREUNITPROC, glBindTextureUnit) \
+    X(PFNGLDELETETEXTURESPROC, glDeleteTextures) \
+    X(PFNGLPIXELSTOREIPROC, glPixelStorei) \
+    X(PFNGLBLENDFUNCPROC, glBlendFunc) \
     X(PFNGLVIEWPORTPROC, glViewport) \
     X(PFNGLCLEARCOLORPROC, glClearColor) \
     X(PFNGLCLEARDEPTHPROC, glClearDepth) \

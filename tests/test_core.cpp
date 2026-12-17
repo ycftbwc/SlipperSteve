@@ -1,12 +1,16 @@
 #include "core/bench.hpp"
 #include "core/config.hpp"
 #include "core/types.hpp"
+#include "net/byte_buf.hpp"
+#include "net/chat_json.hpp"
+#include "net/packet_framer.hpp"
 #include "render/frustum.hpp"
 #include "render/greedy_mesher.hpp"
 
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <vector>
 
 #define SS_CHECK(cond)                                                               \
@@ -145,6 +149,65 @@ void test_config_and_bench() {
     std::printf("[PASS] test_config_and_bench\n");
 }
 
+void test_protocol47_codec_and_framer() {
+    ss::ByteWriter w;
+    w.write_varint(47);
+    w.write_varint(-1);
+    w.write_string("Slipper_123456");
+    w.write_position(-123, 64, 456);
+    w.write_position(-33554432, -2048, 33554431);
+    w.write_f64(12.345);
+    w.write_f32(-90.5f);
+
+    ss::ByteReader r(w.buf.data(), w.buf.size());
+    int32_t v1 = 0, v2 = 0, px = 0, py = 0, pz = 0, px2 = 0, py2 = 0, pz2 = 0;
+    std::string s;
+    double d = 0.0;
+    float f = 0.0f;
+    SS_CHECK(r.read_varint(v1) && v1 == 47);
+    SS_CHECK(r.read_varint(v2) && v2 == -1);
+    SS_CHECK(r.read_string(s) && s == "Slipper_123456");
+    SS_CHECK(r.read_position(px, py, pz) && px == -123 && py == 64 && pz == 456);
+    SS_CHECK(r.read_position(px2, py2, pz2) && px2 == -33554432 && py2 == -2048 && pz2 == 33554431);
+    SS_CHECK(r.read_f64(d) && std::abs(d - 12.345) < 1e-12);
+    SS_CHECK(r.read_f32(f) && std::abs(f - (-90.5f)) < 1e-6f);
+    SS_CHECK(r.remaining() == 0);
+
+    // Truncated reader must fail safely
+    ss::ByteReader trunc(w.buf.data(), 3);
+    int32_t dummy = 0;
+    SS_CHECK(trunc.read_varint(dummy));
+    SS_CHECK(!trunc.read_varint(dummy));
+
+    // PacketFramer uncompressed + compressed round-trip
+    std::vector<uint8_t> big_payload(1024, 0x41u);
+    std::vector<uint8_t> wire;
+    SS_CHECK(ss::PacketFramer::encode_packet(0x21, big_payload.data(), big_payload.size(), -1, wire));
+    SS_CHECK(ss::PacketFramer::encode_packet(0x01, big_payload.data(), 10, 256, wire));
+    SS_CHECK(ss::PacketFramer::encode_packet(0x26, big_payload.data(), big_payload.size(), 256, wire));
+
+    ss::PacketFramer framer;
+    framer.append_bytes(wire.data(), 7);  // partial chunk feed
+    ss::IncomingPacket pkt;
+    std::string err;
+    SS_CHECK(framer.pop_packet(-1, pkt, err) == 0);
+    framer.append_bytes(wire.data() + 7, wire.size() - 7);
+    SS_CHECK(framer.pop_packet(-1, pkt, err) == 1 && pkt.id == 0x21 && pkt.payload.size() == 1024);
+    SS_CHECK(framer.pop_packet(256, pkt, err) == 1 && pkt.id == 0x01 && pkt.payload.size() == 10);
+    SS_CHECK(framer.pop_packet(256, pkt, err) == 1 && pkt.id == 0x26 && pkt.payload.size() == 1024);
+    SS_CHECK(framer.pop_packet(256, pkt, err) == 0);
+
+    // ChatComponent JSON extraction + § code stripping
+    const std::string c1 = ss::parse_chat_component(
+        R"({"text":"","extra":[{"text":"\u00a7aWelcome ","color":"green"},{"text":"to Pika!"}]})");
+    SS_CHECK(c1 == "Welcome to Pika!");
+    const std::string c2 = ss::parse_chat_component(
+        R"({"translate":"chat.type.text","with":[{"text":"Steve"},{"text":"gg"}]})");
+    SS_CHECK(c2 == "<Steve> gg");
+
+    std::printf("[PASS] test_protocol47_codec_and_framer\n");
+}
+
 }  // namespace
 
 int main() {
@@ -152,6 +215,7 @@ int main() {
     test_greedy_mesher();
     test_frustum();
     test_config_and_bench();
-    std::printf("All SlipperSteve M1 tests passed.\n");
+    test_protocol47_codec_and_framer();
+    std::printf("All SlipperSteve M1/M2 tests passed.\n");
     return 0;
 }

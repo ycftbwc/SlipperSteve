@@ -235,10 +235,18 @@ void WaylandWindow::handle_keyboard_key(uint32_t key, uint32_t state) {
     if (key < 512) {
         keys_down_[key] = pressed;
     }
+    KeyEvent ev{};
+    ev.evdev_code = key;
+    ev.pressed = pressed;
     if (xkb_state_) {
+        if (pressed) {
+            xkb_state_key_get_utf8(xkb_state_, key + 8u, ev.utf8, sizeof(ev.utf8));
+        }
         xkb_state_update_key(xkb_state_, key + 8u, pressed ? XKB_KEY_DOWN : XKB_KEY_UP);
     }
-    if (pressed && key == KEY_ESC) {
+    key_events_.push_back(ev);
+
+    if (pressed && key == KEY_ESC && !chat_open_) {
         if (pointer_locked_) {
             unlock_pointer();
         } else {
@@ -264,7 +272,7 @@ void WaylandWindow::handle_pointer_leave() {}
 
 void WaylandWindow::handle_pointer_button(uint32_t serial, uint32_t button, uint32_t state) {
     last_pointer_serial_ = serial;
-    if (interactive_lock_enabled_ && !pointer_locked_ &&
+    if (interactive_lock_enabled_ && !chat_open_ && !pointer_locked_ &&
         button == BTN_LEFT && state == WL_POINTER_BUTTON_STATE_PRESSED) {
         lock_pointer();
     }

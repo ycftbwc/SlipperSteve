@@ -1,0 +1,177 @@
+#pragma once
+
+#include "net/byte_buf.hpp"
+
+#include <cstdint>
+#include <string_view>
+#include <vector>
+
+namespace ss::p47 {
+
+struct RawPacket {
+    int32_t id = 0;
+    std::vector<uint8_t> data;
+};
+
+// Handshake & Login IDs
+constexpr int32_t kC_Handshake = 0x00;
+constexpr int32_t kC_LoginStart = 0x00;
+
+constexpr int32_t kS_LoginDisconnect = 0x00;
+constexpr int32_t kS_EncryptionRequest = 0x01;
+constexpr int32_t kS_LoginSuccess = 0x02;
+constexpr int32_t kS_SetCompression = 0x03;
+
+// Play Clientbound IDs (Protocol 47)
+constexpr int32_t kS_KeepAlive = 0x00;
+constexpr int32_t kS_JoinGame = 0x01;
+constexpr int32_t kS_Chat = 0x02;
+constexpr int32_t kS_UpdateTime = 0x03;
+constexpr int32_t kS_EntityEquipment = 0x04;
+constexpr int32_t kS_SpawnPosition = 0x05;
+constexpr int32_t kS_UpdateHealth = 0x06;
+constexpr int32_t kS_Respawn = 0x07;
+constexpr int32_t kS_PlayerPosLook = 0x08;
+constexpr int32_t kS_HeldItemSlot = 0x09;
+constexpr int32_t kS_MapChunk = 0x21;
+constexpr int32_t kS_MultiBlockChange = 0x22;
+constexpr int32_t kS_BlockChange = 0x23;
+constexpr int32_t kS_MapChunkBulk = 0x26;
+constexpr int32_t kS_ConfirmTransaction = 0x32;
+constexpr int32_t kS_PlayerAbilities = 0x39;
+constexpr int32_t kS_TabComplete = 0x3A;
+constexpr int32_t kS_CustomPayload = 0x3F;
+constexpr int32_t kS_Disconnect = 0x40;
+constexpr int32_t kS_PlaySetCompression = 0x46;
+constexpr int32_t kS_ResourcePackSend = 0x48;
+
+// Play Serverbound IDs (Protocol 47)
+constexpr int32_t kC_KeepAlive = 0x00;
+constexpr int32_t kC_Chat = 0x01;
+constexpr int32_t kC_UseEntity = 0x02;
+constexpr int32_t kC_Flying = 0x03;
+constexpr int32_t kC_Position = 0x04;
+constexpr int32_t kC_Look = 0x05;
+constexpr int32_t kC_PosLook = 0x06;
+constexpr int32_t kC_PlayerDigging = 0x07;
+constexpr int32_t kC_PlayerBlockPlacement = 0x08;
+constexpr int32_t kC_HeldItemChange = 0x09;
+constexpr int32_t kC_Animation = 0x0A;
+constexpr int32_t kC_EntityAction = 0x0B;
+constexpr int32_t kC_CloseWindow = 0x0D;
+constexpr int32_t kC_ClickWindow = 0x0E;
+constexpr int32_t kC_ConfirmTransaction = 0x0F;
+constexpr int32_t kC_TabComplete = 0x14;
+constexpr int32_t kC_ClientSettings = 0x15;
+constexpr int32_t kC_ClientStatus = 0x16;
+constexpr int32_t kC_CustomPayload = 0x17;
+constexpr int32_t kC_ResourcePackStatus = 0x19;
+
+inline RawPacket build_handshake(int32_t proto_ver, std::string_view host, uint16_t port, int32_t next_state) {
+    ByteWriter w;
+    w.write_varint(proto_ver);
+    w.write_string(host);
+    w.write_u16(port);
+    w.write_varint(next_state);
+    return {kC_Handshake, std::move(w.buf)};
+}
+
+inline RawPacket build_login_start(std::string_view username) {
+    ByteWriter w;
+    w.write_string(username);
+    return {kC_LoginStart, std::move(w.buf)};
+}
+
+inline RawPacket build_keep_alive(int32_t keep_alive_id) {
+    ByteWriter w;
+    w.write_varint(keep_alive_id);
+    return {kC_KeepAlive, std::move(w.buf)};
+}
+
+inline RawPacket build_chat(std::string_view msg) {
+    ByteWriter w;
+    if (msg.size() > 100u) msg = msg.substr(0, 100u);
+    w.write_string(msg);
+    return {kC_Chat, std::move(w.buf)};
+}
+
+inline RawPacket build_flying(bool on_ground) {
+    ByteWriter w;
+    w.write_bool(on_ground);
+    return {kC_Flying, std::move(w.buf)};
+}
+
+inline RawPacket build_position(double x, double y, double z, bool on_ground) {
+    ByteWriter w;
+    w.write_f64(x);
+    w.write_f64(y);
+    w.write_f64(z);
+    w.write_bool(on_ground);
+    return {kC_Position, std::move(w.buf)};
+}
+
+inline RawPacket build_look(float yaw, float pitch, bool on_ground) {
+    ByteWriter w;
+    w.write_f32(yaw);
+    w.write_f32(pitch);
+    w.write_bool(on_ground);
+    return {kC_Look, std::move(w.buf)};
+}
+
+inline RawPacket build_pos_look(double x, double y, double z, float yaw, float pitch, bool on_ground) {
+    ByteWriter w;
+    w.write_f64(x);
+    w.write_f64(y);
+    w.write_f64(z);
+    w.write_f32(yaw);
+    w.write_f32(pitch);
+    w.write_bool(on_ground);
+    return {kC_PosLook, std::move(w.buf)};
+}
+
+inline RawPacket build_confirm_transaction(int8_t window_id, int16_t action, bool accepted) {
+    ByteWriter w;
+    w.write_i8(window_id);
+    w.write_i16(action);
+    w.write_bool(accepted);
+    return {kC_ConfirmTransaction, std::move(w.buf)};
+}
+
+inline RawPacket build_tab_complete(std::string_view text) {
+    ByteWriter w;
+    w.write_string(text);
+    w.write_bool(false);  // no looked-at block
+    return {kC_TabComplete, std::move(w.buf)};
+}
+
+inline RawPacket build_client_settings(std::string_view locale, int8_t view_dist, int8_t chat_flags, bool chat_colors, uint8_t skin_parts) {
+    ByteWriter w;
+    w.write_string(locale);
+    w.write_i8(view_dist);
+    w.write_i8(chat_flags);
+    w.write_bool(chat_colors);
+    w.write_u8(skin_parts);
+    return {kC_ClientSettings, std::move(w.buf)};
+}
+
+inline RawPacket build_client_status(int32_t action) {
+    ByteWriter w;
+    w.write_varint(action);
+    return {kC_ClientStatus, std::move(w.buf)};
+}
+
+inline RawPacket build_custom_payload_brand(std::string_view brand) {
+    ByteWriter w;
+    w.write_string("MC|Brand");
+    w.write_string(brand);
+    return {kC_CustomPayload, std::move(w.buf)};
+}
+
+inline RawPacket build_resource_pack_status(std::string_view hash, int32_t result) {
+    ByteWriter w;
+    w.write_string(hash);
+    w.write_varint(result);
+    return {kC_ResourcePackStatus, std::move(w.buf)};
+}
+
+}  // namespace ss::p47

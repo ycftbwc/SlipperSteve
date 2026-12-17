@@ -35,8 +35,19 @@ struct Config {
     bool blobbies = true;
     bool disable_glthread = false;              // A/B tunable via --no-glthread
 
-    // Offline identity (Q4: randomized default)
+    // Offline identity & connection (Q4: randomized default)
     std::string username;
+    std::string connect_host;
+    uint16_t connect_port = 25565;
+    std::vector<std::string> auto_cmds;
+    double auto_quit_seconds = 0.0;
+
+    // Local 1.8.9 assets (read-only runtime loading)
+    std::string pack_dir = "/home/user/archive/Minecraft/yenimc/instances/pvp/minecraft/resourcepacks";
+    std::string jar_path = "/home/user/archive/Minecraft/yenimc/libraries/com/mojang/minecraft/1.8.9/minecraft-1.8.9-client.jar";
+    bool remove_ground_foliage = true;
+    bool occlusion_culling = true;
+    bool show_hud_in_bench = false;
 
     // Benchmark options
     bool benchmark = false;
@@ -116,6 +127,13 @@ inline bool parse_cli(int argc, char** argv, Config& cfg) {
                 "  --fov DEG             Set static FOV in degrees (default 89.0)\n"
                 "  --sens F              Set mouse sensitivity 0.0..1.0 (default 1.0)\n"
                 "  --hit-delay-fix       Enable 1.7-style hit delay fix (default off)\n"
+                "  --connect HOST[:PORT] Connect to a 1.8.9 server (offline login)\n"
+                "  --cmd STRING          Send chat/command after joining (repeatable)\n"
+                "  --auto-quit N         Exit cleanly after N seconds\n"
+                "  --pack-dir PATH       Directory with local resource packs\n"
+                "  --jar-path PATH       Path to local 1.8.9 client jar\n"
+                "  --no-occlusion        Disable section BFS occlusion culling\n"
+                "  --hud                 Draw HUD during --benchmark\n"
                 "  --json                Print JSON benchmark line\n");
             return false;
         } else if (std::strcmp(a, "--benchmark") == 0) {
@@ -174,6 +192,39 @@ inline bool parse_cli(int argc, char** argv, Config& cfg) {
             cfg.mouse_sensitivity = std::clamp(static_cast<float>(std::strtod(v, nullptr)), 0.0f, 2.0f);
         } else if (std::strcmp(a, "--hit-delay-fix") == 0) {
             cfg.hit_delay_fix = true;
+        } else if (std::strcmp(a, "--connect") == 0) {
+            const char* v = need_val(a);
+            if (!v) return false;
+            std::string s(v);
+            size_t colon = s.rfind(':');
+            if (colon != std::string::npos && s.find(']') == std::string::npos) {
+                cfg.connect_host = s.substr(0, colon);
+                cfg.connect_port = static_cast<uint16_t>(std::strtoul(s.substr(colon + 1).c_str(), nullptr, 10));
+                if (cfg.connect_port == 0) cfg.connect_port = 25565;
+            } else {
+                cfg.connect_host = s;
+                cfg.connect_port = 25565;
+            }
+        } else if (std::strcmp(a, "--cmd") == 0) {
+            const char* v = need_val(a);
+            if (!v) return false;
+            cfg.auto_cmds.emplace_back(v);
+        } else if (std::strcmp(a, "--auto-quit") == 0) {
+            const char* v = need_val(a);
+            if (!v) return false;
+            cfg.auto_quit_seconds = std::max(0.1, std::strtod(v, nullptr));
+        } else if (std::strcmp(a, "--pack-dir") == 0) {
+            const char* v = need_val(a);
+            if (!v) return false;
+            cfg.pack_dir = v;
+        } else if (std::strcmp(a, "--jar-path") == 0) {
+            const char* v = need_val(a);
+            if (!v) return false;
+            cfg.jar_path = v;
+        } else if (std::strcmp(a, "--no-occlusion") == 0) {
+            cfg.occlusion_culling = false;
+        } else if (std::strcmp(a, "--hud") == 0) {
+            cfg.show_hud_in_bench = true;
         } else if (std::strcmp(a, "--json") == 0) {
             cfg.json_output = true;
         } else {

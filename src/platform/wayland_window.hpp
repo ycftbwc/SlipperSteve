@@ -3,6 +3,7 @@
 #include "core/config.hpp"
 
 #include <cstdint>
+#include <vector>
 
 struct wl_display;
 struct wl_registry;
@@ -31,6 +32,12 @@ typedef void* EGLSurface;
 typedef void* EGLConfig;
 
 namespace ss {
+
+struct KeyEvent {
+    uint32_t evdev_code = 0;
+    bool pressed = false;
+    char utf8[8]{};
+};
 
 class WaylandWindow {
 public:
@@ -63,6 +70,12 @@ public:
         pending_dy_ = 0.0;
     }
 
+    void consume_key_events(std::vector<KeyEvent>& out) {
+        out.clear();
+        out.swap(key_events_);
+    }
+
+    void set_chat_open(bool open) { chat_open_ = open; }
     void lock_pointer();
     void unlock_pointer();
 
@@ -119,12 +132,14 @@ private:
     bool should_close_ = false;
     bool interactive_lock_enabled_ = false;
     bool pointer_locked_ = false;
+    bool chat_open_ = false;
     bool resized_pending_ = false;
     uint32_t last_pointer_serial_ = 0;
 
     double pending_dx_ = 0.0;
     double pending_dy_ = 0.0;
     bool keys_down_[512]{};
+    std::vector<KeyEvent> key_events_;
 };
 
 }  // namespace ss

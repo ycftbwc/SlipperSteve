@@ -14,12 +14,16 @@ add_compile_options(
     $<$<COMPILE_LANGUAGE:CXX>:-fno-rtti>
 )
 
+find_package(ZLIB REQUIRED)
+
 if(SLIPPERSTEVE_BUILD_TESTS)
     add_executable(slippersteve_tests
         tests/test_core.cpp
         src/render/greedy_mesher.cpp
+        src/net/packet_framer.cpp
     )
     target_include_directories(slippersteve_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_link_libraries(slippersteve_tests PRIVATE ZLIB::ZLIB)
 endif()
 
 if(SLIPPERSTEVE_BUILD_CLIENT)
@@ -66,6 +70,10 @@ if(SLIPPERSTEVE_BUILD_CLIENT)
         src/render/gl_loader.cpp
         src/render/greedy_mesher.cpp
         src/render/world_renderer.cpp
+        src/render/hud_renderer.cpp
+        src/net/packet_framer.cpp
+        src/net/net_client.cpp
+        src/game/session.cpp
         src/bench/arena_scene.cpp
         ${PROTO_SRCS}
     )
@@ -78,6 +86,7 @@ if(SLIPPERSTEVE_BUILD_CLIENT)
         PkgConfig::WAYLAND_EGL
         PkgConfig::XKBCOMMON
         PkgConfig::EGL
+        ZLIB::ZLIB
         dl
         pthread
     )
