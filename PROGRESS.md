@@ -2,7 +2,7 @@
 
 Last updated: 2026-12-17  
 Repository: https://github.com/ycftbwc/SlipperSteve  
-Current Milestone: **Milestone 5 Complete** -> Starting **Milestone 6** (Wave 3)
+Current Milestone: **All 7 Milestones Complete & Verified** (`bcb430e`, CI `50103203564`)
 
 ---
 
@@ -19,7 +19,9 @@ Current Milestone: **Milestone 5 Complete** -> Starting **Milestone 6** (Wave 3)
 | Networking | **Non-blocking `epoll` TCP (`TCP_NODELAY`) + `zlib`** + `PacketFramer` | Inline `S00 KeepAlive` echo and `S03`/`S46 SetCompression` on net thread; `C17 MC|Brand("vanilla")`, `C15 ClientSettings`, `S01`/`S07` Bungee/Velocity switch reset, `S32->C0F` echo, 20 TPS `C03..C06`/`C0B` movement & `C07/C08/C09/C0D/C0E/C16` inventory/menu packets. |
 | Movement Physics | **Exact 1.8.9 20 TPS simulation** (`MathHelper` LUT + 1.8.9 `AxisAlignedBB` collisions) | All 1.8.9 slab/stair/fence/ladder/web/water/ice bounds, 2-D sprint/sneak/jump mechanics, `S12` velocity, `S27` explosion, `S20` attributes, `S39` abilities, `S1D`/`S1E` Speed/Slowness/JumpBoost, edge-clamp sneaking. |
 | Inventory & Menus | **Byte-exact `ItemStack` NBT + `InventoryState` + `servers.dat`** | Full `S09`/`S2D`–`S30` container/player slot mapping, mode 0/1/2/4 `C0E` pre-click wire preservation, tick-rate-limited `ItemScroller` (`--item-scroller-ticks N`), HUD hotbar/container grid/tooltip, `F6` Server Switcher. |
-| User Choices (Q1–Q4) | Public repo `ycftbwc/SlipperSteve`; `hit_delay_fix` (default `false`) & `item_scroller_ticks_per_click` (default `1`) configurable; audio deferred to M7 (hit/block cues only); random username (`Slipper_<6 hex>`), overridable via `--user`. | Matches user's `yenimc/instances/pvp` profile (`89°` static FOV, vanilla `1.0` sensitivity GCD, fullscreen, VSync off). |
+| Entities & Combat | **1/32 Fixed-Point `EntityManager` + Blobbies `EntityRenderer` + 1.8.9 Raycast** | Handles `S0C`/`S0D`/`S0E`/`S0F`/`S13`/`S15`–`S1A`/`S1C`/`S04` with 3-tick lerp; single-draw instanced GL 4.6 Blobbies box renderer (Reversed-Z, team colors, red hurt flash); 3D voxel DDA + `+0.1` AABB `3.0` reach; strict `C0A -> C02` + sprint reset & configurable `hit_delay_fix`. |
+| PvP HUD & Audio | **Single-Batch `HudRenderer` (`kMaxQuads=8192`) + `SoundCueEngine`** | `HudState` decodes Tab (`S38`/`S47`), Scoreboard/Teams (`S3B`–`S3E`), Titles (`S45`), ActionBar (`S02 pos=2`), Keystrokes, Armor/Health/Food, CPS, Ping; lock-free synthesized Hit/Crit/Hurt/Block PCM cues via lazy `dlopen("libpulse-simple.so.0")` (Q3). |
+| User Choices (Q1–Q4) | Public repo `ycftbwc/SlipperSteve`; `hit_delay_fix` (default `false`) & `item_scroller_ticks_per_click` (default `1`) configurable; hit/block synthesized sound cues enabled (`--no-audio` toggle); random username (`Slipper_<6 hex>`), overridable via `--user`. | Matches user's `yenimc/instances/pvp` profile (`89°` static FOV, vanilla `1.0` sensitivity GCD, fullscreen, VSync off). |
 
 ---
 
@@ -75,21 +77,43 @@ Current Milestone: **Milestone 5 Complete** -> Starting **Milestone 6** (Wave 3)
 - **Mock E2E menu verification (`--auto-menu-test`)**: `[auto-menu] PASS (held=0->1->0, C08 compass, S2D menu, C0E slot=11, S07 switched)` — server received `held_changes=[1, 0]`, `uses=1`, exact `menu_clicks=[(1, 11, 0, 1, 0, 355)]`, `open_win=1`, `set_slot=4`, `win_items=1`, `respawns=2`, `setbacks=0`.
 - **Real `servers.dat` + live servers**: Parsed all **6 servers** cleanly (`servers_dat=6(1)`); decoded `set_slot=6, win_items=2` on PikaNetwork and `set_slot=42, win_items=2` on UniversoCraft with zero errors.
 
+### Milestone 6 (`269da3a`, CI `50101968446`, 390,056 B)
+- **Mock E2E `--auto-combat` (`mock_server_189.py`, port `25576`, 4s)**: `[auto-combat] PASS (aimed eid=200 dist=2.31, C0A->C02 sent, S1A hurt_ticks=10)` — server confirmed exact `combat_seq=[('C0A',), ('C02', 200, 1)]`, `entities=2`, `swings=1`, `attacks=1`, **994.9 FPS avg**, 405.7 1% low, `p50=0.988 ms`, RSS `68.11 MiB`.
+- **Live `mc.universocraft.com:25565` (7s)**: `rx=115 tx=144`, **1710.1 FPS avg**, 428.6 1% low, `p50=0.563 ms`, RSS `52.66 MiB`.
+
+### Milestone 7 (`bcb430e`, CI `50103203564`, 440,792 B)
+| Scenario | Avg FPS | 1% Low | p50 ms | p99 ms | CPU ms | GPU ms | Launch ms | RSS MiB |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Mock E2E `--auto-combat` (`25577`, 4s) | **1010.5** | 418.4 | 0.961 | 1.255 | 0.288 | 0.842 | 136.51 | 68.19 |
+| Mock E2E `--auto-menu-test` (`25578`, 5s) | **1320.2** | 407.6 | 0.767 | 1.309 | 0.241 | 0.654 | 105.78 | 72.96 |
+| Live `play.pika-network.net:25565` (`entities=28`, 5s) | **2551.6** | 641.9 | 0.330 | 0.760 | 0.120 | 0.314 | 114.25 | 54.98 |
+| Live `mc.universocraft.com:25565` (7s) | **1249.3** | 509.9 | 0.900 | 1.058 | 0.144 | 0.671 | 113.12 | 55.11 |
+| Live `play.jartexnetwork.com:25565` (`entities=28`, 5s) | **1357.6** | 291.6 | 0.723 | 2.112 | 0.159 | 0.602 | 144.24 | 55.05 |
+| M1 bare benchmark (`--chunks 0`, 3s) | **2322.8** | 682.4 | 0.502 | 0.567 | 0.099 | 0.401 | 78.73 | 49.92 |
+| M1 8-chunk (`--chunks 8`, 3s standalone) | **1057.1** | 502.0 | 0.778 | 1.379 | 0.142 | 0.920 | 155.21 | 53.25 |
+| M1 8-chunk (`--chunks 8`, 5s vs `--hud` 5s) | 828.1 / 822.9 | 456.5 / 323.7 | 1.168 / 1.234 | 1.461 / 2.190 | 0.147 / 0.164 | 1.176 / 1.152 | 157.48 / 127.08 | 53.43 / 53.36 |
+
+- **Mock M7 verification**: `[auto-combat] PASS (aimed eid=200 dist=2.31, C0A->C02 sent, S1A hurt_ticks=10, tab=2 sidebar=2 actionbar="Combat Ready" audio=1)`, `combat_seq=[('C0A',), ('C02', 200, 1)]`, `ping=12ms`.
+- **ABI & Audio Cue audit (`ldd bin/slippersteve`)**: Zero `libX11`, `libGLX`, `libGL.so`, or `libpulse` link dependencies; `audio=1` opened PulseAudio/PipeWire cue stream cleanly via `dlopen("libpulse-simple.so.0")`.
+- **Live entity + HUD verification**: Decoded `entities=28` on both `play.pika-network.net:25565` and `play.jartexnetwork.com:25565`, `tab=1` on all 3 live servers, and full HUD overhead on 8-chunk arena was `+0.017 ms` CPU (`0.147 ms` -> `0.164 ms`).
+
 ---
 
 ## 4. Verification Status
 
-### Tested (M1–M5)
-- CI `test-asan` (`clang++ -fsanitize=address,undefined`): `test_packed_quad`, `test_greedy_mesher`, `test_frustum`, `test_config_and_bench`, `test_protocol47_codec_and_framer`, `test_png_and_palette`, `test_chunk_world_mesher_and_pool`, `test_physics_and_collisions`, `test_inventory_and_servers_dat` — all passing.
-- CI `build-release`: release tests, `ldd` audit, `objdump -d` zero-AVX verification.
-- Live hardware benchmarks on `dwlnext` + mock 1.8.9 server E2E (`/register`, `/login`, `/switch`, `--auto-walk`, `--auto-menu-test`) + live PikaNetwork, JartexNetwork, and UniversoCraft connects.
+### Tested (M1–M7)
+- CI `test-asan` (`clang++ -fsanitize=address,undefined`): `test_packed_quad`, `test_greedy_mesher`, `test_frustum`, `test_config_and_bench`, `test_protocol47_codec_and_framer`, `test_png_and_palette`, `test_chunk_world_mesher_and_pool`, `test_physics_and_collisions`, `test_inventory_and_servers_dat`, `test_entities_and_combat`, `test_hud_state_and_audio` — **all 11 suites passing**.
+- CI `build-release`: release test suite pass, `ldd` ABI audit, `objdump -d` zero-AVX verification.
+- End-to-end automated & live verification on target PC (`dwlnext`, Intel N5000 / UHD 605): mock Protocol 47 E2E (`--auto-walk`, `--auto-menu-test`, `--auto-combat`), real `servers.dat` (`6` entries), live `play.pika-network.net:25565`, `mc.universocraft.com:25565`, `play.jartexnetwork.com:25565`, and M1–M7 GPU/CPU/RSS benchmarks.
 
-### Untested so far
-- Interactive physical mouse/keyboard gameplay loop & UI drag (`ItemScroller` tested via deterministic unit test; interactive mouse/chat UI not manually driven).
-- Milestones 6–7 (entities/blobbies/combat & final PvP HUD/audio cues/PGO).
+### Untested interactively
+- Physical human mouse+keyboard gameplay session (pointer look, inventory drag with cursor, holding `TAB`, chatting live) was tested via unit tests and automated E2E harnesses rather than a live human playtest.
+- Optional PGO build was skipped since `-march=goldmont-plus -flto=thin` already keeps CPU submit at `~0.14 ms` (`0.16 ms` with full PvP HUD), well below UHD 605 GPU/scanout time.
 
 ---
 
-## 5. Active Next Steps: Milestone 6 & Milestone 7
-1. **M6**: Entity tracking (`S0C`/`S0F`/`S12`–`S14`/`S16`–`S19`/`S04`), dynamic `Blobbies` player/entity mesh renderer, 1.8.9 combat raycast & `3.0`-block AABB reach, configurable `hit_delay_fix`, `C0A` swing + `C02` UseEntity packet ordering, sprint reset/knockback.
-2. **M7**: Full PvP HUD (Health/Armor/CPS/Keystrokes/ToggleSprint/Ping/Coords + Inventory Armor Display + Scoreboard + Tab List `S38` + Bossbar + ActionBar), Miniaudio hit & block sound cues (Q3), final `--pgo` / perf optimization pass.
+## 5. Build & Run Quick Reference
+- Fetch/download latest release binary built by CI: `python3 tools/ci_fetch.py`
+- Launch Server Switcher from `servers.dat`: `./bin/slippersteve --menu`
+- Connect directly: `./bin/slippersteve --connect play.pika-network.net:25565`
+- Key flags: `--user NAME`, `--fov 89`, `--sens 1.0`, `--hit-delay-fix`, `--item-scroller-ticks N`, `--no-blobbies`, `--no-audio`, `--no-pvp-hud`, `--no-occlusion`, `--vsync`, `--windowed`
