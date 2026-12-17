@@ -84,10 +84,29 @@ struct AABB {
     }
 };
 
+struct SmallBoxList {
+    AABB data[8]{};
+    uint8_t count = 0;
+
+    void clear() { count = 0; }
+    void push_back(const AABB& b) {
+        if (count < 8u) data[count++] = b;
+    }
+    bool empty() const { return count == 0u; }
+    const AABB* begin() const { return data; }
+    const AABB* end() const { return data + count; }
+};
+
 float block_slipperiness(uint16_t state);
 bool is_block_liquid(uint16_t state);
 bool is_block_ladder(uint16_t state);
 bool block_affects_movement(uint16_t state);
+
+void get_block_collision_boxes_fast(
+    int wx, int wy, int wz,
+    uint16_t state,
+    const ChunkWorld* world,
+    SmallBoxList& out);
 
 void get_block_collision_boxes(
     int wx, int wy, int wz,

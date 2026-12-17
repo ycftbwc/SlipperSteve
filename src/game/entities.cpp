@@ -339,7 +339,9 @@ bool EntityManager::handle_packet(int32_t id, const uint8_t* data, size_t size) 
             if (r.read_i32(eid) && r.read_i8(status)) {
                 if (status == 2) {
                     if (auto it = entities.find(eid); it != entities.end()) {
-                        it->second.hurt_ticks = 10;
+                        if (it->second.hurt_ticks < 6) {
+                            it->second.hurt_ticks = 10;
+                        }
                     }
                 }
             }

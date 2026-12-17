@@ -1,6 +1,7 @@
 #include "render/entity_renderer.hpp"
 #include "game/inventory.hpp"
 #include "render/gl_loader.hpp"
+#include "render/shader_cache.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -107,22 +108,6 @@ void main() {
 }
 )GLSL";
 
-GLuint compile_entity_shader(GLenum type, const char* src) {
-    GLuint sh = gl::glCreateShader(type);
-    gl::glShaderSource(sh, 1, &src, nullptr);
-    gl::glCompileShader(sh);
-    GLint ok = 0;
-    gl::glGetShaderiv(sh, GL_COMPILE_STATUS, &ok);
-    if (!ok) {
-        char log[1024]{};
-        gl::glGetShaderInfoLog(sh, sizeof(log), nullptr, log);
-        std::fprintf(stderr, "Entity shader compile error: %s\n", log);
-        gl::glDeleteShader(sh);
-        return 0;
-    }
-    return sh;
-}
-
 void unpack_rgba_f(uint32_t rgba, float& r, float& g, float& b, float& a) {
     r = static_cast<float>((rgba >> 16) & 0xFFu) / 255.0f;
     g = static_cast<float>((rgba >> 8) & 0xFFu) / 255.0f;
@@ -137,30 +122,8 @@ EntityRenderer::~EntityRenderer() {
 }
 
 bool EntityRenderer::init() {
-    GLuint vs = compile_entity_shader(GL_VERTEX_SHADER, kEntityVS);
-    GLuint fs = compile_entity_shader(GL_FRAGMENT_SHADER, kEntityFS);
-    if (!vs || !fs) {
-        if (vs) gl::glDeleteShader(vs);
-        if (fs) gl::glDeleteShader(fs);
-        return false;
-    }
-    program_ = gl::glCreateProgram();
-    gl::glAttachShader(program_, vs);
-    gl::glAttachShader(program_, fs);
-    gl::glLinkProgram(program_);
-    gl::glDeleteShader(vs);
-    gl::glDeleteShader(fs);
-
-    GLint ok = 0;
-    gl::glGetProgramiv(program_, GL_LINK_STATUS, &ok);
-    if (!ok) {
-        char log[1024]{};
-        gl::glGetProgramInfoLog(program_, sizeof(log), nullptr, log);
-        std::fprintf(stderr, "Entity program link error: %s\n", log);
-        gl::glDeleteProgram(program_);
-        program_ = 0;
-        return false;
-    }
+    program_ = gl::build_or_load_cached_program("entity", kEntityVS, kEntityFS);
+    if (!program_) return false;
     u_view_proj_loc_ = gl::glGetUniformLocation(program_, "uViewProj");
     gl::glCreateVertexArrays(1, &vao_);
 
@@ -208,7 +171,8 @@ void EntityRenderer::render(
     const float shape_v = blobbies ? 1.0f : 0.0f;
 
     for (const auto& [eid, e] : entities.entities) {
-        if (eid == self_eid || e.invisible) continue;
+        if (eid == self_eid) continue;
+        if (e.invisible && (e.kind != Entity::Kind::PLAYER || e.equipment_id[0] <= 0)) continue;
         if (boxes_.size() + 6u >= kMaxBoxes) break;
 
         const Vec3 p = e.interpolated_pos(alpha);
@@ -217,35 +181,41 @@ void EntityRenderer::render(
         const float head_rad = e.interpolated_head_yaw(alpha) * kDegToRad;
 
         if (e.kind == Entity::Kind::PLAYER) {
-            float br = 0.28f, bg = 0.62f, bb = 0.88f, ba = 1.0f;
-            if (e.team_rgba != 0) {
-                unpack_rgba_f(e.team_rgba, br, bg, bb, ba);
-            } else if (e.equipment_id[3] > 0) {
-                unpack_rgba_f(item_meta_for(e.equipment_id[3], 0).rgba, br, bg, bb, ba);
+            if (!e.invisible) {
+                float br = 0.28f, bg = 0.62f, bb = 0.88f, ba = 1.0f;
+                if (e.team_rgba != 0) {
+                    unpack_rgba_f(e.team_rgba, br, bg, bb, ba);
+                } else if (e.equipment_id[3] > 0) {
+                    unpack_rgba_f(item_meta_for(e.equipment_id[3], 0).rgba, br, bg, bb, ba);
+                }
+                if (e.sneaking) {
+                    br *= 0.78f;
+                    bg *= 0.78f;
+                    bb *= 0.78f;
+                }
+                // Exact 0.60 x 1.80 x 0.60 axis-aligned 1.8.9 hitbox (never shrinks on sneak)
+                boxes_.push_back({p.x, p.y + 0.675f, p.z, 0.0f,
+                                  0.60f, 1.35f, 0.60f, shape_v,
+                                  br, bg, bb, 1.0f, hurt, 0, 0, 0});
+                boxes_.push_back({p.x, p.y + 1.575f, p.z, 0.0f,
+                                  0.60f, 0.45f, 0.60f, shape_v,
+                                  0.94f, 0.80f, 0.68f, 1.0f, hurt, 0, 0, 0});
+                // Directional eye/visor bar at exact 1.8.9 eye height (1.54 sneaking, 1.62 standing)
+                const float eye_y = p.y + (e.sneaking ? 1.54f : 1.62f);
+                const float vx = p.x - std::sin(head_rad) * 0.305f;
+                const float vz = p.z + std::cos(head_rad) * 0.305f;
+                boxes_.push_back({vx, eye_y, vz, head_rad,
+                                  0.36f, 0.08f, 0.04f, 0.0f,
+                                  0.12f, 0.14f, 0.18f, 1.0f, hurt, 0, 0, 0});
             }
-            const float crouch_dy = e.sneaking ? -0.14f : 0.0f;
-            // Blobbies torso silhouette + contrasting shoulder collar & head + front visor
-            boxes_.push_back({p.x, p.y + 0.66f + crouch_dy * 0.5f, p.z, yaw_rad,
-                              0.54f, 1.24f + crouch_dy, 0.34f, shape_v,
-                              br, bg, bb, 1.0f, hurt, 0, 0, 0});
-            const float head_y = p.y + 1.54f + crouch_dy;
-            boxes_.push_back({p.x, head_y, p.z, head_rad,
-                              0.46f, 0.46f, 0.46f, shape_v,
-                              0.94f, 0.80f, 0.68f, 1.0f, hurt, 0, 0, 0});
-            // Forward facing eye/visor bar (+Z in head space rotated by head_rad)
-            const float vx = p.x - std::sin(head_rad) * 0.22f;
-            const float vz = p.z + std::cos(head_rad) * 0.22f;
-            boxes_.push_back({vx, head_y + 0.03f, vz, head_rad,
-                              0.30f, 0.09f, 0.06f, 0.0f,
-                              0.12f, 0.14f, 0.18f, 1.0f, hurt, 0, 0, 0});
-            // Held weapon/block box with attack swing pitch
+            // Held weapon/block box with attack swing pitch (still visible when invisible)
             if (e.equipment_id[0] > 0) {
                 const ItemMeta im = item_meta_for(e.equipment_id[0], 0);
                 float ir = 1.0f, ig = 1.0f, ib = 1.0f, ia = 1.0f;
                 unpack_rgba_f(im.rgba, ir, ig, ib, ia);
                 const float swing = (e.swing_ticks > 0) ? (0.35f * static_cast<float>(e.swing_ticks) / 6.0f) : 0.0f;
-                const float hx = p.x - std::cos(yaw_rad) * 0.34f - std::sin(yaw_rad) * (0.24f + swing);
-                const float hz = p.z - std::sin(yaw_rad) * 0.34f + std::cos(yaw_rad) * (0.24f + swing);
+                const float hx = p.x - std::cos(yaw_rad) * 0.35f - std::sin(yaw_rad) * (0.24f + swing);
+                const float hz = p.z - std::sin(yaw_rad) * 0.35f + std::cos(yaw_rad) * (0.24f + swing);
                 boxes_.push_back({hx, p.y + 0.90f - swing * 0.35f, hz, yaw_rad,
                                   0.10f, 0.10f, 0.44f, 0.0f,
                                   ir, ig, ib, 1.0f, hurt, 0, 0, 0});
@@ -256,13 +226,13 @@ void EntityRenderer::render(
             else if (e.mob_type == 51) { mr = 0.82f; mg = 0.82f; mb = 0.82f; }  // Skeleton
             else if (e.mob_type == 58) { mr = 0.14f; mg = 0.10f; mb = 0.18f; }  // Enderman
             else if (e.mob_type == 120) { mr = 0.65f; mg = 0.46f; mb = 0.32f; } // Villager
-            boxes_.push_back({p.x, p.y + e.height * 0.5f, p.z, yaw_rad,
-                              e.half_width * 1.9f, e.height, e.half_width * 1.9f, shape_v,
+            boxes_.push_back({p.x, p.y + e.height * 0.5f, p.z, 0.0f,
+                              e.half_width * 2.0f, e.height, e.half_width * 2.0f, shape_v,
                               mr, mg, mb, 1.0f, hurt, 0, 0, 0});
         } else if (e.kind == Entity::Kind::ITEM || e.kind == Entity::Kind::PROJECTILE) {
             const bool is_proj = (e.kind == Entity::Kind::PROJECTILE);
-            boxes_.push_back({p.x, p.y + 0.15f, p.z, yaw_rad,
-                              0.26f, 0.26f, 0.26f, 0.0f,
+            boxes_.push_back({p.x, p.y + e.height * 0.5f, p.z, 0.0f,
+                              e.half_width * 2.0f, e.height, e.half_width * 2.0f, 0.0f,
                               is_proj ? 0.30f : 1.00f, is_proj ? 0.90f : 0.82f, is_proj ? 1.00f : 0.24f, 1.0f,
                               0.0f, 0, 0, 0});
         }

@@ -95,6 +95,9 @@ public:
     void clear_air_sections() { air_sections_.clear(); }
 
 private:
+    void invalidate_chunk_cache() const {
+        for (int i = 0; i < 4; ++i) chunk_cache_[i].valid = false;
+    }
     ChunkColumn16& get_or_create(int32_t cx, int32_t cz);
     void mark_dirty_with_neighbors(int32_t cx, int32_t sy, int32_t cz);
     void mark_block_dirty(int wx, int wy, int wz);
@@ -103,8 +106,16 @@ private:
         ChunkColumn16& col, uint16_t bitmask, bool continuous, bool has_skylight,
         const uint8_t* ptr, size_t avail, size_t& consumed);
 
+    struct ChunkCacheSlot {
+        int32_t cx = 0;
+        int32_t cz = 0;
+        const ChunkColumn16* ptr = nullptr;
+        bool valid = false;
+    };
+
     uint32_t generation_ = 1;
     std::unordered_map<ChunkCoord, ChunkColumn16, ChunkCoordHash> chunks_;
+    mutable ChunkCacheSlot chunk_cache_[4]{};
     std::vector<SectionKey> unloaded_sections_;
     std::vector<SectionKey> air_sections_;
 };

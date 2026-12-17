@@ -69,25 +69,26 @@ bool is_block_ladder(uint16_t state) {
     return id == 65 || id == 106;
 }
 
-bool block_affects_movement(uint16_t state) {
-    const uint16_t id = state >> 4;
-    if (id == 0u || id >= 198u) return false;
-    if (is_block_liquid(state) || id == 30u || id == 65u) return true;
-    std::vector<AABB> boxes;
-    get_block_collision_boxes(0, 0, 0, state, nullptr, boxes);
-    for (const AABB& b : boxes) {
-        if (b.max_x > b.min_x && b.max_y > b.min_y && b.max_z > b.min_z) {
-            return true;
-        }
-    }
-    return false;
-}
+namespace {
 
-void get_block_collision_boxes(
+enum class ColKind : uint8_t {
+    EMPTY = 0,
+    FULL_CUBE = 1,
+    STATIC_BOXES = 2,
+    NEIGHBOR_DEP = 3,
+};
+
+struct StaticColEntry {
+    ColKind kind = ColKind::EMPTY;
+    uint8_t count = 0;
+    AABB boxes[5]{};
+};
+
+void compute_static_boxes_uncached(
     int wx, int wy, int wz,
     uint16_t state,
     const ChunkWorld* world,
-    std::vector<AABB>& out) {
+    SmallBoxList& out) {
     const uint16_t id = state >> 4;
     if (id >= 198u) return;
     const uint16_t meta = state & 0xFu;
@@ -313,6 +314,92 @@ void get_block_collision_boxes(
     push(0.0, 0.0, 0.0, 1.0, 1.0, 1.0);
 }
 
+struct StaticCollisionTable {
+    StaticColEntry entries[4096]{};
+
+    StaticCollisionTable() {
+        SmallBoxList tmp;
+        for (uint16_t st = 0; st < 4096u; ++st) {
+            const uint16_t id = st >> 4;
+            if (is_fence_id(id) || is_wall_id(id) || is_pane_id(id) || is_door_id(id)) {
+                entries[st].kind = ColKind::NEIGHBOR_DEP;
+                continue;
+            }
+            tmp.clear();
+            compute_static_boxes_uncached(0, 0, 0, st, nullptr, tmp);
+            if (tmp.count == 0u) {
+                entries[st].kind = ColKind::EMPTY;
+            } else if (tmp.count == 1u &&
+                       tmp.data[0].min_x == 0.0 && tmp.data[0].min_y == 0.0 && tmp.data[0].min_z == 0.0 &&
+                       tmp.data[0].max_x == 1.0 && tmp.data[0].max_y == 1.0 && tmp.data[0].max_z == 1.0) {
+                entries[st].kind = ColKind::FULL_CUBE;
+            } else {
+                entries[st].kind = ColKind::STATIC_BOXES;
+                entries[st].count = std::min<uint8_t>(tmp.count, 5u);
+                for (uint8_t i = 0; i < entries[st].count; ++i) {
+                    entries[st].boxes[i] = tmp.data[i];
+                }
+            }
+        }
+    }
+};
+
+const StaticCollisionTable& static_collision_table() {
+    static const StaticCollisionTable kTable;
+    return kTable;
+}
+
+}  // namespace
+
+bool block_affects_movement(uint16_t state) {
+    const uint16_t id = state >> 4;
+    if (id == 0u || id >= 198u) return false;
+    if (is_block_liquid(state) || id == 30u || id == 65u) return true;
+    const StaticColEntry& e = static_collision_table().entries[state & 0x0FFFu];
+    return e.kind != ColKind::EMPTY;
+}
+
+void get_block_collision_boxes_fast(
+    int wx, int wy, int wz,
+    uint16_t state,
+    const ChunkWorld* world,
+    SmallBoxList& out) {
+    out.clear();
+    if ((state >> 4) >= 198u) return;
+    const StaticColEntry& e = static_collision_table().entries[state & 0x0FFFu];
+    switch (e.kind) {
+        case ColKind::EMPTY:
+            return;
+        case ColKind::FULL_CUBE:
+            out.push_back({static_cast<double>(wx), static_cast<double>(wy), static_cast<double>(wz),
+                           static_cast<double>(wx + 1), static_cast<double>(wy + 1), static_cast<double>(wz + 1)});
+            return;
+        case ColKind::STATIC_BOXES:
+            for (uint8_t i = 0; i < e.count; ++i) {
+                const AABB& b = e.boxes[i];
+                out.push_back({wx + b.min_x, wy + b.min_y, wz + b.min_z,
+                               wx + b.max_x, wy + b.max_y, wz + b.max_z});
+            }
+            return;
+        case ColKind::NEIGHBOR_DEP:
+            compute_static_boxes_uncached(wx, wy, wz, state, world, out);
+            return;
+    }
+}
+
+void get_block_collision_boxes(
+    int wx, int wy, int wz,
+    uint16_t state,
+    const ChunkWorld* world,
+    std::vector<AABB>& out) {
+    out.clear();
+    SmallBoxList fast;
+    get_block_collision_boxes_fast(wx, wy, wz, state, world, fast);
+    for (const AABB& b : fast) {
+        out.push_back(b);
+    }
+}
+
 void collect_colliding_boxes(
     const ChunkWorld& world,
     const AABB& query,
@@ -325,7 +412,7 @@ void collect_colliding_boxes(
     const int min_z = mc_floor_double(query.min_z);
     const int max_z = mc_floor_double(query.max_z + 1.0);
 
-    std::vector<AABB> tmp;
+    SmallBoxList tmp;
     for (int wx = min_x; wx <= max_x; ++wx) {
         for (int wz = min_z; wz <= max_z; ++wz) {
             const ChunkColumn16* col = world.find_chunk(wx >> 4, wz >> 4);
@@ -335,8 +422,7 @@ void collect_colliding_boxes(
             for (int wy = min_y; wy <= max_y; ++wy) {
                 const uint16_t st = col->get_state(lx, wy, lz);
                 if (st == 0u) continue;
-                tmp.clear();
-                get_block_collision_boxes(wx, wy, wz, st, &world, tmp);
+                get_block_collision_boxes_fast(wx, wy, wz, st, &world, tmp);
                 for (const AABB& b : tmp) {
                     if (b.intersects(query)) {
                         out.push_back(b);

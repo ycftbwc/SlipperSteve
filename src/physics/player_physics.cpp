@@ -24,6 +24,7 @@ void PlayerPhysics::reset_spawn(double x, double y, double z, float y_deg, float
     server_sprint_state_ = false;
     server_sneak_state_ = false;
     attack_sprint_reset_ = false;
+    jump_movement_factor_ = 0.02f;
     base_move_speed = 0.10000000149011612;
     speed_amp = -1;
     slowness_amp = -1;
@@ -37,6 +38,9 @@ void PlayerPhysics::apply_pos_look(double x, double y, double z, float y_deg, fl
     if (flags & 0x04u) pos_z += z; else { pos_z = z; motion_z = 0.0; }
     if (flags & 0x08u) yaw += y_deg; else yaw = y_deg;
     if (flags & 0x10u) pitch += p_deg; else pitch = p_deg;
+    if (!std::isfinite(yaw)) yaw = 0.0f;
+    if (!std::isfinite(pitch)) pitch = 0.0f;
+    pitch = std::clamp(pitch, -90.0f, 90.0f);
 
     prev_pos_x = pos_x;
     prev_pos_y = pos_y;
@@ -139,24 +143,94 @@ void PlayerPhysics::update_fluid_flags(const ChunkWorld& world) {
     in_water = false;
     in_lava = false;
     in_web = false;
-    const AABB bb = bounding_box();
-    const int x0 = mc_floor_double(bb.min_x + 0.001);
-    const int x1 = mc_floor_double(bb.max_x - 0.001);
-    const int y0 = mc_floor_double(bb.min_y + 0.001);
-    const int y1 = mc_floor_double(bb.max_y - 0.001);
-    const int z0 = mc_floor_double(bb.min_z + 0.001);
-    const int z1 = mc_floor_double(bb.max_z - 0.001);
+    const AABB cur_bb = bounding_box();
 
-    for (int wx = x0; wx <= x1; ++wx) {
-        for (int wy = y0; wy <= y1; ++wy) {
-            for (int wz = z0; wz <= z1; ++wz) {
-                const uint16_t id = world.get_block_state(wx, wy, wz) >> 4;
-                if (id == 8 || id == 9) in_water = true;
-                else if (id == 10 || id == 11) in_lava = true;
-                else if (id == 30) in_web = true;
+    // Vanilla Entity.handleWaterMovement(): expand(0, -0.4000000059604645, 0).contract(0.001, 0.001, 0.001)
+    const AABB wbb = cur_bb.expand(0.0, -0.4000000059604645, 0.0).contract(0.001, 0.001, 0.001);
+    const int wx0 = mc_floor_double(wbb.min_x);
+    const int wx1 = mc_floor_double(wbb.max_x + 1.0);
+    const int wy0 = mc_floor_double(wbb.min_y);
+    const int wy1 = mc_floor_double(wbb.max_y + 1.0);
+    const int wz0 = mc_floor_double(wbb.min_z);
+    const int wz1 = mc_floor_double(wbb.max_z + 1.0);
+    for (int wx = wx0; wx < wx1 && !in_water; ++wx) {
+        for (int wy = wy0; wy < wy1 && !in_water; ++wy) {
+            for (int wz = wz0; wz < wz1; ++wz) {
+                const uint16_t st = world.get_block_state(wx, wy, wz);
+                const uint16_t id = st >> 4;
+                if (id == 8 || id == 9) {
+                    int meta = static_cast<int>(st & 0xFu);
+                    if (meta >= 8) meta = 0;
+                    const double surf_y = static_cast<double>(wy + 1) - static_cast<double>(static_cast<float>(meta + 1) / 9.0f);
+                    if (static_cast<double>(wy1) >= surf_y) {
+                        in_water = true;
+                        break;
+                    }
+                }
             }
         }
     }
+
+    // Vanilla Entity.isInLava(): expand(-0.10000000149011612, -0.4000000059604645, -0.10000000149011612)
+    const AABB lbb = cur_bb.expand(-0.10000000149011612, -0.4000000059604645, -0.10000000149011612);
+    const int lx0 = mc_floor_double(lbb.min_x);
+    const int lx1 = mc_floor_double(lbb.max_x + 1.0);
+    const int ly0 = mc_floor_double(lbb.min_y);
+    const int ly1 = mc_floor_double(lbb.max_y + 1.0);
+    const int lz0 = mc_floor_double(lbb.min_z);
+    const int lz1 = mc_floor_double(lbb.max_z + 1.0);
+    for (int wx = lx0; wx < lx1 && !in_lava; ++wx) {
+        for (int wy = ly0; wy < ly1 && !in_lava; ++wy) {
+            for (int wz = lz0; wz < lz1; ++wz) {
+                const uint16_t id = world.get_block_state(wx, wy, wz) >> 4;
+                if (id == 10 || id == 11) {
+                    in_lava = true;
+                    break;
+                }
+            }
+        }
+    }
+
+    // Vanilla Entity.doBlockCollisions(): contract(0.001, 0.001, 0.001)
+    const AABB cbb = cur_bb.contract(0.001, 0.001, 0.001);
+    const int cx0 = mc_floor_double(cbb.min_x);
+    const int cx1 = mc_floor_double(cbb.max_x);
+    const int cy0 = mc_floor_double(cbb.min_y);
+    const int cy1 = mc_floor_double(cbb.max_y);
+    const int cz0 = mc_floor_double(cbb.min_z);
+    const int cz1 = mc_floor_double(cbb.max_z);
+    for (int wx = cx0; wx <= cx1 && !in_web; ++wx) {
+        for (int wy = cy0; wy <= cy1 && !in_web; ++wy) {
+            for (int wz = cz0; wz <= cz1; ++wz) {
+                if ((world.get_block_state(wx, wy, wz) >> 4) == 30u) {
+                    in_web = true;
+                    break;
+                }
+            }
+        }
+    }
+}
+
+bool PlayerPhysics::is_offset_position_in_liquid(double ox, double oy, double oz, const ChunkWorld& world) {
+    const AABB test = bounding_box().offset(ox, oy, oz);
+    collect_colliding_boxes(world, test, box_scratch_);
+    if (!box_scratch_.empty()) return false;
+    const int x0 = mc_floor_double(test.min_x);
+    const int x1 = mc_floor_double(test.max_x);
+    const int y0 = mc_floor_double(test.min_y);
+    const int y1 = mc_floor_double(test.max_y);
+    const int z0 = mc_floor_double(test.min_z);
+    const int z1 = mc_floor_double(test.max_z);
+    for (int wx = x0; wx <= x1; ++wx) {
+        for (int wy = y0; wy <= y1; ++wy) {
+            for (int wz = z0; wz <= z1; ++wz) {
+                if (is_block_liquid(world.get_block_state(wx, wy, wz))) {
+                    return false;
+                }
+            }
+        }
+    }
+    return true;
 }
 
 void PlayerPhysics::move_entity(double dx, double dy, double dz, const ChunkWorld& world) {
@@ -286,32 +360,58 @@ void PlayerPhysics::move_entity(double dx, double dy, double dz, const ChunkWorl
         }
     }
 
-    // Soul sand slow-down
-    const uint16_t under_id = world.get_block_state(
-        mc_floor_double(pos_x), mc_floor_double(pos_y - 0.001), mc_floor_double(pos_z)) >> 4;
-    if (under_id == 88) {
+    // Soul sand slow-down (Entity.doBlockCollisions: contract(0.001) -> BlockSoulSand.onEntityCollidedWithBlock)
+    const AABB dc_bb = bounding_box().contract(0.001, 0.001, 0.001);
+    const int sx0 = mc_floor_double(dc_bb.min_x);
+    const int sx1 = mc_floor_double(dc_bb.max_x);
+    const int sy0 = mc_floor_double(dc_bb.min_y);
+    const int sy1 = mc_floor_double(dc_bb.max_y);
+    const int sz0 = mc_floor_double(dc_bb.min_z);
+    const int sz1 = mc_floor_double(dc_bb.max_z);
+    bool touched_soul_sand = false;
+    for (int wx = sx0; wx <= sx1 && !touched_soul_sand; ++wx) {
+        for (int wy = sy0; wy <= sy1 && !touched_soul_sand; ++wy) {
+            for (int wz = sz0; wz <= sz1; ++wz) {
+                if ((world.get_block_state(wx, wy, wz) >> 4) == 88u) {
+                    touched_soul_sand = true;
+                    break;
+                }
+            }
+        }
+    }
+    if (touched_soul_sand) {
         motion_x *= 0.4;
         motion_z *= 0.4;
     }
 }
 
 void PlayerPhysics::move_entity_with_heading(float strafe, float forward, const ChunkWorld& world) {
-    if (in_water) {
+    if (in_water && !is_flying) {
+        const double start_y = pos_y;
         move_flying(strafe, forward, 0.02f);
         move_entity(motion_x, motion_y, motion_z, world);
         motion_x *= 0.800000011920929;
         motion_y *= 0.800000011920929;
         motion_z *= 0.800000011920929;
         motion_y -= 0.02;
+        if (is_collided_horiz &&
+            is_offset_position_in_liquid(motion_x, motion_y + 0.6000000238418579 - pos_y + start_y, motion_z, world)) {
+            motion_y = 0.30000001192092896;
+        }
         return;
     }
-    if (in_lava) {
+    if (in_lava && !is_flying) {
+        const double start_y = pos_y;
         move_flying(strafe, forward, 0.02f);
         move_entity(motion_x, motion_y, motion_z, world);
         motion_x *= 0.5;
         motion_y *= 0.5;
         motion_z *= 0.5;
         motion_y -= 0.02;
+        if (is_collided_horiz &&
+            is_offset_position_in_liquid(motion_x, motion_y + 0.6000000238418579 - pos_y + start_y, motion_z, world)) {
+            motion_y = 0.30000001192092896;
+        }
         return;
     }
 
@@ -329,7 +429,7 @@ void PlayerPhysics::move_entity_with_heading(float strafe, float forward, const 
     const float ai_speed = static_cast<float>(static_cast<double>(ai_speed_base) * (is_sprinting ? 1.3 : 1.0));
     const float jump_factor = is_flying
         ? (fly_speed * (is_sprinting ? 2.0f : 1.0f))
-        : (is_sprinting ? 0.026f : 0.02f);
+        : jump_movement_factor_;
     const float move_factor = on_ground ? (ai_speed * accel_base) : jump_factor;
 
     move_flying(strafe, forward, move_factor);
@@ -381,13 +481,10 @@ void PlayerPhysics::tick(const PlayerInput& in, const ChunkWorld& world) {
     if (in.left) strafe += 1.0f;
     if (in.right) strafe -= 1.0f;
 
-    forward *= 0.98f;
-    strafe *= 0.98f;
-
     is_sneaking = in.sneak && !is_flying;
     if (is_sneaking) {
-        strafe *= 0.3f;
-        forward *= 0.3f;
+        strafe = static_cast<float>(static_cast<double>(strafe) * 0.3);
+        forward = static_cast<float>(static_cast<double>(forward) * 0.3);
     }
     if (in.using_item) {
         strafe *= 0.2f;
@@ -406,6 +503,10 @@ void PlayerPhysics::tick(const PlayerInput& in, const ChunkWorld& world) {
     }
 
     if (jump_ticks > 0) --jump_ticks;
+
+    if (std::abs(motion_x) < 0.005) motion_x = 0.0;
+    if (std::abs(motion_y) < 0.005) motion_y = 0.0;
+    if (std::abs(motion_z) < 0.005) motion_z = 0.0;
 
     if (is_flying) {
         int fly_vert = 0;
@@ -431,9 +532,8 @@ void PlayerPhysics::tick(const PlayerInput& in, const ChunkWorld& world) {
         jump_ticks = 0;
     }
 
-    if (std::abs(motion_x) < 0.005) motion_x = 0.0;
-    if (std::abs(motion_y) < 0.005) motion_y = 0.0;
-    if (std::abs(motion_z) < 0.005) motion_z = 0.0;
+    forward *= 0.98f;
+    strafe *= 0.98f;
 
     if (is_flying) {
         const double saved_my = motion_y;
@@ -442,6 +542,12 @@ void PlayerPhysics::tick(const PlayerInput& in, const ChunkWorld& world) {
         if (on_ground && saved_my < 0.0) motion_y = 0.0;
     } else {
         move_entity_with_heading(strafe, forward, world);
+    }
+
+    // 1-tick lagged jumpMovementFactor (EntityPlayer.onLivingUpdate updates after super.onLivingUpdate)
+    jump_movement_factor_ = 0.02f;
+    if (is_sprinting) {
+        jump_movement_factor_ = static_cast<float>(0.02 + 0.02 * 0.3);
     }
 }
 
@@ -464,9 +570,9 @@ MotionPacketOut PlayerPhysics::build_walking_packet() {
     const float dyaw = yaw - last_reported_yaw_;
     const float dpitch = pitch - last_reported_pitch_;
 
-    ++pos_update_ticks_;
     const bool moved = (dx * dx + dy * dy + dz * dz > 9.0E-4) || (pos_update_ticks_ >= 20);
     const bool rotated = (dyaw != 0.0f) || (dpitch != 0.0f);
+    ++pos_update_ticks_;
 
     out.x = pos_x;
     out.y = pos_y;

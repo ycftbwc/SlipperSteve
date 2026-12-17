@@ -1,4 +1,5 @@
 #include "world/block_palette.hpp"
+#include "core/disk_cache.hpp"
 #include "physics/collision.hpp"
 #include "world/zip_png.hpp"
 
@@ -278,14 +279,42 @@ void BlockPalette::init_defaults(bool remove_ground_foliage) {
 void BlockPalette::load_from_local_packs(const std::string& pack_dir, const std::string& jar_path, bool remove_ground_foliage) {
     init_defaults(remove_ground_foliage);
 
-    std::vector<ZipArchive> archives;
-    const std::string candidates[3] = {
-        pack_dir + "/OneCraft-1.8.zip",
-        pack_dir + "/F8thful - 1.8.9 - v1.2.zip",
-        jar_path,
+    std::vector<std::string> candidate_paths;
+    if (!pack_dir.empty()) {
+        candidate_paths.push_back(pack_dir + "/OneCraft-1.8.zip");
+        candidate_paths.push_back(pack_dir + "/F8thful - 1.8.9 - v1.2.zip");
+    }
+    if (!jar_path.empty()) {
+        candidate_paths.push_back(jar_path);
+    }
+
+    struct PaletteCacheHeader {
+        uint32_t magic;
+        uint32_t loaded_textures;
+        uint64_t key;
     };
-    for (const std::string& p : candidates) {
-        if (p.empty()) continue;
+    constexpr uint32_t kPalMagic = 0x53535032u;
+    uint64_t cache_key = fnv1a_str("SS_PAL_V2", 14695981039346656037ULL);
+    const uint8_t rgf_byte = remove_ground_foliage ? 1u : 0u;
+    cache_key = fnv1a_64(&rgf_byte, 1u, cache_key);
+    cache_key = fingerprint_files(cache_key, candidate_paths);
+    const std::string cache_path = cache_dir_path() + "/palette_v2.bin";
+
+    std::vector<uint8_t> cached;
+    constexpr size_t kExpectedBytes = sizeof(PaletteCacheHeader) + sizeof(state_color) + sizeof(state_kind);
+    if (read_cache_file(cache_path, cached, kExpectedBytes + 16u) && cached.size() == kExpectedBytes) {
+        PaletteCacheHeader hdr{};
+        std::memcpy(&hdr, cached.data(), sizeof(hdr));
+        if (hdr.magic == kPalMagic && hdr.key == cache_key) {
+            std::memcpy(state_color, cached.data() + sizeof(hdr), sizeof(state_color));
+            std::memcpy(state_kind, cached.data() + sizeof(hdr) + sizeof(state_color), sizeof(state_kind));
+            loaded_pack_textures = hdr.loaded_textures;
+            return;
+        }
+    }
+
+    std::vector<ZipArchive> archives;
+    for (const std::string& p : candidate_paths) {
         ZipArchive z;
         if (z.open(p)) {
             archives.push_back(std::move(z));
@@ -412,6 +441,15 @@ void BlockPalette::load_from_local_packs(const std::string& pack_dir, const std:
             state_color[(95 << 4) | m] = tc;
             state_color[(160 << 4) | m] = tc;
         }
+    }
+
+    if (loaded_pack_textures > 0u) {
+        std::vector<uint8_t> out(kExpectedBytes);
+        PaletteCacheHeader hdr{kPalMagic, loaded_pack_textures, cache_key};
+        std::memcpy(out.data(), &hdr, sizeof(hdr));
+        std::memcpy(out.data() + sizeof(hdr), state_color, sizeof(state_color));
+        std::memcpy(out.data() + sizeof(hdr) + sizeof(state_color), state_kind, sizeof(state_kind));
+        atomic_write_file(cache_path, out.data(), out.size());
     }
 }
 

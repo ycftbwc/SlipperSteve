@@ -21,14 +21,24 @@ void ChunkColumn16::set_state(int lx, int wy, int lz, uint16_t state) {
 
 void ChunkWorld::clear() {
     chunks_.clear();
+    invalidate_chunk_cache();
     unloaded_sections_.clear();
     air_sections_.clear();
     ++generation_;
 }
 
 const ChunkColumn16* ChunkWorld::find_chunk(int32_t cx, int32_t cz) const {
+    const uint32_t slot = (static_cast<uint32_t>(cx) * 3u ^ static_cast<uint32_t>(cz)) & 3u;
+    const ChunkCacheSlot& c = chunk_cache_[slot];
+    if (c.valid && c.cx == cx && c.cz == cz) {
+        return c.ptr;
+    }
     auto it = chunks_.find({cx, cz});
-    return (it != chunks_.end()) ? &it->second : nullptr;
+    if (it != chunks_.end()) {
+        chunk_cache_[slot] = {cx, cz, &it->second, true};
+        return &it->second;
+    }
+    return nullptr;
 }
 
 ChunkColumn16& ChunkWorld::get_or_create(int32_t cx, int32_t cz) {
@@ -44,6 +54,7 @@ ChunkColumn16& ChunkWorld::get_or_create(int32_t cx, int32_t cz) {
 void ChunkWorld::unload_chunk(int32_t cx, int32_t cz) {
     auto it = chunks_.find({cx, cz});
     if (it == chunks_.end()) return;
+    invalidate_chunk_cache();
     for (int sy = 0; sy < 16; ++sy) {
         if (it->second.sections[sy]) {
             unloaded_sections_.push_back({cx, sy, cz});

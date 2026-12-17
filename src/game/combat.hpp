@@ -25,13 +25,17 @@ struct RaycastResult {
     float hit_cx = 0.5f;
     float hit_cy = 0.5f;
     float hit_cz = 0.5f;
+    float hit_wx = 0.0f;
+    float hit_wy = 0.0f;
+    float hit_wz = 0.0f;
     double dist = 0.0;
 };
 
 /// 3D voxel DDA + block collision AABB raycast matching 1.8.9 block reach.
 bool raycast_world_block(
     const Vec3& eye, const Vec3& dir, double max_dist,
-    const ChunkWorld& world, RaycastResult& out);
+    const ChunkWorld& world, RaycastResult& out,
+    bool stop_on_liquid_source = false);
 
 /// Vanilla 1.8.9 combat raycast: block occlusion + 0.1-expanded interpolated entity AABB reach test.
 RaycastResult raycast_combat(
@@ -56,7 +60,8 @@ void compute_placement_target(
 
 /// Computes the predicted local block state (id<<4 | meta) for client-side placement prediction.
 uint16_t predicted_placed_state(
-    int16_t item_id, int16_t item_damage, int8_t face, float hit_cy);
+    int16_t item_id, int16_t item_damage, int8_t face, float hit_cy,
+    float player_yaw_deg = 0.0f);
 
 /// Vanilla 1.8.9 block placement validity check against world state, player AABB, and nearby entities.
 bool can_place_solid_block_at(

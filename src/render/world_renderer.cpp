@@ -3,6 +3,7 @@
 #include "core/clock.hpp"
 #include "render/frustum.hpp"
 #include "render/gl_loader.hpp"
+#include "render/shader_cache.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -117,22 +118,6 @@ void main() {
 }
 )GLSL";
 
-GLuint compile_shader(GLenum type, const char* src) {
-    GLuint sh = gl::glCreateShader(type);
-    gl::glShaderSource(sh, 1, &src, nullptr);
-    gl::glCompileShader(sh);
-    GLint ok = 0;
-    gl::glGetShaderiv(sh, GL_COMPILE_STATUS, &ok);
-    if (!ok) {
-        char log[1024]{};
-        gl::glGetShaderInfoLog(sh, sizeof(log), nullptr, log);
-        std::fprintf(stderr, "Shader compile error: %s\n", log);
-        gl::glDeleteShader(sh);
-        return 0;
-    }
-    return sh;
-}
-
 constexpr int kDirDx[6] = {1, -1, 0, 0, 0, 0};
 constexpr int kDirDy[6] = {0, 0, 1, -1, 0, 0};
 constexpr int kDirDz[6] = {0, 0, 0, 0, 1, -1};
@@ -144,55 +129,12 @@ WorldRenderer::~WorldRenderer() {
 }
 
 bool WorldRenderer::create_shaders() {
-    GLuint vs = compile_shader(GL_VERTEX_SHADER, kVertexShaderSrc);
-    GLuint fs = compile_shader(GL_FRAGMENT_SHADER, kFragmentShaderSrc);
-    if (!vs || !fs) {
-        if (vs) gl::glDeleteShader(vs);
-        if (fs) gl::glDeleteShader(fs);
-        return false;
-    }
-    program_ = gl::glCreateProgram();
-    gl::glAttachShader(program_, vs);
-    gl::glAttachShader(program_, fs);
-    gl::glLinkProgram(program_);
-    gl::glDeleteShader(vs);
-    gl::glDeleteShader(fs);
-
-    GLint ok = 0;
-    gl::glGetProgramiv(program_, GL_LINK_STATUS, &ok);
-    if (!ok) {
-        char log[1024]{};
-        gl::glGetProgramInfoLog(program_, sizeof(log), nullptr, log);
-        std::fprintf(stderr, "Program link error: %s\n", log);
-        gl::glDeleteProgram(program_);
-        program_ = 0;
-        return false;
-    }
+    program_ = gl::build_or_load_cached_program("world", kVertexShaderSrc, kFragmentShaderSrc);
+    if (!program_) return false;
     u_view_proj_loc_ = gl::glGetUniformLocation(program_, "uViewProj");
 
-    GLuint bvs = compile_shader(GL_VERTEX_SHADER, kBlitVertexShaderSrc);
-    GLuint bfs = compile_shader(GL_FRAGMENT_SHADER, kBlitFragmentShaderSrc);
-    if (!bvs || !bfs) {
-        if (bvs) gl::glDeleteShader(bvs);
-        if (bfs) gl::glDeleteShader(bfs);
-        gl::glDeleteProgram(program_);
-        program_ = 0;
-        return false;
-    }
-    blit_program_ = gl::glCreateProgram();
-    gl::glAttachShader(blit_program_, bvs);
-    gl::glAttachShader(blit_program_, bfs);
-    gl::glLinkProgram(blit_program_);
-    gl::glDeleteShader(bvs);
-    gl::glDeleteShader(bfs);
-    ok = 0;
-    gl::glGetProgramiv(blit_program_, GL_LINK_STATUS, &ok);
-    if (!ok) {
-        char log[1024]{};
-        gl::glGetProgramInfoLog(blit_program_, sizeof(log), nullptr, log);
-        std::fprintf(stderr, "Blit program link error: %s\n", log);
-        gl::glDeleteProgram(blit_program_);
-        blit_program_ = 0;
+    blit_program_ = gl::build_or_load_cached_program("blit", kBlitVertexShaderSrc, kBlitFragmentShaderSrc);
+    if (!blit_program_) {
         gl::glDeleteProgram(program_);
         program_ = 0;
         return false;

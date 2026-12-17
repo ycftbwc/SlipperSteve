@@ -1,5 +1,6 @@
 #include "render/item_atlas.hpp"
 
+#include "core/disk_cache.hpp"
 #include "world/zip_png.hpp"
 
 #include <algorithm>
@@ -348,6 +349,7 @@ void build_procedural_fallbacks(uint8_t* atlas) {
 void ItemTextureAtlas::init_fallbacks() {
     pixels.assign(static_cast<size_t>(kAtlasW) * kAtlasH * 4u, 0u);
     slot_map_.clear();
+    std::fill(std::begin(fast_slot_), std::end(fast_slot_), uint16_t{0xFFFFu});
     loaded_pack_icons = 0;
     next_slot_ = kFbCount;
     build_procedural_fallbacks(pixels.data());
@@ -384,6 +386,49 @@ void ItemTextureAtlas::load(const std::string& pack_dir, const std::string& jar_
         archive_paths.push_back(jar_path);
     }
 
+    struct AtlasCacheHeader {
+        uint32_t magic;
+        uint32_t loaded_icons;
+        uint32_t next_slot;
+        uint32_t map_count;
+        uint64_t key;
+    };
+    struct AtlasMapEntry {
+        uint32_t key;
+        uint32_t slot;
+    };
+    constexpr uint32_t kAtlasMagic = 0x53534932u;
+    constexpr size_t kPixBytes = static_cast<size_t>(kAtlasW) * kAtlasH * 4u;
+    uint64_t cache_key = fnv1a_str("SS_IATLAS_V2", 14695981039346656037ULL);
+    cache_key = fingerprint_files(cache_key, archive_paths);
+    const std::string cache_path = cache_dir_path() + "/item_atlas_v2.bin";
+
+    std::vector<uint8_t> cached;
+    if (read_cache_file(cache_path, cached, sizeof(AtlasCacheHeader) + kPixBytes + kMaxSlots * sizeof(AtlasMapEntry)) &&
+        cached.size() >= sizeof(AtlasCacheHeader) + kPixBytes) {
+        AtlasCacheHeader hdr{};
+        std::memcpy(&hdr, cached.data(), sizeof(hdr));
+        const size_t expected = sizeof(hdr) + kPixBytes + static_cast<size_t>(hdr.map_count) * sizeof(AtlasMapEntry);
+        if (hdr.magic == kAtlasMagic && hdr.key == cache_key &&
+            hdr.map_count <= kMaxSlots && cached.size() == expected) {
+            std::memcpy(pixels.data(), cached.data() + sizeof(hdr), kPixBytes);
+            loaded_pack_icons = hdr.loaded_icons;
+            next_slot_ = hdr.next_slot;
+            slot_map_.clear();
+            std::fill(std::begin(fast_slot_), std::end(fast_slot_), uint16_t{0xFFFFu});
+            const auto* entries = reinterpret_cast<const AtlasMapEntry*>(cached.data() + sizeof(hdr) + kPixBytes);
+            for (uint32_t i = 0; i < hdr.map_count; ++i) {
+                slot_map_[entries[i].key] = entries[i].slot;
+                const int16_t id = static_cast<int16_t>(entries[i].key >> 16);
+                const int16_t dmg = static_cast<int16_t>(entries[i].key & 0xFFFFu);
+                if (dmg == 0 && id >= 0 && id < 512) {
+                    fast_slot_[id] = static_cast<uint16_t>(entries[i].slot);
+                }
+            }
+            return;
+        }
+    }
+
     std::vector<ZipArchive> archives;
     for (const auto& ap : archive_paths) {
         ZipArchive za;
@@ -406,6 +451,9 @@ void ItemTextureAtlas::load(const std::string& pack_dir, const std::string& jar_
             const uint32_t slot = next_slot_++;
             blit_rgba_tile(slot, rgba.data(), w, h);
             slot_map_[key] = slot;
+            if (damage == 0 && id >= 0 && id < 512) {
+                fast_slot_[id] = static_cast<uint16_t>(slot);
+            }
             ++loaded_pack_icons;
             return;
         }
@@ -424,6 +472,20 @@ void ItemTextureAtlas::load(const std::string& pack_dir, const std::string& jar_
         // In 1.8.9 dye metadata 0=black(15), 15=white(0)
         load_one(351, static_cast<int16_t>(15 - d),
                  std::string("assets/minecraft/textures/items/dye_powder_") + nm + ".png");
+    }
+
+    if (loaded_pack_icons > 0u) {
+        const uint32_t map_cnt = static_cast<uint32_t>(slot_map_.size());
+        std::vector<uint8_t> out(sizeof(AtlasCacheHeader) + kPixBytes + static_cast<size_t>(map_cnt) * sizeof(AtlasMapEntry));
+        AtlasCacheHeader hdr{kAtlasMagic, loaded_pack_icons, next_slot_, map_cnt, cache_key};
+        std::memcpy(out.data(), &hdr, sizeof(hdr));
+        std::memcpy(out.data() + sizeof(hdr), pixels.data(), kPixBytes);
+        auto* entries = reinterpret_cast<AtlasMapEntry*>(out.data() + sizeof(hdr) + kPixBytes);
+        uint32_t idx = 0;
+        for (const auto& [k, v] : slot_map_) {
+            entries[idx++] = {k, v};
+        }
+        atomic_write_file(cache_path, out.data(), out.size());
     }
 }
 
@@ -455,6 +517,9 @@ uint32_t ItemTextureAtlas::fallback_slot_for(int16_t id) const {
 }
 
 IconUV ItemTextureAtlas::lookup(int16_t id, int16_t damage) const {
+    if (damage == 0 && id >= 0 && id < 512 && fast_slot_[id] != 0xFFFFu) {
+        return slot_uv(fast_slot_[id], false);
+    }
     if (id == 373) {
         const int16_t pot_key = (damage & 0x4000) ? 1 : 0;
         if (auto it = slot_map_.find(make_key(373, pot_key)); it != slot_map_.end()) {

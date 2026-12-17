@@ -106,6 +106,7 @@ private:
     void move_entity(double dx, double dy, double dz, const ChunkWorld& world);
     bool is_on_ladder(const ChunkWorld& world) const;
     void update_fluid_flags(const ChunkWorld& world);
+    bool is_offset_position_in_liquid(double ox, double oy, double oz, const ChunkWorld& world);
 
     std::vector<AABB> box_scratch_;
 
@@ -114,6 +115,7 @@ private:
     double last_reported_z_ = 0.0;
     float last_reported_yaw_ = 0.0f;
     float last_reported_pitch_ = 0.0f;
+    float jump_movement_factor_ = 0.02f;
     bool server_sprint_state_ = false;
     bool server_sneak_state_ = false;
     bool attack_sprint_reset_ = false;

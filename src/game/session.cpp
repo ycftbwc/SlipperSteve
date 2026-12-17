@@ -50,6 +50,9 @@ void GameSession::start(const Config& cfg) {
     pending_crit_cue = false;
     pending_lmb_clicks_ = 0;
     pending_rmb_clicks_ = 0;
+    pending_lmb_release_ = false;
+    pending_rmb_release_ = false;
+    pending_block_edits_.clear();
     haste_amp = -1;
     mining_fatigue_amp = -1;
     is_digging = false;
@@ -114,10 +117,55 @@ Vec3 GameSession::interpolated_eye(double alpha) const {
     };
 }
 
+void GameSession::predict_block_change(
+    ChunkWorld& world, int32_t x, int32_t y, int32_t z, uint16_t new_state) {
+    for (auto& e : pending_block_edits_) {
+        if (e.x == x && e.y == y && e.z == z) {
+            e.pred_state = new_state;
+            e.tick = ticks_sent;
+            world.set_block_state(x, y, z, new_state);
+            return;
+        }
+    }
+    if (pending_block_edits_.size() < 32u) {
+        pending_block_edits_.push_back({x, y, z, world.get_block_state(x, y, z), new_state, ticks_sent});
+    }
+    world.set_block_state(x, y, z, new_state);
+}
+
+void GameSession::reconcile_block_packet(int32_t id, const uint8_t* data, size_t size) {
+    if (pending_block_edits_.empty()) return;
+    auto erase_coord = [&](int32_t wx, int32_t wy, int32_t wz) {
+        std::erase_if(pending_block_edits_, [&](const PendingBlockEdit& e) {
+            return e.x == wx && e.y == wy && e.z == wz;
+        });
+    };
+    ByteReader r(data, size);
+    if (id == p47::kS_BlockChange) {
+        int32_t wx = 0, wy = 0, wz = 0;
+        if (r.read_position(wx, wy, wz)) {
+            erase_coord(wx, wy, wz);
+        }
+    } else if (id == p47::kS_MultiBlockChange) {
+        int32_t cx = 0, cz = 0, count = 0;
+        if (!r.read_i32(cx) || !r.read_i32(cz) || !r.read_varint(count) || count < 0 || count > 65536) {
+            return;
+        }
+        for (int32_t i = 0; i < count; ++i) {
+            uint8_t horiz = 0, wy = 0;
+            int32_t st = 0;
+            if (!r.read_u8(horiz) || !r.read_u8(wy) || !r.read_varint(st)) break;
+            const int32_t wx = (cx << 4) + ((horiz >> 4) & 0xF);
+            const int32_t wz = (cz << 4) + (horiz & 0xF);
+            erase_coord(wx, static_cast<int32_t>(wy), wz);
+        }
+    }
+}
+
 void GameSession::abort_digging() {
     if (!is_digging) return;
     if (active_ && net_.stats().state == NetState::Play) {
-        net_.send_packet(p47::build_player_digging(1, dig_x, dig_y, dig_z, dig_face));
+        net_.send_packet(p47::build_player_digging(1, dig_x, dig_y, dig_z, 0));
     }
     is_digging = false;
     dig_progress = 0.0f;
@@ -131,6 +179,18 @@ void GameSession::release_use_item(bool send_packet) {
          active_use_kind == ItemUseKind::GOLDEN_APPLE ||
          active_use_kind == ItemUseKind::DRINK ||
          active_use_kind == ItemUseKind::SWORD_BLOCK)) {
+        if (active_use_kind == ItemUseKind::BOW && item_use_ticks >= 3 &&
+            gamemode != 1 && !inv.held_item().has_infinity_enchant) {
+            for (int off = 0; off < 36; ++off) {
+                const size_t idx = static_cast<size_t>((off < 9) ? (36 + off) : (9 + (off - 9)));
+                ItemStack& st = inv.player_slots[idx];
+                if (!st.empty() && st.id == 262) {
+                    if (st.count <= 1) st.clear();
+                    else st.count = static_cast<int8_t>(st.count - 1);
+                    break;
+                }
+            }
+        }
         net_.send_packet(p47::build_player_digging(5, 0, 0, 0, 0));
     }
     active_use_kind = ItemUseKind::NONE;
@@ -155,7 +215,7 @@ bool GameSession::start_digging_block(const RaycastResult& hit, ChunkWorld& worl
         pending_block_cue = true;
         is_digging = false;
         dig_delay_ticks = 5;
-        world.set_block_state(hit.bx, hit.by, hit.bz, 0u);
+        predict_block_change(world, hit.bx, hit.by, hit.bz, 0u);
         return true;
     }
     const float dmg = block_break_damage_per_tick(
@@ -165,7 +225,7 @@ bool GameSession::start_digging_block(const RaycastResult& hit, ChunkWorld& worl
         pending_block_cue = true;
         is_digging = false;
         dig_delay_ticks = 0;
-        world.set_block_state(hit.bx, hit.by, hit.bz, 0u);
+        predict_block_change(world, hit.bx, hit.by, hit.bz, 0u);
         return true;
     }
     is_digging = true;
@@ -173,7 +233,7 @@ bool GameSession::start_digging_block(const RaycastResult& hit, ChunkWorld& worl
     dig_y = hit.by;
     dig_z = hit.bz;
     dig_face = hit.face;
-    dig_progress = (dmg > 0.0f) ? dmg : 0.0f;
+    dig_progress = 0.0f;
     return true;
 }
 
@@ -241,9 +301,19 @@ void GameSession::queue_right_click(uint64_t now_ns_val) {
     if (pending_rmb_clicks_ < 2) ++pending_rmb_clicks_;
 }
 
+void GameSession::queue_left_release() {
+    pending_lmb_release_ = true;
+}
+
+void GameSession::queue_right_release() {
+    pending_rmb_release_ = true;
+}
+
 void GameSession::clear_pending_clicks() {
     pending_lmb_clicks_ = 0;
     pending_rmb_clicks_ = 0;
+    pending_lmb_release_ = true;
+    pending_rmb_release_ = true;
 }
 
 RaycastResult GameSession::perform_left_click(
@@ -273,6 +343,9 @@ RaycastResult GameSession::perform_left_click(
         ++swings_sent;
         net_.send_packet(p47::build_use_entity_attack(hit.entity_id));
         ++attacks_sent;
+        if (Entity* te = entities.find_mut(hit.entity_id); te && te->hurt_ticks == 0) {
+            te->hurt_ticks = 10;
+        }
         const bool is_crit = (!physics.on_ground && physics.motion_y < 0.0);
         if (is_crit) pending_crit_cue = true;
         else pending_hit_cue = true;
@@ -300,8 +373,13 @@ RaycastResult GameSession::perform_right_click(
         eye, physics.yaw, physics.pitch, 4.5, 3.0, entity_id, world, entities, alpha);
 
     if (hit.kind == RaycastResult::Kind::ENTITY) {
-        net_.send_packet(p47::build_use_entity_interact(hit.entity_id));
         const Entity* ent = entities.find(hit.entity_id);
+        if (ent) {
+            const Vec3 ep = ent->interpolated_pos(alpha);
+            net_.send_packet(p47::build_use_entity_interact_at(
+                hit.entity_id, hit.hit_wx - ep.x, hit.hit_wy - ep.y, hit.hit_wz - ep.z));
+        }
+        net_.send_packet(p47::build_use_entity_interact(hit.entity_id));
         if (!ent || ent->kind != Entity::Kind::PLAYER) {
             right_click_delay_ticks = 4;
             return hit;
@@ -317,13 +395,12 @@ RaycastResult GameSession::perform_right_click(
     if (hit.kind == RaycastResult::Kind::BLOCK) {
         const bool open_or_toggle = !physics.is_sneaking && is_interactive_block(bid);
         const bool is_block_item = !held.empty() && held.id >= 1 && held.id < 256;
-        const bool placeable = is_block_item ||
-            (!held.empty() && (uk == ItemUseKind::PLACEABLE_ITEM || uk == ItemUseKind::BUCKET));
+        const bool placeable = is_block_item || (!held.empty() && uk == ItemUseKind::PLACEABLE_ITEM);
         if (open_or_toggle) {
             const std::vector<uint8_t> hw = held.encode_wire();
-            const int8_t cx = static_cast<int8_t>(std::clamp(static_cast<int>(hit.hit_cx * 16.0f), 0, 15));
-            const int8_t cy = static_cast<int8_t>(std::clamp(static_cast<int>(hit.hit_cy * 16.0f), 0, 15));
-            const int8_t cz = static_cast<int8_t>(std::clamp(static_cast<int>(hit.hit_cz * 16.0f), 0, 15));
+            const int8_t cx = static_cast<int8_t>(std::clamp(static_cast<int>(hit.hit_cx * 16.0f), 0, 16));
+            const int8_t cy = static_cast<int8_t>(std::clamp(static_cast<int>(hit.hit_cy * 16.0f), 0, 16));
+            const int8_t cz = static_cast<int8_t>(std::clamp(static_cast<int>(hit.hit_cz * 16.0f), 0, 16));
             net_.send_packet(p47::build_block_placement(
                 hit.bx, hit.by, hit.bz, hit.face, hw.data(), hw.size(), cx, cy, cz));
             net_.send_packet(p47::build_animation());
@@ -334,17 +411,38 @@ RaycastResult GameSession::perform_right_click(
         if (placeable) {
             int tx = hit.bx, ty = hit.by, tz = hit.bz;
             uint16_t placed_state = 0;
+            bool allow_double_slab = false;
             if (is_block_item) {
-                compute_placement_target(hit, world, tx, ty, tz);
-                placed_state = predicted_placed_state(held.id, held.damage, hit.face, hit.hit_cy);
-                if (!can_place_solid_block_at(tx, ty, tz, placed_state, world, physics.bounding_box(), entities)) {
-                    return hit;
+                if (held.id == 44 || held.id == 126 || held.id == 182) {
+                    const uint16_t cur_st = world.get_block_state(hit.bx, hit.by, hit.bz);
+                    const uint16_t cur_id = cur_st >> 4;
+                    const uint16_t cur_meta = cur_st & 0xFu;
+                    const bool is_top = (cur_meta & 8u) != 0u;
+                    if (cur_id == static_cast<uint16_t>(held.id) &&
+                        (cur_meta & 7u) == static_cast<uint16_t>(held.damage & 7) &&
+                        ((hit.face == 1 && !is_top) || (hit.face == 0 && is_top))) {
+                        const uint16_t dbl_id = (held.id == 44) ? 43u : (held.id == 126 ? 125u : 181u);
+                        placed_state = static_cast<uint16_t>((dbl_id << 4) | (cur_meta & 7u));
+                        const AABB full_cube{static_cast<double>(tx), static_cast<double>(ty), static_cast<double>(tz),
+                                             static_cast<double>(tx + 1), static_cast<double>(ty + 1), static_cast<double>(tz + 1)};
+                        if (full_cube.intersects(physics.bounding_box())) {
+                            return hit;
+                        }
+                        allow_double_slab = true;
+                    }
+                }
+                if (!allow_double_slab) {
+                    compute_placement_target(hit, world, tx, ty, tz);
+                    placed_state = predicted_placed_state(held.id, held.damage, hit.face, hit.hit_cy, physics.yaw);
+                    if (!can_place_solid_block_at(tx, ty, tz, placed_state, world, physics.bounding_box(), entities)) {
+                        return hit;
+                    }
                 }
             }
             const std::vector<uint8_t> hw = held.encode_wire();
-            const int8_t cx = static_cast<int8_t>(std::clamp(static_cast<int>(hit.hit_cx * 16.0f), 0, 15));
-            const int8_t cy = static_cast<int8_t>(std::clamp(static_cast<int>(hit.hit_cy * 16.0f), 0, 15));
-            const int8_t cz = static_cast<int8_t>(std::clamp(static_cast<int>(hit.hit_cz * 16.0f), 0, 15));
+            const int8_t cx = static_cast<int8_t>(std::clamp(static_cast<int>(hit.hit_cx * 16.0f), 0, 16));
+            const int8_t cy = static_cast<int8_t>(std::clamp(static_cast<int>(hit.hit_cy * 16.0f), 0, 16));
+            const int8_t cz = static_cast<int8_t>(std::clamp(static_cast<int>(hit.hit_cz * 16.0f), 0, 16));
             net_.send_packet(p47::build_block_placement(
                 hit.bx, hit.by, hit.bz, hit.face, hw.data(), hw.size(), cx, cy, cz));
             net_.send_packet(p47::build_animation());
@@ -356,7 +454,7 @@ RaycastResult GameSession::perform_right_click(
                 const bool complex_multi = (held.id == 26 || held.id == 64 || held.id == 71 ||
                                             (held.id >= 193 && held.id <= 197));
                 if (!complex_multi) {
-                    world.set_block_state(tx, ty, tz, placed_state);
+                    predict_block_change(world, tx, ty, tz, placed_state);
                 }
                 if (gamemode != 1) {
                     ItemStack& slot_ref = inv.player_slots[36u + inv.selected_hotbar];
@@ -392,6 +490,51 @@ RaycastResult GameSession::perform_right_click(
         start_use(ItemUseKind::DRINK, 32);
     } else if (uk == ItemUseKind::SWORD_BLOCK) {
         start_use(ItemUseKind::SWORD_BLOCK, 72000);
+    } else if (uk == ItemUseKind::BUCKET) {
+        use_held_item();
+        right_click_delay_ticks = 4;
+        const Vec3 dir = normalize(mc_look_vector(physics.yaw, physics.pitch));
+        const double reach = (gamemode == 1) ? 5.0 : 4.5;
+        RaycastResult bhit{};
+        if (held.id == 325) {
+            if (raycast_world_block(eye, dir, reach, world, bhit, true)) {
+                const uint16_t st = world.get_block_state(bhit.bx, bhit.by, bhit.bz);
+                const uint16_t lbid = st >> 4;
+                if ((lbid == 8 || lbid == 9 || lbid == 10 || lbid == 11) && (st & 0xFu) == 0u) {
+                    predict_block_change(world, bhit.bx, bhit.by, bhit.bz, 0u);
+                    if (gamemode != 1) {
+                        ItemStack& slot_ref = inv.player_slots[36u + inv.selected_hotbar];
+                        if (slot_ref.count == 1) {
+                            slot_ref.clear();
+                            slot_ref.id = (lbid == 10 || lbid == 11) ? 327 : 326;
+                            slot_ref.count = 1;
+                        }
+                    }
+                }
+            }
+        } else if (held.id == 326 || held.id == 327) {
+            if (raycast_world_block(eye, dir, reach, world, bhit, false)) {
+                int tx = bhit.bx, ty = bhit.by, tz = bhit.bz;
+                compute_placement_target(bhit, world, tx, ty, tz);
+                if (ty >= 0 && ty < 256 && is_replaceable_block(world.get_block_state(tx, ty, tz))) {
+                    predict_block_change(world, tx, ty, tz, (held.id == 326) ? (8u << 4) : (10u << 4));
+                    if (gamemode != 1) {
+                        ItemStack& slot_ref = inv.player_slots[36u + inv.selected_hotbar];
+                        slot_ref.clear();
+                        slot_ref.id = 325;
+                        slot_ref.count = 1;
+                    }
+                }
+            }
+        }
+    } else if (uk == ItemUseKind::THROWABLE) {
+        use_held_item();
+        right_click_delay_ticks = 4;
+        if (held.id != 346 && gamemode != 1) {
+            ItemStack& slot_ref = inv.player_slots[36u + inv.selected_hotbar];
+            if (slot_ref.count <= 1) slot_ref.clear();
+            else slot_ref.count = static_cast<int8_t>(slot_ref.count - 1);
+        }
     } else {
         use_held_item();
         right_click_delay_ticks = 4;
@@ -468,6 +611,9 @@ void GameSession::handle_packet(const IncomingPacket& pkt, const Config& cfg) {
             pending_crit_cue = false;
             pending_lmb_clicks_ = 0;
             pending_rmb_clicks_ = 0;
+            pending_lmb_release_ = false;
+            pending_rmb_release_ = false;
+            pending_block_edits_.clear();
             haste_amp = -1;
             mining_fatigue_amp = -1;
             is_digging = false;
@@ -508,6 +654,9 @@ void GameSession::handle_packet(const IncomingPacket& pkt, const Config& cfg) {
             pending_crit_cue = false;
             pending_lmb_clicks_ = 0;
             pending_rmb_clicks_ = 0;
+            pending_lmb_release_ = false;
+            pending_rmb_release_ = false;
+            pending_block_edits_.clear();
             haste_amp = -1;
             mining_fatigue_amp = -1;
             is_digging = false;
@@ -700,7 +849,7 @@ void GameSession::handle_packet(const IncomingPacket& pkt, const Config& cfg) {
             int16_t action = 0;
             bool accepted = false;
             if (!r.read_i8(wid) || !r.read_i16(action) || !r.read_bool(accepted)) return;
-            if (!accepted) {
+            if (!accepted && (wid == 0 || static_cast<uint8_t>(wid) == inv.active_window_id())) {
                 net_.send_packet(p47::build_confirm_transaction(wid, action, true));
                 ++tx_confirm_count;
             }
@@ -736,6 +885,9 @@ void GameSession::handle_packet(const IncomingPacket& pkt, const Config& cfg) {
         case p47::kS_MultiBlockChange:
         case p47::kS_BlockChange:
         case p47::kS_MapChunkBulk: {
+            if (pkt.id == p47::kS_BlockChange || pkt.id == p47::kS_MultiBlockChange) {
+                reconcile_block_packet(pkt.id, pkt.payload.data(), pkt.payload.size());
+            }
             if (on_chunk_packet_) {
                 on_chunk_packet_(pkt.id, pkt.payload.data(), pkt.payload.size());
             }
@@ -844,11 +996,33 @@ void GameSession::update(uint64_t now_ns_val, const Config& cfg, const PlayerInp
 
             if (is_using_item()) {
                 const ItemStack& held = inv.held_item();
-                if (!input.rmb_held || held.empty() || held.id != active_use_item_id) {
-                    release_use_item(!input.rmb_held);
+                if (!input.rmb_held || pending_rmb_release_ || held.empty() || held.id != active_use_item_id) {
+                    release_use_item(!input.rmb_held || pending_rmb_release_);
                 } else {
                     ++item_use_ticks;
                     if (item_use_max_ticks <= 32 && item_use_ticks >= item_use_max_ticks) {
+                        if (gamemode != 1) {
+                            ItemStack& slot_ref = inv.player_slots[36u + inv.selected_hotbar];
+                            if (!slot_ref.empty()) {
+                                if (slot_ref.id == 373) {
+                                    slot_ref.clear();
+                                    slot_ref.id = 374;
+                                    slot_ref.count = 1;
+                                } else if (slot_ref.id == 335) {
+                                    slot_ref.clear();
+                                    slot_ref.id = 325;
+                                    slot_ref.count = 1;
+                                } else if (slot_ref.id == 282) {
+                                    slot_ref.clear();
+                                    slot_ref.id = 281;
+                                    slot_ref.count = 1;
+                                } else if (slot_ref.count <= 1) {
+                                    slot_ref.clear();
+                                } else {
+                                    slot_ref.count = static_cast<int8_t>(slot_ref.count - 1);
+                                }
+                            }
+                        }
                         release_use_item(false);
                         right_click_delay_ticks = 4;
                     }
@@ -862,7 +1036,12 @@ void GameSession::update(uint64_t now_ns_val, const Config& cfg, const PlayerInp
                     }
                 }
             }
+            pending_rmb_release_ = false;
 
+            if (pending_lmb_release_) {
+                pending_lmb_release_ = false;
+                if (!input.lmb_held) abort_digging();
+            }
             if (!lmb_fired_this_tick) {
                 if (is_digging) {
                     if (!input.lmb_held || !world || is_using_item()) {
@@ -897,7 +1076,7 @@ void GameSession::update(uint64_t now_ns_val, const Config& cfg, const PlayerInp
                                 if (dig_progress >= 1.0f) {
                                     net_.send_packet(p47::build_player_digging(2, dig_x, dig_y, dig_z, cur.face));
                                     ++block_digs_sent;
-                                    world->set_block_state(dig_x, dig_y, dig_z, 0u);
+                                    predict_block_change(*world, dig_x, dig_y, dig_z, 0u);
                                     is_digging = false;
                                     dig_progress = 0.0f;
                                     dig_delay_ticks = 5;
@@ -918,6 +1097,18 @@ void GameSession::update(uint64_t now_ns_val, const Config& cfg, const PlayerInp
                         eye, physics.yaw, physics.pitch, reach_b, reach_e, entity_id, *world, entities, 1.0);
                     if (cur.kind == RaycastResult::Kind::BLOCK) {
                         start_digging_block(cur, *world);
+                    }
+                }
+            }
+            if (world && !pending_block_edits_.empty()) {
+                for (auto it = pending_block_edits_.begin(); it != pending_block_edits_.end();) {
+                    if (ticks_sent >= it->tick && (ticks_sent - it->tick) >= 16ULL) {
+                        if (world->get_block_state(it->x, it->y, it->z) == it->pred_state) {
+                            world->set_block_state(it->x, it->y, it->z, it->prev_state);
+                        }
+                        it = pending_block_edits_.erase(it);
+                    } else {
+                        ++it;
                     }
                 }
             }

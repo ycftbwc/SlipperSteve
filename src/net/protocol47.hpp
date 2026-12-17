@@ -267,6 +267,16 @@ inline RawPacket build_use_entity_interact(int32_t target_id) {
     return {kC_UseEntity, std::move(w.buf)};
 }
 
+inline RawPacket build_use_entity_interact_at(int32_t target_id, float hx, float hy, float hz) {
+    ByteWriter w;
+    w.write_varint(target_id);
+    w.write_varint(2);
+    w.write_f32(hx);
+    w.write_f32(hy);
+    w.write_f32(hz);
+    return {kC_UseEntity, std::move(w.buf)};
+}
+
 inline RawPacket build_entity_action(int32_t entity_id, int32_t action_id, int32_t jump_boost = 0) {
     ByteWriter w;
     w.write_varint(entity_id);

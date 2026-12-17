@@ -123,6 +123,10 @@ public:
     void tick();
     bool handle_packet(int32_t id, const uint8_t* data, size_t size);
     const Entity* find(int32_t id) const;
+    Entity* find_mut(int32_t id) {
+        auto it = entities.find(id);
+        return (it == entities.end()) ? nullptr : &it->second;
+    }
 };
 
 }  // namespace ss

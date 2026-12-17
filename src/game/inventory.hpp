@@ -46,6 +46,7 @@ struct ItemStack {
     int8_t count = 0;
     int16_t damage = 0;
     uint8_t efficiency_level = 0;
+    bool has_infinity_enchant = false;
     std::vector<uint8_t> raw_nbt;
     std::string display_name;
     std::vector<std::string> lore;
@@ -57,6 +58,7 @@ struct ItemStack {
         count = 0;
         damage = 0;
         efficiency_level = 0;
+        has_infinity_enchant = false;
         raw_nbt.clear();
         display_name.clear();
         lore.clear();

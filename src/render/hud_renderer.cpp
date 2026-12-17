@@ -1,5 +1,6 @@
 #include "render/hud_renderer.hpp"
 #include "render/gl_loader.hpp"
+#include "render/shader_cache.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -166,22 +167,6 @@ void main() {
 }
 )GLSL";
 
-GLuint compile_hud_shader(GLenum type, const char* src) {
-    GLuint sh = gl::glCreateShader(type);
-    gl::glShaderSource(sh, 1, &src, nullptr);
-    gl::glCompileShader(sh);
-    GLint ok = 0;
-    gl::glGetShaderiv(sh, GL_COMPILE_STATUS, &ok);
-    if (!ok) {
-        char log[1024]{};
-        gl::glGetShaderInfoLog(sh, sizeof(log), nullptr, log);
-        std::fprintf(stderr, "HUD shader compile error: %s\n", log);
-        gl::glDeleteShader(sh);
-        return 0;
-    }
-    return sh;
-}
-
 }  // namespace
 
 HudRenderer::~HudRenderer() {
@@ -189,30 +174,8 @@ HudRenderer::~HudRenderer() {
 }
 
 bool HudRenderer::init() {
-    GLuint vs = compile_hud_shader(GL_VERTEX_SHADER, kHudVS);
-    GLuint fs = compile_hud_shader(GL_FRAGMENT_SHADER, kHudFS);
-    if (!vs || !fs) {
-        if (vs) gl::glDeleteShader(vs);
-        if (fs) gl::glDeleteShader(fs);
-        return false;
-    }
-    program_ = gl::glCreateProgram();
-    gl::glAttachShader(program_, vs);
-    gl::glAttachShader(program_, fs);
-    gl::glLinkProgram(program_);
-    gl::glDeleteShader(vs);
-    gl::glDeleteShader(fs);
-
-    GLint ok = 0;
-    gl::glGetProgramiv(program_, GL_LINK_STATUS, &ok);
-    if (!ok) {
-        char log[1024]{};
-        gl::glGetProgramInfoLog(program_, sizeof(log), nullptr, log);
-        std::fprintf(stderr, "HUD program link error: %s\n", log);
-        gl::glDeleteProgram(program_);
-        program_ = 0;
-        return false;
-    }
+    program_ = gl::build_or_load_cached_program("hud", kHudVS, kHudFS);
+    if (!program_) return false;
     u_screen_loc_ = gl::glGetUniformLocation(program_, "uScreen");
 
     gl::glCreateVertexArrays(1, &vao_);

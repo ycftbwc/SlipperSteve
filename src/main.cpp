@@ -618,8 +618,6 @@ int main(int argc, char** argv) {
                 window.request_auto_lock();
             }
             if (suppress_world_input && online_mode) {
-                session.abort_digging();
-                session.release_use_item(true);
                 session.clear_pending_clicks();
             }
             if (suppress_world_input) {
@@ -644,12 +642,12 @@ int main(int argc, char** argv) {
                     if (online_mode) {
                         session.physics.yaw += static_cast<float>(dyaw);
                         session.physics.pitch = std::clamp(
-                            session.physics.pitch + static_cast<float>(dpitch), -89.9f, 89.9f);
+                            session.physics.pitch + static_cast<float>(dpitch), -90.0f, 90.0f);
                         yaw_deg = session.physics.yaw;
                         pitch_deg = session.physics.pitch;
                     } else {
                         yaw_deg += static_cast<float>(dyaw);
-                        pitch_deg = std::clamp(pitch_deg + static_cast<float>(dpitch), -89.9f, 89.9f);
+                        pitch_deg = std::clamp(pitch_deg + static_cast<float>(dpitch), -90.0f, 90.0f);
                     }
                 }
 
@@ -659,13 +657,13 @@ int main(int argc, char** argv) {
                             if (me.pressed && window.is_pointer_locked()) {
                                 session.queue_left_click(t_frame_start);
                             } else if (!me.pressed) {
-                                session.abort_digging();
+                                session.queue_left_release();
                             }
                         } else if (me.button == BTN_RIGHT) {
                             if (me.pressed && window.is_pointer_locked()) {
                                 session.queue_right_click(t_frame_start);
                             } else if (!me.pressed) {
-                                session.release_use_item(true);
+                                session.queue_right_release();
                             }
                         }
                     }

@@ -44,6 +44,7 @@ private:
 
     uint32_t next_slot_ = 0;
     std::unordered_map<uint32_t, uint32_t> slot_map_;
+    uint16_t fast_slot_[512]{};
 };
 
 }  // namespace ss

@@ -1,6 +1,7 @@
 #include "game/combat.hpp"
 
 #include "physics/collision.hpp"
+#include "physics/math_helper.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -9,6 +10,14 @@
 namespace ss {
 
 namespace {
+
+Vec3 mc_look_vector_lut(float yaw_deg, float pitch_deg) {
+    const float f = mc_cos(-yaw_deg * 0.017453292f - 3.1415927f);
+    const float f1 = mc_sin(-yaw_deg * 0.017453292f - 3.1415927f);
+    const float f2 = -mc_cos(-pitch_deg * 0.017453292f);
+    const float f3 = mc_sin(-pitch_deg * 0.017453292f);
+    return {f1 * f2, f3, f * f2};
+}
 
 bool intersect_ray_aabb(
     double ox, double oy, double oz,
@@ -72,7 +81,8 @@ void push_click_time(std::deque<uint64_t>& q, uint64_t now_ns) {
 
 bool raycast_world_block(
     const Vec3& eye, const Vec3& dir, double max_dist,
-    const ChunkWorld& world, RaycastResult& out) {
+    const ChunkWorld& world, RaycastResult& out,
+    bool stop_on_liquid_source) {
     out = RaycastResult{};
     const double ox = eye.x;
     const double oy = eye.y;
@@ -102,14 +112,34 @@ bool raycast_world_block(
     const double tdelta_y = (std::abs(dy) < 1e-9) ? 1e30 : std::abs(1.0 / dy);
     const double tdelta_z = (std::abs(dz) < 1e-9) ? 1e30 : std::abs(1.0 / dz);
 
-    std::vector<AABB> boxes;
+    SmallBoxList boxes;
     double cur_t = 0.0;
     for (int iter = 0; iter < 64 && cur_t <= max_dist; ++iter) {
         const uint16_t st = world.get_block_state(bx, by, bz);
         const uint16_t bid = st >> 4;
-        if (bid != 0 && !(bid >= 8 && bid <= 11)) {
-            boxes.clear();
-            get_block_collision_boxes(bx, by, bz, st, &world, boxes);
+        const bool is_liq_src = stop_on_liquid_source && (bid >= 8 && bid <= 11) && ((st & 0xFu) == 0u);
+        if (is_liq_src) {
+            const AABB full{static_cast<double>(bx), static_cast<double>(by), static_cast<double>(bz),
+                            static_cast<double>(bx + 1), static_cast<double>(by + 1), static_cast<double>(bz + 1)};
+            double ht = 0.0;
+            int8_t hf = 1;
+            if (intersect_ray_aabb(ox, oy, oz, dx, dy, dz, full, max_dist, ht, hf) && ht <= max_dist) {
+                out.kind = RaycastResult::Kind::BLOCK;
+                out.bx = bx;
+                out.by = by;
+                out.bz = bz;
+                out.face = hf;
+                out.dist = ht;
+                out.hit_wx = static_cast<float>(ox + dx * ht);
+                out.hit_wy = static_cast<float>(oy + dy * ht);
+                out.hit_wz = static_cast<float>(oz + dz * ht);
+                out.hit_cx = std::clamp(out.hit_wx - static_cast<float>(bx), 0.0f, 1.0f);
+                out.hit_cy = std::clamp(out.hit_wy - static_cast<float>(by), 0.0f, 1.0f);
+                out.hit_cz = std::clamp(out.hit_wz - static_cast<float>(bz), 0.0f, 1.0f);
+                return true;
+            }
+        } else if (bid != 0 && !(bid >= 8 && bid <= 11)) {
+            get_block_collision_boxes_fast(bx, by, bz, st, &world, boxes);
             double best_t = max_dist + 1.0;
             int8_t best_face = 1;
             bool hit = false;
@@ -132,6 +162,9 @@ bool raycast_world_block(
                 const double hx = ox + dx * best_t;
                 const double hy = oy + dy * best_t;
                 const double hz = oz + dz * best_t;
+                out.hit_wx = static_cast<float>(hx);
+                out.hit_wy = static_cast<float>(hy);
+                out.hit_wz = static_cast<float>(hz);
                 out.hit_cx = std::clamp(static_cast<float>(hx - bx), 0.0f, 1.0f);
                 out.hit_cy = std::clamp(static_cast<float>(hy - by), 0.0f, 1.0f);
                 out.hit_cz = std::clamp(static_cast<float>(hz - bz), 0.0f, 1.0f);
@@ -161,7 +194,7 @@ RaycastResult raycast_combat(
     double block_reach, double entity_reach, int32_t self_eid,
     const ChunkWorld& world, const EntityManager& entities,
     double alpha) {
-    const Vec3 dir = normalize(mc_look_vector(yaw_deg, pitch_deg));
+    const Vec3 dir = normalize(mc_look_vector_lut(yaw_deg, pitch_deg));
 
     RaycastResult block_hit{};
     const bool has_block = raycast_world_block(eye, dir, block_reach, world, block_hit);
@@ -173,7 +206,8 @@ RaycastResult raycast_combat(
 
     for (const auto& [eid, e] : entities.entities) {
         if (eid == self_eid) continue;
-        if (e.kind != Entity::Kind::PLAYER && e.kind != Entity::Kind::MOB) continue;
+        const bool is_fireball = (e.kind == Entity::Kind::PROJECTILE && e.mob_type == 63);
+        if (e.kind != Entity::Kind::PLAYER && e.kind != Entity::Kind::MOB && !is_fireball) continue;
 
         // Vanilla 1.8.9 getCollisionBorderSize() adds +0.1f expansion on every face
         const AABB box = e.bounding_box_at(alpha).expand(0.1, 0.1, 0.1);
@@ -185,6 +219,9 @@ RaycastResult raycast_combat(
                 best.kind = RaycastResult::Kind::ENTITY;
                 best.entity_id = eid;
                 best.dist = ht;
+                best.hit_wx = static_cast<float>(eye.x + dir.x * ht);
+                best.hit_wy = static_cast<float>(eye.y + dir.y * ht);
+                best.hit_wz = static_cast<float>(eye.z + dir.z * ht);
                 hit_entity = true;
             }
         }
@@ -431,12 +468,28 @@ void compute_placement_target(
 }
 
 uint16_t predicted_placed_state(
-    int16_t item_id, int16_t item_damage, int8_t face, float hit_cy) {
+    int16_t item_id, int16_t item_damage, int8_t face, float hit_cy,
+    float player_yaw_deg) {
     uint16_t meta = static_cast<uint16_t>(item_damage & 0xF);
     if (item_id == 44 || item_id == 126 || item_id == 182) {
         if (face == 0 || (face != 1 && hit_cy > 0.5f)) {
             meta |= 8u;
         }
+    } else if (item_id == 53 || item_id == 67 || item_id == 108 || item_id == 109 ||
+               item_id == 114 || item_id == 128 || item_id == 134 || item_id == 135 ||
+               item_id == 136 || item_id == 156 || item_id == 163 || item_id == 164 ||
+               item_id == 180) {
+        // Vanilla BlockStairs.onBlockPlaced: MathHelper.floor_double(yaw * 4 / 360 + 0.5) & 3
+        const int dir = mc_floor_double(static_cast<double>(player_yaw_deg) * 4.0 / 360.0 + 0.5) & 3;
+        static constexpr uint16_t kStairMeta[4] = {2u, 1u, 3u, 0u};
+        meta = kStairMeta[dir];
+        if (face == 0 || (face != 1 && hit_cy > 0.5f)) {
+            meta |= 4u;
+        }
+    } else if (item_id == 17 || item_id == 162) {
+        meta &= 3u;
+        if (face == 4 || face == 5) meta |= 4u;
+        else if (face == 2 || face == 3) meta |= 8u;
     }
     return static_cast<uint16_t>(((item_id & 0xFF) << 4) | (meta & 0xFu));
 }
@@ -451,8 +504,8 @@ bool can_place_solid_block_at(
     const uint16_t existing = world.get_block_state(tx, ty, tz);
     if (!is_replaceable_block(existing)) return false;
 
-    std::vector<AABB> boxes;
-    get_block_collision_boxes(tx, ty, tz, placed_state, &world, boxes);
+    SmallBoxList boxes;
+    get_block_collision_boxes_fast(tx, ty, tz, placed_state, &world, boxes);
     for (const AABB& b : boxes) {
         if (b.intersects(player_bb)) return false;
         for (const auto& [eid, ent] : entities.entities) {

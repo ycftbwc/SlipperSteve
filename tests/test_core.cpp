@@ -1,6 +1,7 @@
 #include "audio/sound_cues.hpp"
 #include "core/bench.hpp"
 #include "core/config.hpp"
+#include "core/disk_cache.hpp"
 #include "core/types.hpp"
 #include "game/combat.hpp"
 #include "game/entities.hpp"
@@ -10,6 +11,7 @@
 #include "net/byte_buf.hpp"
 #include "net/chat_json.hpp"
 #include "net/packet_framer.hpp"
+#include "net/protocol47.hpp"
 #include "physics/collision.hpp"
 #include "physics/math_helper.hpp"
 #include "physics/player_physics.hpp"
@@ -413,11 +415,18 @@ void test_chunk_world_mesher_and_pool() {
     world.pop_dirty_snapshots(16, snaps);
     SS_CHECK(snaps.size() == 1);
 
-    // Unload chunk via S21 groundUp=true bitmask=0
+    // Unload chunk via S21 groundUp=true bitmask=0 & verify 4-slot chunk pointer cache invalidation
+    SS_CHECK(world.find_chunk(0, 0) != nullptr);
+    SS_CHECK(world.find_chunk(0, 0) != nullptr);  // cache hit
     ss::ByteWriter unl;
     unl.write_i32(0); unl.write_i32(0); unl.write_bool(true); unl.write_u16(0); unl.write_varint(0);
     SS_CHECK(world.apply_map_chunk(unl.buf.data(), unl.buf.size()));
     SS_CHECK(world.chunk_count() == 0);
+    SS_CHECK(world.find_chunk(0, 0) == nullptr);
+    SS_CHECK(world.apply_block_change(bc.buf.data(), bc.buf.size()));
+    SS_CHECK(world.find_chunk(0, 0) != nullptr);
+    world.clear();
+    SS_CHECK(world.find_chunk(0, 0) == nullptr);
 
     // Test QuadPool alloc / free / reuse / buddy split
     ss::QuadPool pool(1024);
@@ -588,6 +597,55 @@ void test_physics_and_collisions() {
     p.reset_spawn(8.5, 64.0, 8.5, 0.0f, 0.0f);
     p.tick(in, world);
     SS_CHECK(p.in_water && p.is_sprinting);
+
+    // 8. SmallBoxList static collision cache parity across slabs, stairs, fences, doors, snow, solid, air
+    for (uint16_t st : {uint16_t{0}, uint16_t{1 << 4}, uint16_t{44 << 4}, uint16_t{(44 << 4) | 8},
+                        uint16_t{53 << 4}, uint16_t{85 << 4}, uint16_t{64 << 4}, uint16_t{78 << 4},
+                        uint16_t{(78 << 4) | 3}, uint16_t{118 << 4}}) {
+        std::vector<ss::AABB> vb;
+        ss::SmallBoxList sb;
+        ss::get_block_collision_boxes(3, 64, 5, st, &world, vb);
+        ss::get_block_collision_boxes_fast(3, 64, 5, st, &world, sb);
+        SS_CHECK(vb.size() == sb.count);
+        for (size_t i = 0; i < vb.size(); ++i) {
+            SS_CHECK(std::abs(vb[i].min_x - sb.data[i].min_x) < 1e-12 &&
+                     std::abs(vb[i].max_y - sb.data[i].max_y) < 1e-12);
+        }
+    }
+
+    // 9. Exact 20-tick position heartbeat in build_walking_packet (fires on tick 20, not 1..19)
+    p.reset_spawn(8.5, 64.0, 8.5, 0.0f, 0.0f);
+    for (int t = 1; t <= 19; ++t) {
+        const ss::MotionPacketOut mp_hb = p.build_walking_packet();
+        SS_CHECK(mp_hb.motion_type == ss::MotionPacketOut::FLYING);
+    }
+    const ss::MotionPacketOut mp_hb20 = p.build_walking_packet();
+    SS_CHECK(mp_hb20.motion_type == ss::MotionPacketOut::POSITION);
+
+    // 10. 1-tick lagged jumpMovementFactor on sprint start + water swim-hop (motion_y == 0.30000001192092896)
+    SS_CHECK(world.set_block_state(8, 64, 8, 0u));
+    p.reset_spawn(8.5, 65.0, 8.5, 0.0f, 0.0f);
+    p.on_ground = false;
+    in = ss::PlayerInput{};
+    in.forward = true;
+    in.toggle_sprint = true;
+    p.tick(in, world);  // airborne on tick 1: sprinting=true, used prior jump_movement_factor_=0.02f
+    const double dz1 = p.pos_z - p.prev_pos_z;
+    SS_CHECK(std::abs(dz1 - 0.02 * 0.98) < 1e-4);
+    p.tick(in, world);  // tick 2: now uses lagged 0.026f!
+    const double dz2 = p.pos_z - p.prev_pos_z;
+    SS_CHECK(dz2 > dz1 + 0.02 * 0.91);
+
+    // Water swim-hop against solid block at z=9, air above at (8,65,9)
+    SS_CHECK(world.set_block_state(8, 64, 8, 9 << 4));
+    SS_CHECK(world.set_block_state(8, 64, 9, 1 << 4));
+    SS_CHECK(world.set_block_state(8, 65, 9, 0u));
+    p.reset_spawn(8.5, 64.0, 8.65, 0.0f, 0.0f);
+    p.motion_z = 0.25;
+    in = ss::PlayerInput{};
+    in.forward = true;
+    p.tick(in, world);
+    SS_CHECK(p.in_water && p.is_collided_horiz && std::abs(p.motion_y - 0.30000001192092896) < 1e-9);
 
     std::printf("[PASS] test_physics_and_collisions\n");
 }
@@ -900,6 +958,46 @@ void test_entities_and_combat() {
     SS_CHECK(!ss::can_place_solid_block_at(ptx, pty, ptz, placed_wool, pillar_w, feet_overlap, mgr));
     SS_CHECK(ss::can_place_solid_block_at(ptx, pty, ptz, placed_wool, pillar_w, feet_clear, mgr));
 
+    // Stairs yaw orientation + log axis orientation
+    const uint16_t stair_s = ss::predicted_placed_state(53, 0, 1, 0.0f, 0.0f);
+    const uint16_t stair_top = ss::predicted_placed_state(53, 0, 0, 1.0f, 180.0f);
+    const uint16_t log_x = ss::predicted_placed_state(17, 1, 4, 0.5f, 0.0f);
+    SS_CHECK(stair_s == ((53 << 4) | 2));
+    SS_CHECK(stair_top == ((53 << 4) | 7));
+    SS_CHECK(log_x == ((17 << 4) | 5));
+
+    // C02 INTERACT_AT encoding
+    const ss::p47::RawPacket c02_at = ss::p47::build_use_entity_interact_at(77, 0.1f, 1.2f, -0.2f);
+    SS_CHECK(c02_at.id == ss::p47::kC_UseEntity);
+    ss::ByteReader c02_r(c02_at.data.data(), c02_at.data.size());
+    int32_t c02_eid = 0, c02_act = -1;
+    float c02_x = 0, c02_y = 0, c02_z = 0;
+    SS_CHECK(c02_r.read_varint(c02_eid) && c02_eid == 77);
+    SS_CHECK(c02_r.read_varint(c02_act) && c02_act == 2);
+    SS_CHECK(c02_r.read_f32(c02_x) && c02_r.read_f32(c02_y) && c02_r.read_f32(c02_z));
+    SS_CHECK(std::abs(c02_y - 1.2f) < 1e-6f);
+
+    // raycast_combat hits Ghast Fireball (type=63) and ignores Arrow (type=60)
+    mgr.clear();
+    auto spawn_proj = [&](int32_t peid, int8_t ptype, int32_t pz) {
+        ss::ByteWriter po;
+        po.write_varint(peid);
+        po.write_i8(ptype);
+        po.write_i32(16);
+        po.write_i32(64 * 32 + 16);
+        po.write_i32(pz);
+        po.write_i8(0);
+        po.write_i8(0);
+        po.write_i32(0);
+        SS_CHECK(mgr.handle_packet(0x0E, po.buf.data(), po.buf.size()));
+    };
+    spawn_proj(201, 60, 64);  // arrow at z=2.0
+    SS_CHECK(ss::raycast_combat(ss::Vec3{0.5f, 64.6f, 0.0f}, 0.0f, 0.0f, 4.5, 3.0, 1, clear_w, mgr).kind == ss::RaycastResult::Kind::MISS);
+    spawn_proj(202, 63, 64);  // ghast fireball at z=2.0
+    const ss::RaycastResult fb_hit = ss::raycast_combat(
+        ss::Vec3{0.5f, 64.6f, 0.0f}, 0.0f, 0.0f, 4.5, 3.0, 1, clear_w, mgr);
+    SS_CHECK(fb_hit.kind == ss::RaycastResult::Kind::ENTITY && fb_hit.entity_id == 202);
+
     std::printf("[PASS] test_entities_and_combat\n");
 }
 
@@ -1022,6 +1120,119 @@ void test_hud_state_and_audio() {
     ss::Config ux_cfg;
     SS_CHECK(ux_cfg.always_sprint && !ux_cfg.show_keystrokes && !ux_cfg.show_armor_hud &&
              !ux_cfg.show_scoreboard && !ux_cfg.scoreboard_numbers && !ux_cfg.show_coords);
+
+    // 6. Persistent disk cache round-trip for BlockPalette + ItemTextureAtlas
+    {
+        const char* old_xdg = std::getenv("XDG_CACHE_HOME");
+        std::string saved_xdg = old_xdg ? old_xdg : "";
+        const std::string tmp_root = "/tmp/ss_test_cache_" + std::to_string(static_cast<long>(getpid()));
+        const std::string tmp_cache = tmp_root + "/cache";
+        const std::string tmp_packs = tmp_root + "/packs";
+        mkdir(tmp_root.c_str(), 0755);
+        mkdir(tmp_cache.c_str(), 0755);
+        mkdir(tmp_packs.c_str(), 0755);
+        setenv("XDG_CACHE_HOME", tmp_cache.c_str(), 1);
+
+        // Build minimal 1x1 RGBA PNG for stone.png and diamond_sword.png inside a stored ZIP
+        std::vector<uint8_t> png_1x1;
+        {
+            const uint8_t ihdr[13] = {0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0};
+            const uint8_t raw_row[5] = {0, 0x33, 0x66, 0x99, 0xFF};
+            uint8_t zdat[32]{};
+            uLongf zlen = sizeof(zdat);
+            SS_CHECK(compress2(zdat, &zlen, raw_row, sizeof(raw_row), Z_DEFAULT_COMPRESSION) == Z_OK);
+            auto push_chunk = [&](const char* tag, const uint8_t* payload, size_t plen) {
+                const uint32_t len_be = static_cast<uint32_t>(plen);
+                png_1x1.push_back((len_be >> 24) & 0xFF); png_1x1.push_back((len_be >> 16) & 0xFF);
+                png_1x1.push_back((len_be >> 8) & 0xFF); png_1x1.push_back(len_be & 0xFF);
+                const size_t crc_start = png_1x1.size();
+                png_1x1.insert(png_1x1.end(), tag, tag + 4);
+                if (plen) png_1x1.insert(png_1x1.end(), payload, payload + plen);
+                const uint32_t crc = static_cast<uint32_t>(crc32(0L, png_1x1.data() + crc_start, static_cast<uInt>(4 + plen)));
+                png_1x1.push_back((crc >> 24) & 0xFF); png_1x1.push_back((crc >> 16) & 0xFF);
+                png_1x1.push_back((crc >> 8) & 0xFF); png_1x1.push_back(crc & 0xFF);
+            };
+            const uint8_t sig[8] = {137, 80, 78, 71, 13, 10, 26, 10};
+            png_1x1.insert(png_1x1.end(), sig, sig + 8);
+            push_chunk("IHDR", ihdr, sizeof(ihdr));
+            push_chunk("IDAT", zdat, zlen);
+            push_chunk("IEND", nullptr, 0);
+        }
+        auto write_le16 = [](std::vector<uint8_t>& b, uint16_t v) {
+            b.push_back(v & 0xFF); b.push_back((v >> 8) & 0xFF);
+        };
+        auto write_le32 = [](std::vector<uint8_t>& b, uint32_t v) {
+            b.push_back(v & 0xFF); b.push_back((v >> 8) & 0xFF);
+            b.push_back((v >> 16) & 0xFF); b.push_back((v >> 24) & 0xFF);
+        };
+        std::vector<uint8_t> zip_bytes;
+        struct ZipRec { std::string name; uint32_t off; uint32_t sz; uint32_t crc; };
+        std::vector<ZipRec> recs;
+        const char* names[2] = {
+            "assets/minecraft/textures/blocks/stone.png",
+            "assets/minecraft/textures/items/diamond_sword.png",
+        };
+        const uint32_t pcrc = static_cast<uint32_t>(crc32(0L, png_1x1.data(), static_cast<uInt>(png_1x1.size())));
+        const uint32_t psz = static_cast<uint32_t>(png_1x1.size());
+        for (const char* nm : names) {
+            const uint32_t off = static_cast<uint32_t>(zip_bytes.size());
+            const uint16_t nlen = static_cast<uint16_t>(std::strlen(nm));
+            write_le32(zip_bytes, 0x04034B50u);
+            write_le16(zip_bytes, 20); write_le16(zip_bytes, 0); write_le16(zip_bytes, 0);
+            write_le16(zip_bytes, 0); write_le16(zip_bytes, 0);
+            write_le32(zip_bytes, pcrc); write_le32(zip_bytes, psz); write_le32(zip_bytes, psz);
+            write_le16(zip_bytes, nlen); write_le16(zip_bytes, 0);
+            zip_bytes.insert(zip_bytes.end(), nm, nm + nlen);
+            zip_bytes.insert(zip_bytes.end(), png_1x1.begin(), png_1x1.end());
+            recs.push_back({nm, off, psz, pcrc});
+        }
+        const uint32_t cd_off = static_cast<uint32_t>(zip_bytes.size());
+        for (const auto& rc : recs) {
+            const uint16_t nlen = static_cast<uint16_t>(rc.name.size());
+            write_le32(zip_bytes, 0x02014B50u);
+            write_le16(zip_bytes, 20); write_le16(zip_bytes, 20); write_le16(zip_bytes, 0); write_le16(zip_bytes, 0);
+            write_le16(zip_bytes, 0); write_le16(zip_bytes, 0);
+            write_le32(zip_bytes, rc.crc); write_le32(zip_bytes, rc.sz); write_le32(zip_bytes, rc.sz);
+            write_le16(zip_bytes, nlen); write_le16(zip_bytes, 0); write_le16(zip_bytes, 0);
+            write_le16(zip_bytes, 0); write_le16(zip_bytes, 0); write_le32(zip_bytes, 0);
+            write_le32(zip_bytes, rc.off);
+            zip_bytes.insert(zip_bytes.end(), rc.name.begin(), rc.name.end());
+        }
+        const uint32_t cd_sz = static_cast<uint32_t>(zip_bytes.size()) - cd_off;
+        write_le32(zip_bytes, 0x06054B50u);
+        write_le16(zip_bytes, 0); write_le16(zip_bytes, 0);
+        write_le16(zip_bytes, 2); write_le16(zip_bytes, 2);
+        write_le32(zip_bytes, cd_sz); write_le32(zip_bytes, cd_off);
+        write_le16(zip_bytes, 0);
+
+        const std::string zip_path = tmp_packs + "/OneCraft-1.8.zip";
+        SS_CHECK(ss::atomic_write_file(zip_path, zip_bytes.data(), zip_bytes.size()));
+
+        ss::BlockPalette pal1, pal2;
+        pal1.load_from_local_packs(tmp_packs, "", true);
+        pal2.load_from_local_packs(tmp_packs, "", true);
+        SS_CHECK(pal1.loaded_pack_textures == 1 && pal2.loaded_pack_textures == 1);
+        SS_CHECK(pal1.color_for_state(1 << 4) == pal2.color_for_state(1 << 4));
+
+        ss::ItemTextureAtlas ia1, ia2;
+        ia1.load(tmp_packs, "");
+        ia2.load(tmp_packs, "");
+        SS_CHECK(ia1.loaded_pack_icons == 2 && ia2.loaded_pack_icons == 2);
+        SS_CHECK(ia1.pixels == ia2.pixels);
+        const ss::IconUV uv1 = ia1.lookup(276, 0);
+        const ss::IconUV uv2 = ia2.lookup(276, 0);
+        SS_CHECK(!uv2.tint_fallback && uv1.u0 == uv2.u0 && uv1.v0 == uv2.v0);
+
+        unlink(zip_path.c_str());
+        unlink((tmp_cache + "/slippersteve/palette_v2.bin").c_str());
+        unlink((tmp_cache + "/slippersteve/item_atlas_v2.bin").c_str());
+        rmdir((tmp_cache + "/slippersteve").c_str());
+        rmdir(tmp_cache.c_str());
+        rmdir(tmp_packs.c_str());
+        rmdir(tmp_root.c_str());
+        if (old_xdg) setenv("XDG_CACHE_HOME", saved_xdg.c_str(), 1);
+        else unsetenv("XDG_CACHE_HOME");
+    }
 
     std::printf("[PASS] test_hud_state_and_audio\n");
 }

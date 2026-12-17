@@ -46,6 +46,8 @@ public:
     void click_inventory_slot(int16_t slot, int8_t button, int8_t mode);
     void queue_left_click(uint64_t now_ns_val);
     void queue_right_click(uint64_t now_ns_val);
+    void queue_left_release();
+    void queue_right_release();
     void clear_pending_clicks();
     RaycastResult perform_left_click(
         uint64_t now_ns_val, const Config& cfg, ChunkWorld& world,
@@ -149,6 +151,17 @@ private:
     void push_chat_line(const std::string& line);
     void sync_entity_hud_meta();
     bool start_digging_block(const RaycastResult& hit, ChunkWorld& world);
+    void predict_block_change(ChunkWorld& world, int32_t x, int32_t y, int32_t z, uint16_t new_state);
+    void reconcile_block_packet(int32_t id, const uint8_t* data, size_t size);
+
+    struct PendingBlockEdit {
+        int32_t x = 0;
+        int32_t y = 0;
+        int32_t z = 0;
+        uint16_t prev_state = 0;
+        uint16_t pred_state = 0;
+        uint64_t tick = 0;
+    };
 
     NetClient net_;
     bool active_ = false;
@@ -165,6 +178,9 @@ private:
     uint64_t tick_accum_ns_ = 0;
     int pending_lmb_clicks_ = 0;
     int pending_rmb_clicks_ = 0;
+    bool pending_lmb_release_ = false;
+    bool pending_rmb_release_ = false;
+    std::vector<PendingBlockEdit> pending_block_edits_;
 
     std::vector<IncomingPacket> rx_scratch_;
     std::vector<std::string> tab_matches_;
