@@ -154,7 +154,7 @@ RaycastResult GameSession::perform_left_click(uint64_t now_ns_val, const Config&
         }
     } else if (hit.kind == RaycastResult::Kind::BLOCK) {
         net_.send_packet(p47::build_player_digging(0, hit.bx, hit.by, hit.bz, hit.face));
-        const uint16_t bid = world.get_block(hit.bx, hit.by, hit.bz) >> 4;
+        const uint16_t bid = world.get_block_state(hit.bx, hit.by, hit.bz) >> 4;
         if (gamemode == 1 || bid == 31 || bid == 50 || bid == 171) {
             net_.send_packet(p47::build_player_digging(2, hit.bx, hit.by, hit.bz, hit.face));
         }

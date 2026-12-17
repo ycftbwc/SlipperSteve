@@ -105,7 +105,7 @@ bool raycast_world_block(
     std::vector<AABB> boxes;
     double cur_t = 0.0;
     for (int iter = 0; iter < 64 && cur_t <= max_dist; ++iter) {
-        const uint16_t st = world.get_block(bx, by, bz);
+        const uint16_t st = world.get_block_state(bx, by, bz);
         const uint16_t bid = st >> 4;
         if (bid != 0 && !(bid >= 8 && bid <= 11)) {
             boxes.clear();
@@ -175,7 +175,7 @@ RaycastResult raycast_combat(
         if (e.kind != Entity::Kind::PLAYER && e.kind != Entity::Kind::MOB) continue;
 
         // Vanilla 1.8.9 getCollisionBorderSize() adds +0.1f expansion on every face
-        const AABB box = expand_aabb(e.bounding_box(), 0.1, 0.1, 0.1);
+        const AABB box = e.bounding_box().expand(0.1, 0.1, 0.1);
         double ht = 0.0;
         int8_t hf = 1;
         if (intersect_ray_aabb(eye.x, eye.y, eye.z, dir.x, dir.y, dir.z, box, best_e_dist, ht, hf)) {
