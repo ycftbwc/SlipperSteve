@@ -101,6 +101,8 @@ public:
     void set_ui_open(bool open) { ui_open_ = open; }
     void lock_pointer();
     void unlock_pointer();
+    void request_auto_lock();
+    void request_close() { should_close_ = true; }
 
     // Public callbacks accessed by static Wayland listener trampolines
     void handle_registry_global(wl_registry* reg, uint32_t name, const char* iface, uint32_t ver);
@@ -121,6 +123,8 @@ public:
     void handle_pointer_axis_discrete(uint32_t axis, int32_t discrete);
     void handle_pointer_frame();
     void handle_relative_motion(double dx_unaccel, double dy_unaccel);
+    void handle_pointer_locked();
+    void handle_pointer_unlocked();
 
 private:
     wl_display* display_ = nullptr;
@@ -159,6 +163,8 @@ private:
     bool should_close_ = false;
     bool interactive_lock_enabled_ = false;
     bool pointer_locked_ = false;
+    bool pointer_inside_ = false;
+    bool user_paused_unlock_ = false;
     bool chat_open_ = false;
     bool ui_open_ = false;
     bool resized_pending_ = false;

@@ -217,12 +217,17 @@ int main(int argc, char** argv) {
     const uint64_t t_launch_start = ss::now_ns();
 
     ss::Config cfg;
-    if (!ss::parse_cli(argc, argv, cfg)) {
+    const ss::CliParseStatus cli_st = ss::parse_cli(argc, argv, cfg);
+    if (cli_st == ss::CliParseStatus::Help) {
         return 0;
     }
+    if (cli_st == ss::CliParseStatus::Error) {
+        return 1;
+    }
 
-    bool online_mode = !cfg.connect_host.empty();
-    const bool streaming_mode = !cfg.benchmark && (online_mode || cfg.start_menu);
+    const bool streaming_mode = (!cfg.connect_host.empty() || cfg.start_menu);
+    const bool offline_bench = cfg.benchmark && !streaming_mode;
+    bool online_mode = !cfg.connect_host.empty() && !cfg.start_menu;
     ss::ArenaBuildResult arena;
     ss::BlockPalette palette;
     ss::ItemTextureAtlas item_atlas;
@@ -239,6 +244,21 @@ int main(int argc, char** argv) {
     const size_t servers_dat_count = servers.size();
     if (servers.empty()) {
         servers.push_back({"Local Mock 1.8.9", "127.0.0.1", 25565});
+    }
+    int initial_switcher_sel = 0;
+    if (cfg.start_menu && !cfg.connect_host.empty()) {
+        bool found_entry = false;
+        for (size_t si = 0; si < servers.size(); ++si) {
+            if (servers[si].host == cfg.connect_host && servers[si].port == cfg.connect_port) {
+                initial_switcher_sel = static_cast<int>(si);
+                found_entry = true;
+                break;
+            }
+        }
+        if (!found_entry) {
+            servers.insert(servers.begin(), ss::ServerEntry{cfg.connect_host, cfg.connect_host, cfg.connect_port});
+            initial_switcher_sel = 0;
+        }
     }
 
     ss::WaylandWindow window;
@@ -269,7 +289,7 @@ int main(int argc, char** argv) {
     }
 
     ss::SoundCueEngine audio;
-    const bool audio_ready = !cfg.benchmark && audio.init(cfg.enable_audio);
+    const bool audio_ready = !offline_bench && audio.init(cfg.enable_audio);
 
     uint64_t static_quads = arena.quads.size();
     if (!streaming_mode) {
@@ -309,8 +329,13 @@ int main(int argc, char** argv) {
     ss::GameSession session;
     std::vector<ss::ChunkWorld::DirtySnapshot> dirty_snaps;
     std::vector<ss::CompletedMesh> done_meshes;
-    bool switcher_open = (cfg.start_menu && !online_mode);
-    int switcher_sel = 0;
+    bool switcher_open = cfg.start_menu;
+    int switcher_sel = initial_switcher_sel;
+    bool prev_spawned = false;
+    uint64_t prev_join_count = 0;
+    uint64_t prev_respawn_count = 0;
+    uint8_t prev_container_wid = 0;
+    bool prev_suppress_world_input = switcher_open;
 
     if (streaming_mode) {
         mesher.start(&palette, 2);
@@ -333,7 +358,10 @@ int main(int argc, char** argv) {
         cfg.connect_port = port;
         online_mode = true;
         switcher_open = false;
+        prev_spawned = false;
         window.set_ui_open(false);
+        window.set_chat_open(false);
+        window.request_auto_lock();
         mesher.clear_queues();
         world.clear();
         renderer.clear_sections();
@@ -344,7 +372,7 @@ int main(int argc, char** argv) {
     ss::Vec3 eye{0.0f, 70.0f, -28.0f};
     float yaw_deg = 0.0f;
     float pitch_deg = 10.0f;
-    if (cfg.benchmark && !online_mode) {
+    if (offline_bench) {
         eval_bench_camera(0.0, eye, yaw_deg, pitch_deg);
     }
 
@@ -404,7 +432,6 @@ int main(int argc, char** argv) {
     const uint64_t auto_walk_ns = static_cast<uint64_t>(cfg.auto_walk_seconds * 1e9);
     int auto_menu_stage = 0;
     int auto_combat_stage = 0;
-    uint8_t prev_container_wid = 0;
 
     while (!window.should_close()) {
         const uint64_t t_frame_start = ss::now_ns();
@@ -546,10 +573,30 @@ int main(int argc, char** argv) {
                 audio.play(ss::SoundCue::Hurt);
             }
 
+            const bool spawned_now = session.has_spawned;
+            const uint64_t joins_now = session.join_count;
+            const uint64_t respawns_now = session.respawn_count;
             if (session.inv.container_window_id != 0 && prev_container_wid == 0) {
                 window.set_ui_open(true);
                 window.unlock_pointer();
+            } else if (session.inv.container_window_id == 0 && prev_container_wid != 0) {
+                if (!switcher_open && !session.inv.any_window_open() && !session.is_chat_open()) {
+                    window.set_ui_open(false);
+                    window.request_auto_lock();
+                }
             }
+            if ((!prev_spawned && spawned_now) ||
+                (joins_now != prev_join_count) ||
+                (respawns_now != prev_respawn_count)) {
+                if (!switcher_open && !session.inv.any_window_open() && !session.is_chat_open()) {
+                    window.set_ui_open(false);
+                    window.set_chat_open(false);
+                    window.request_auto_lock();
+                }
+            }
+            prev_spawned = spawned_now;
+            prev_join_count = joins_now;
+            prev_respawn_count = respawns_now;
             prev_container_wid = session.inv.container_window_id;
         }
 
@@ -557,7 +604,7 @@ int main(int argc, char** argv) {
             break;
         }
 
-        if (cfg.benchmark && !online_mode) {
+        if (offline_bench) {
             const uint64_t since_start = t_frame_start - t_loop_start;
             if (since_start >= warmup_ns + bench_ns) {
                 break;
@@ -587,6 +634,7 @@ int main(int argc, char** argv) {
                 if (switcher_open) {
                     if (ev.evdev_code == KEY_ESC || ev.evdev_code == KEY_F6) {
                         if (online_mode) switcher_open = false;
+                        else if (ev.evdev_code == KEY_ESC) window.request_close();
                     } else if (ev.evdev_code == KEY_UP && !servers.empty()) {
                         switcher_sel = (switcher_sel + static_cast<int>(servers.size()) - 1) % static_cast<int>(servers.size());
                     } else if (ev.evdev_code == KEY_DOWN && !servers.empty()) {
@@ -638,7 +686,7 @@ int main(int argc, char** argv) {
                     continue;
                 }
 
-                if (ev.evdev_code == KEY_F6) {
+                if (ev.evdev_code == KEY_F6 && streaming_mode) {
                     switcher_open = !switcher_open;
                     if (switcher_open) window.unlock_pointer();
                     continue;
@@ -739,7 +787,13 @@ int main(int argc, char** argv) {
 
             const bool modal_ui_open = switcher_open || (online_mode && session.inv.any_window_open());
             window.set_ui_open(modal_ui_open);
-            const bool suppress_world_input = modal_ui_open || (online_mode && session.is_chat_open());
+            const bool chat_is_open = online_mode && session.is_chat_open();
+            window.set_chat_open(chat_is_open);
+            const bool suppress_world_input = modal_ui_open || chat_is_open;
+            if (prev_suppress_world_input && !suppress_world_input) {
+                window.request_auto_lock();
+            }
+            prev_suppress_world_input = suppress_world_input;
 
             if (!suppress_world_input) {
                 double raw_dx = 0.0, raw_dy = 0.0;
@@ -810,7 +864,7 @@ int main(int argc, char** argv) {
                 eye, yaw_deg, pitch_deg, hb, he, session.entity_id, world, session.entities);
         }
 
-        const bool draw_hud = (!cfg.benchmark || cfg.show_hud_in_bench || online_mode || switcher_open);
+        const bool draw_hud = (!offline_bench || cfg.show_hud_in_bench || online_mode || switcher_open);
         if (draw_hud) {
             hud.begin_frame();
             if (!switcher_open && !(online_mode && session.inv.any_window_open())) {
@@ -886,14 +940,16 @@ int main(int argc, char** argv) {
                         draw_key_box(hud, kx,         ky + 68.0f, 82.0f, 16.0f, window.is_key_down(KEY_SPACE), "SPACE");
                     }
 
-                    // Worn armor display (left column)
-                    float ay = cfg.show_keystrokes ? 122.0f : 32.0f;
-                    for (int s = 5; s <= 8; ++s) {
-                        const ss::ItemStack& ast = session.inv.player_slots[static_cast<size_t>(s)];
-                        if (!ast.empty()) {
-                            hud.push_rect(8.0f, ay, 34.0f, 34.0f, 0x88101010u);
-                            draw_item_tile(hud, item_atlas, 8.0f, ay, 34.0f, ast);
-                            ay += 36.0f;
+                    // Worn armor display (left column, hidden by default; opt-in via --armor-hud)
+                    if (cfg.show_armor_hud) {
+                        float ay = cfg.show_keystrokes ? 122.0f : 32.0f;
+                        for (int s = 5; s <= 8; ++s) {
+                            const ss::ItemStack& ast = session.inv.player_slots[static_cast<size_t>(s)];
+                            if (!ast.empty()) {
+                                hud.push_rect(8.0f, ay, 34.0f, 34.0f, 0x88101010u);
+                                draw_item_tile(hud, item_atlas, 8.0f, ay, 34.0f, ast);
+                                ay += 36.0f;
+                            }
                         }
                     }
 
@@ -1008,17 +1064,19 @@ int main(int argc, char** argv) {
 
                 // Bottom-center 9-slot Hotbar + Health/Armor/Food bars
                 if (cfg.show_pvp_hud && session.gamemode != 1 && session.gamemode != 3) {
-                    const int armor_pts = total_armor_points(session.inv);
                     const float bar_y = hb_y - 18.0f;
                     const float bar_w = 148.0f;
                     const float hp_frac = std::clamp(session.health / 20.0f, 0.0f, 1.0f);
                     const float fd_frac = std::clamp(static_cast<float>(session.food) / 20.0f, 0.0f, 1.0f);
                     hud.push_rect(hb_x, bar_y, bar_w, 10.0f, 0xAA101010u);
                     hud.push_rect(hb_x + 1.0f, bar_y + 1.0f, (bar_w - 2.0f) * hp_frac, 8.0f, 0xFF3333E5u);
-                    if (armor_pts > 0) {
-                        const float ar_y = bar_y - 11.0f;
-                        hud.push_rect(hb_x, ar_y, bar_w, 9.0f, 0xAA101010u);
-                        hud.push_rect(hb_x + 1.0f, ar_y + 1.0f, (bar_w - 2.0f) * (static_cast<float>(armor_pts) / 20.0f), 7.0f, 0xFFFFCC99u);
+                    if (cfg.show_armor_hud) {
+                        const int armor_pts = total_armor_points(session.inv);
+                        if (armor_pts > 0) {
+                            const float ar_y = bar_y - 11.0f;
+                            hud.push_rect(hb_x, ar_y, bar_w, 9.0f, 0xAA101010u);
+                            hud.push_rect(hb_x + 1.0f, ar_y + 1.0f, (bar_w - 2.0f) * (static_cast<float>(armor_pts) / 20.0f), 7.0f, 0xFFFFCC99u);
+                        }
                     }
                     const float fx = hb_x + hb_w - bar_w;
                     hud.push_rect(fx, bar_y, bar_w, 10.0f, 0xAA101010u);
@@ -1095,15 +1153,23 @@ int main(int argc, char** argv) {
                 hud.push_rect(sw_x, sw_y, sw_w, sw_h, 0xEE141820u);
                 hud.push_text(sw_x + 14.0f, sw_y + 14.0f, 1.0f, 0xFFFFCC88u, "Server Switcher");
                 const size_t vis_n = std::min<size_t>(servers.size(), 9u);
+                const float mx = window.cursor_x();
+                const float my = window.cursor_y();
                 for (size_t i = 0; i < vis_n; ++i) {
                     const float ry = sw_y + 42.0f + static_cast<float>(i) * 28.0f;
                     const bool sel = (static_cast<int>(i) == switcher_sel);
-                    hud.push_rect(sw_x + 12.0f, ry, sw_w - 24.0f, 24.0f, sel ? 0xEE2B4870u : 0xCC1E2430u);
+                    const bool hov = (mx >= sw_x + 12.0f && mx <= sw_x + sw_w - 12.0f &&
+                                      my >= ry && my <= ry + 24.0f);
+                    const uint32_t bg = sel ? 0xEE2B4870u : (hov ? 0xDD25344Cu : 0xCC1E2430u);
+                    hud.push_rect(sw_x + 12.0f, ry, sw_w - 24.0f, 24.0f, bg);
                     char row_txt[160];
                     std::snprintf(row_txt, sizeof(row_txt), "%zu. %-24.24s  %s:%u",
                                   i + 1, servers[i].name.c_str(), servers[i].host.c_str(), servers[i].port);
-                    hud.push_text(sw_x + 20.0f, ry + 8.0f, 1.0f, sel ? 0xFFFFFFFFu : 0xFFCCCCCCu, row_txt);
+                    hud.push_text(sw_x + 20.0f, ry + 8.0f, 1.0f, (sel || hov) ? 0xFFFFFFFFu : 0xFFCCCCCCu, row_txt);
                 }
+            }
+            if (!offline_bench && !window.is_pointer_locked()) {
+                hud.push_cursor(window.cursor_x(), window.cursor_y());
             }
             hud.end_and_draw(window.width(), window.height());
         }
@@ -1125,7 +1191,7 @@ int main(int argc, char** argv) {
             const double sec = static_cast<double>(t_frame_end - t_last_report) * 1e-9;
             live_fps = static_cast<double>(report_frames) / sec;
             live_gpu_ms = static_cast<double>(rm.gpu_elapsed_ns) * 1e-6;
-            if (!cfg.benchmark) {
+            if (!offline_bench) {
                 const double rss_mib = static_cast<double>(ss::read_rss_kib()) / 1024.0;
                 std::printf("[live] %.1f FPS | chunks=%zu quads=%llu vis=%u | gpu=%.3f ms | RSS=%.1f MiB\n",
                             live_fps, world.chunk_count(),

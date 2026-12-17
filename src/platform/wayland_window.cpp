@@ -110,6 +110,14 @@ void rel_motion(void* data, zwp_relative_pointer_v1*, uint32_t, uint32_t,
 }
 const zwp_relative_pointer_v1_listener kRelPtrListener = {rel_motion};
 
+void ptr_locked(void* data, zwp_locked_pointer_v1*) {
+    static_cast<WaylandWindow*>(data)->handle_pointer_locked();
+}
+void ptr_unlocked(void* data, zwp_locked_pointer_v1*) {
+    static_cast<WaylandWindow*>(data)->handle_pointer_unlocked();
+}
+const zwp_locked_pointer_v1_listener kLockedPtrListener = {ptr_locked, ptr_unlocked};
+
 bool has_extension(const char* ext_list, const char* target) {
     if (!ext_list || !target) return false;
     const size_t tlen = std::strlen(target);
@@ -203,6 +211,8 @@ void WaylandWindow::handle_xdg_surface_configure(uint32_t) {
         pending_width_ = 0;
         pending_height_ = 0;
     }
+    cursor_x_ = std::clamp(cursor_x_, 0.0f, static_cast<float>(std::max(1u, fb_width_) - 1u));
+    cursor_y_ = std::clamp(cursor_y_, 0.0f, static_cast<float>(std::max(1u, fb_height_) - 1u));
 }
 
 void WaylandWindow::handle_xdg_toplevel_close() {
@@ -257,7 +267,8 @@ void WaylandWindow::handle_keyboard_key(uint32_t key, uint32_t state) {
     key_events_.push_back(ev);
 
     if (pressed && key == KEY_ESC && !chat_open_ && !ui_open_) {
-        if (pointer_locked_) {
+        if (pointer_locked_ || locked_ptr_) {
+            user_paused_unlock_ = true;
             unlock_pointer();
         } else {
             should_close_ = true;
@@ -285,14 +296,19 @@ bool WaylandWindow::is_mouse_button_down(uint32_t button) const {
 
 void WaylandWindow::handle_pointer_enter(uint32_t serial, double sx, double sy) {
     last_pointer_serial_ = serial;
+    pointer_inside_ = true;
     cursor_x_ = static_cast<float>(sx);
     cursor_y_ = static_cast<float>(sy);
-    if (pointer_locked_ && pointer_) {
+    if (pointer_) {
         wl_pointer_set_cursor(pointer_, serial, nullptr, 0, 0);
+    }
+    if (interactive_lock_enabled_ && !chat_open_ && !ui_open_ && !user_paused_unlock_ && !locked_ptr_) {
+        lock_pointer();
     }
 }
 
 void WaylandWindow::handle_pointer_leave() {
+    pointer_inside_ = false;
     std::memset(mouse_down_, 0, sizeof(mouse_down_));
 }
 
@@ -310,6 +326,7 @@ void WaylandWindow::handle_pointer_button(uint32_t serial, uint32_t button, uint
     }
     if (interactive_lock_enabled_ && !chat_open_ && !ui_open_ && !pointer_locked_ &&
         button == BTN_LEFT && pressed) {
+        user_paused_unlock_ = false;
         lock_pointer();
         return;
     }
@@ -347,22 +364,49 @@ void WaylandWindow::handle_relative_motion(double dx_unaccel, double dy_unaccel)
     }
 }
 
-void WaylandWindow::lock_pointer() {
-    if (pointer_locked_ || !pointer_ || !surface_ || !ptr_constraints_) return;
-    locked_ptr_ = zwp_pointer_constraints_v1_lock_pointer(
-        ptr_constraints_, surface_, pointer_, nullptr, ZWP_POINTER_CONSTRAINTS_V1_LIFETIME_PERSISTENT);
-    if (locked_ptr_) {
-        pointer_locked_ = true;
+void WaylandWindow::handle_pointer_locked() {
+    pointer_locked_ = true;
+    if (pointer_ && last_pointer_serial_ != 0) {
         wl_pointer_set_cursor(pointer_, last_pointer_serial_, nullptr, 0, 0);
     }
 }
 
-void WaylandWindow::unlock_pointer() {
+void WaylandWindow::handle_pointer_unlocked() {
+    pointer_locked_ = false;
+}
+
+void WaylandWindow::lock_pointer() {
+    if (locked_ptr_ || !pointer_ || !surface_ || !ptr_constraints_) return;
+    locked_ptr_ = zwp_pointer_constraints_v1_lock_pointer(
+        ptr_constraints_, surface_, pointer_, nullptr, ZWP_POINTER_CONSTRAINTS_V1_LIFETIME_PERSISTENT);
     if (locked_ptr_) {
+        zwp_locked_pointer_v1_add_listener(locked_ptr_, &kLockedPtrListener, this);
+        pointer_locked_ = true;
+        if (last_pointer_serial_ != 0) {
+            wl_pointer_set_cursor(pointer_, last_pointer_serial_, nullptr, 0, 0);
+        }
+    }
+}
+
+void WaylandWindow::unlock_pointer() {
+    cursor_x_ = static_cast<float>(fb_width_) * 0.5f;
+    cursor_y_ = static_cast<float>(fb_height_) * 0.5f;
+    if (locked_ptr_) {
+        zwp_locked_pointer_v1_set_cursor_position_hint(
+            locked_ptr_,
+            wl_fixed_from_double(static_cast<double>(cursor_x_)),
+            wl_fixed_from_double(static_cast<double>(cursor_y_)));
         zwp_locked_pointer_v1_destroy(locked_ptr_);
         locked_ptr_ = nullptr;
     }
     pointer_locked_ = false;
+}
+
+void WaylandWindow::request_auto_lock() {
+    user_paused_unlock_ = false;
+    if (interactive_lock_enabled_ && !chat_open_ && !ui_open_ && !locked_ptr_) {
+        lock_pointer();
+    }
 }
 
 bool WaylandWindow::create(const Config& cfg) {
@@ -372,7 +416,12 @@ bool WaylandWindow::create(const Config& cfg) {
 
     fb_width_ = cfg.width;
     fb_height_ = cfg.height;
-    interactive_lock_enabled_ = !cfg.benchmark;
+    cursor_x_ = static_cast<float>(fb_width_) * 0.5f;
+    cursor_y_ = static_cast<float>(fb_height_) * 0.5f;
+    interactive_lock_enabled_ = !(cfg.benchmark && cfg.connect_host.empty() && !cfg.start_menu);
+    ui_open_ = cfg.start_menu;
+    user_paused_unlock_ = false;
+    pointer_inside_ = false;
 
     xkb_ctx_ = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
     if (!xkb_ctx_) {
@@ -515,7 +564,7 @@ bool WaylandWindow::create(const Config& cfg) {
 
     eglSwapInterval(egl_display_, cfg.vsync ? 1 : 0);
 
-    if (interactive_lock_enabled_ && pointer_) {
+    if (interactive_lock_enabled_ && !ui_open_ && !chat_open_ && pointer_) {
         lock_pointer();
     }
 

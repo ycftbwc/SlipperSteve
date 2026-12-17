@@ -26,6 +26,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <initializer_list>
+#include <string>
 #include <vector>
 #include <zlib.h>
 
@@ -144,6 +146,46 @@ void test_config_and_bench() {
     SS_CHECK(ss::is_valid_username(u));
     SS_CHECK(!ss::is_valid_username("ab"));
     SS_CHECK(!ss::is_valid_username("bad-name"));
+
+    auto run_cli = [](std::initializer_list<const char*> args, ss::Config& out) -> ss::CliParseStatus {
+        std::vector<std::string> storage;
+        storage.reserve(args.size());
+        for (const char* a : args) storage.emplace_back(a);
+        std::vector<char*> argv;
+        argv.reserve(storage.size());
+        for (std::string& s : storage) argv.push_back(s.data());
+        return ss::parse_cli(static_cast<int>(argv.size()), argv.data(), out);
+    };
+
+    {
+        ss::Config c1;
+        SS_CHECK(run_cli({"slippersteve", "--menu", "--windowed", "--fov=90", "--no-audio",
+                          "--hit-delay-fix", "--no-armor-hud"}, c1) == ss::CliParseStatus::Ok);
+        SS_CHECK(c1.start_menu && !c1.fullscreen && std::abs(c1.fov_deg - 90.0f) < 1e-4f);
+        SS_CHECK(!c1.enable_audio && c1.hit_delay_fix && !c1.show_armor_hud);
+    }
+    {
+        ss::Config c2;
+        SS_CHECK(run_cli({"slippersteve", "--connect=play.pika-network.net", "--port", "25566",
+                          "--user=TestUser", "--toggle-sprint"}, c2) == ss::CliParseStatus::Ok);
+        SS_CHECK(c2.connect_host == "play.pika-network.net" && c2.connect_port == 25566);
+        SS_CHECK(c2.username == "TestUser" && c2.always_sprint);
+    }
+    {
+        ss::Config c3;
+        SS_CHECK(run_cli({"slippersteve", "connect", "127.0.0.1:25599", "--no-vsync",
+                          "--no-keystrokes", "--no-scoreboard", "--armor-hud"}, c3) == ss::CliParseStatus::Ok);
+        SS_CHECK(c3.connect_host == "127.0.0.1" && c3.connect_port == 25599);
+        SS_CHECK(!c3.vsync && !c3.show_keystrokes && !c3.show_scoreboard && c3.show_armor_hud);
+    }
+    {
+        ss::Config ce1;
+        SS_CHECK(run_cli({"slippersteve", "--connect", "--windowed"}, ce1) == ss::CliParseStatus::Error);
+        ss::Config ce2;
+        SS_CHECK(run_cli({"slippersteve", "--unknown-xyz"}, ce2) == ss::CliParseStatus::Error);
+        ss::Config ch;
+        SS_CHECK(run_cli({"slippersteve", "--help"}, ch) == ss::CliParseStatus::Help);
+    }
 
     double dyaw = 0.0, dpitch = 0.0;
     ss::quantize_vanilla_mouse(10.0, -5.0, 1.0f, dyaw, dpitch);
@@ -274,7 +316,20 @@ void test_png_and_palette() {
     SS_CHECK(pal.kind_for_state(0) == ss::BLK_KIND_AIR);
     SS_CHECK(pal.kind_for_state(1 << 4) == ss::BLK_KIND_OPAQUE);
     SS_CHECK(pal.kind_for_state(95 << 4) == ss::BLK_KIND_TRANSLUCENT);
-    SS_CHECK(pal.kind_for_state(31 << 4) == ss::BLK_KIND_AIR);  // tallgrass removed
+    SS_CHECK(pal.kind_for_state(31 << 4) == ss::BLK_KIND_AIR);          // tallgrass removed
+    SS_CHECK(pal.kind_for_state((171 << 4) | 14) == ss::BLK_KIND_AIR); // carpet culled
+    SS_CHECK(pal.kind_for_state(50 << 4) == ss::BLK_KIND_AIR);          // torch culled
+    SS_CHECK(pal.kind_for_state(176 << 4) == ss::BLK_KIND_AIR);         // standing banner culled
+    SS_CHECK(pal.kind_for_state(177 << 4) == ss::BLK_KIND_AIR);         // wall banner culled
+    SS_CHECK(pal.kind_for_state(140 << 4) == ss::BLK_KIND_AIR);         // flower pot culled
+    SS_CHECK(pal.kind_for_state(144 << 4) == ss::BLK_KIND_AIR);         // skull culled
+    SS_CHECK(pal.kind_for_state(93 << 4) == ss::BLK_KIND_AIR);          // repeater culled
+    SS_CHECK(pal.kind_for_state(111 << 4) == ss::BLK_KIND_AIR);         // waterlily culled
+    SS_CHECK(pal.kind_for_state((78 << 4) | 0) == ss::BLK_KIND_AIR);    // 0-layer snow culled
+    SS_CHECK(pal.kind_for_state((78 << 4) | 2) == ss::BLK_KIND_OPAQUE); // 2-layer snow visible
+    SS_CHECK(pal.kind_for_state((107 << 4) | 4) == ss::BLK_KIND_AIR);   // open gate culled
+    SS_CHECK(pal.kind_for_state((107 << 4) | 0) == ss::BLK_KIND_OPAQUE);// closed gate visible
+    SS_CHECK(pal.kind_for_state(65 << 4) == ss::BLK_KIND_TRANSLUCENT);  // ladder translucent
     pal.init_defaults(false);
     SS_CHECK(pal.kind_for_state(31 << 4) == ss::BLK_KIND_OPAQUE);
 
@@ -780,7 +835,8 @@ void test_hud_state_and_audio() {
     SS_CHECK(uv_un.tint_fallback);
 
     ss::Config ux_cfg;
-    SS_CHECK(ux_cfg.always_sprint && !ux_cfg.show_keystrokes && !ux_cfg.show_scoreboard && !ux_cfg.scoreboard_numbers);
+    SS_CHECK(ux_cfg.always_sprint && !ux_cfg.show_keystrokes && !ux_cfg.show_armor_hud &&
+             !ux_cfg.show_scoreboard && !ux_cfg.scoreboard_numbers);
 
     std::printf("[PASS] test_hud_state_and_audio\n");
 }

@@ -37,6 +37,7 @@ struct Config {
     bool disable_glthread = false;              // A/B tunable via --no-glthread
     bool enable_audio = true;                  // Q3: hit/block sound cues via --no-audio toggle
     bool show_pvp_hud = true;                  // PvP HUD widgets toggle via --no-pvp-hud
+    bool show_armor_hud = false;               // Worn armor HUD/bar disabled by default (--armor-hud to enable)
     bool show_keystrokes = false;              // Disabled by default (--keystrokes to enable)
     bool show_scoreboard = false;              // Disabled by default (--scoreboard or F7 to enable)
     bool scoreboard_numbers = false;           // Disabled by default (--scoreboard-numbers to show)
@@ -106,196 +107,262 @@ inline bool is_valid_username(const std::string& name) {
     return true;
 }
 
-inline bool parse_cli(int argc, char** argv, Config& cfg) {
+enum class CliParseStatus {
+    Ok,
+    Help,
+    Error,
+};
+
+inline CliParseStatus parse_cli(int argc, char** argv, Config& cfg) {
     if (cfg.username.empty()) {
         cfg.username = generate_random_username();
     }
+
+    struct BoolFlag {
+        const char* name;
+        bool Config::* member;
+        bool value;
+    };
+    static constexpr BoolFlag kBoolFlags[] = {
+        {"--menu", &Config::start_menu, true},
+        {"--no-menu", &Config::start_menu, false},
+        {"--armor-hud", &Config::show_armor_hud, true},
+        {"--no-armor-hud", &Config::show_armor_hud, false},
+        {"--keystrokes", &Config::show_keystrokes, true},
+        {"--no-keystrokes", &Config::show_keystrokes, false},
+        {"--scoreboard", &Config::show_scoreboard, true},
+        {"--no-scoreboard", &Config::show_scoreboard, false},
+        {"--scoreboard-numbers", &Config::scoreboard_numbers, true},
+        {"--no-scoreboard-numbers", &Config::scoreboard_numbers, false},
+        {"--always-sprint", &Config::always_sprint, true},
+        {"--toggle-sprint", &Config::always_sprint, true},
+        {"--no-always-sprint", &Config::always_sprint, false},
+        {"--no-toggle-sprint", &Config::always_sprint, false},
+        {"--vsync", &Config::vsync, true},
+        {"--no-vsync", &Config::vsync, false},
+        {"--fullscreen", &Config::fullscreen, true},
+        {"--no-fullscreen", &Config::fullscreen, false},
+        {"--windowed", &Config::fullscreen, false},
+        {"--tearing", &Config::tearing, true},
+        {"--no-tearing", &Config::tearing, false},
+        {"--glthread", &Config::disable_glthread, false},
+        {"--no-glthread", &Config::disable_glthread, true},
+        {"--hit-delay-fix", &Config::hit_delay_fix, true},
+        {"--no-hit-delay-fix", &Config::hit_delay_fix, false},
+        {"--item-scroller", &Config::item_scroller, true},
+        {"--no-item-scroller", &Config::item_scroller, false},
+        {"--blobbies", &Config::blobbies, true},
+        {"--no-blobbies", &Config::blobbies, false},
+        {"--audio", &Config::enable_audio, true},
+        {"--no-audio", &Config::enable_audio, false},
+        {"--pvp-hud", &Config::show_pvp_hud, true},
+        {"--no-pvp-hud", &Config::show_pvp_hud, false},
+        {"--no-hud", &Config::show_pvp_hud, false},
+        {"--occlusion", &Config::occlusion_culling, true},
+        {"--no-occlusion", &Config::occlusion_culling, false},
+        {"--benchmark", &Config::benchmark, true},
+        {"--auto-menu-test", &Config::auto_menu_test, true},
+        {"--auto-combat", &Config::auto_combat_test, true},
+        {"--hud", &Config::show_hud_in_bench, true},
+        {"--json", &Config::json_output, true},
+    };
+
+    bool port_overridden = false;
     for (int i = 1; i < argc; ++i) {
-        const char* a = argv[i];
-        auto need_val = [&](const char* flag) -> const char* {
+        const char* raw_a = argv[i];
+        const char* eq = (std::strncmp(raw_a, "--", 2) == 0) ? std::strchr(raw_a, '=') : nullptr;
+        const std::string key = eq
+            ? std::string(raw_a, static_cast<size_t>(eq - raw_a))
+            : std::string(raw_a);
+        const char* eq_val = eq ? (eq + 1) : nullptr;
+
+        auto need_val = [&](const char* flag_name, bool allow_leading_dash = false) -> const char* {
+            if (eq_val != nullptr) {
+                if (eq_val[0] == '\0') {
+                    std::fprintf(stderr, "Missing value for %s\n", flag_name);
+                    return nullptr;
+                }
+                return eq_val;
+            }
             if (i + 1 >= argc) {
-                std::fprintf(stderr, "Missing value for %s\n", flag);
+                std::fprintf(stderr, "Missing value for %s\n", flag_name);
                 return nullptr;
             }
-            return argv[++i];
+            const char* v = argv[i + 1];
+            if (!allow_leading_dash && v[0] == '-') {
+                std::fprintf(stderr, "Missing value for %s (got flag '%s')\n", flag_name, v);
+                return nullptr;
+            }
+            ++i;
+            return v;
         };
-        if (std::strcmp(a, "--help") == 0 || std::strcmp(a, "-h") == 0) {
+        auto reject_eq = [&]() -> bool {
+            if (eq_val != nullptr) {
+                std::fprintf(stderr, "Flag '%s' does not take a value ('%s')\n", key.c_str(), eq_val);
+                return true;
+            }
+            return false;
+        };
+
+        if (key == "--help" || key == "-h") {
+            if (reject_eq()) return CliParseStatus::Error;
             std::printf(
-                "SlipperSteve (Milestone 1)\n"
-                "Usage: slippersteve [options]\n"
-                "  --benchmark           Run deterministic PvP arena benchmark\n"
-                "  --seconds N           Benchmark duration in seconds (default 5.0)\n"
-                "  --warmup N            Benchmark warmup seconds (default 0.5)\n"
-                "  --chunks N            Chunk radius (0=empty bare benchmark, default 8)\n"
-                "  --render-scale F      Internal render scale 0.25..1.0 (default 1.0)\n"
-                "  --windowed            Start windowed instead of fullscreen\n"
-                "  --fullscreen          Start fullscreen (default)\n"
-                "  --width W --height H  Window/framebuffer dimensions (default 1024x768)\n"
-                "  --vsync               Enable VSync (swap interval 1)\n"
-                "  --tearing             Enable Wayland async tearing hint (default)\n"
-                "  --no-tearing          Disable Wayland async tearing hint\n"
-                "  --no-glthread         Force mesa_glthread=false before EGL init\n"
-                "  --user NAME           Set offline username (default random Slipper_xxxxxx)\n"
-                "  --fov DEG             Set static FOV in degrees (default 89.0)\n"
-                "  --sens F              Set mouse sensitivity 0.0..1.0 (default 1.0)\n"
+                "SlipperSteve (1.8.9 Native PvP Client)\n"
+                "Usage: slippersteve [options] (both --flag VAL and --flag=VAL supported)\n"
+                "  --connect HOST[:PORT]   Connect to a 1.8.9 server (--server, -c, connect)\n"
+                "  --port PORT             Override server port 1..65535 (-p)\n"
+                "  --menu / --no-menu      Open servers.dat switcher overlay on startup\n"
+                "  --user NAME             Set offline username (--username, -u; default random)\n"
+                "  --windowed/--fullscreen Window mode (default fullscreen)\n"
+                "  --width W --height H    Window/framebuffer dimensions (default 1024x768)\n"
+                "  --render-scale F        Internal render scale 0.25..1.0 (default 1.0)\n"
+                "  --chunks N              Chunk radius 0..16 (--render-distance, default 8)\n"
+                "  --fov DEG               Static FOV in degrees (default 89.0)\n"
+                "  --sens F                Mouse sensitivity 0.0..2.0 (--sensitivity, default 1.0)\n"
+                "  --vsync / --no-vsync    Enable or disable VSync\n"
+                "  --tearing / --no-tearing Wayland async tearing hint (default on)\n"
+                "  --glthread / --no-glthread Toggle mesa_glthread before EGL init\n"
                 "  --hit-delay-fix         Enable 1.7-style hit delay fix (default off)\n"
                 "  --item-scroller-ticks N ItemScroller C0E ticks/click (default 1)\n"
                 "  --no-item-scroller      Disable Shift+Drag ItemScroller\n"
-                "  --connect HOST[:PORT]   Connect to a 1.8.9 server (offline login)\n"
-                "  --menu                  Open servers.dat switcher overlay on startup\n"
-                "  --servers-dat PATH      Path to servers.dat NBT file\n"
-                "  --cmd STRING            Send chat/command after joining (repeatable)\n"
-                "  --auto-quit N           Exit cleanly after N seconds\n"
-                "  --auto-walk N         Run automated walk/sprint/jump/sneak test for N sec\n"
-                "  --auto-menu-test        Run automated Compass->S2D->Click menu switch test\n"
-                "  --auto-combat           Run automated aim->C0A->C02->S1A combat test\n"
+                "  --armor-hud             Show worn armor icons/bar (default off)\n"
+                "  --keystrokes            Show WASD/LMB/RMB/SPACE keystrokes HUD (default off)\n"
+                "  --scoreboard            Show compact scoreboard sidebar (default off, F7)\n"
+                "  --scoreboard-numbers    Show numeric scores on scoreboard sidebar\n"
+                "  --always-sprint         Start with ToggleSprint ON (default; --toggle-sprint, F)\n"
+                "  --no-always-sprint      Start with ToggleSprint OFF (--no-toggle-sprint)\n"
+                "  --no-pvp-hud / --no-hud Disable HUD info/CPS bars\n"
                 "  --no-blobbies           Disable Blobbies smooth silhouette styling\n"
                 "  --no-audio              Disable hit/crit/hurt/block audio cues\n"
-                "  --no-pvp-hud            Disable HUD info/armor/CPS bars\n"
-                "  --keystrokes            Show WASD/LMB/RMB/SPACE keystrokes HUD\n"
-                "  --scoreboard            Show right-side scoreboard sidebar (default off, F7)\n"
-                "  --scoreboard-numbers    Show numeric scores on scoreboard sidebar\n"
-                "  --always-sprint         Start with ToggleSprint ON (default)\n"
-                "  --no-always-sprint      Start with ToggleSprint OFF (press F to toggle)\n"
+                "  --servers-dat PATH      Path to servers.dat NBT file\n"
                 "  --pack-dir PATH         Directory with local resource packs\n"
-                "  --jar-path PATH       Path to local 1.8.9 client jar\n"
-                "  --no-occlusion        Disable section BFS occlusion culling\n"
-                "  --hud                 Draw HUD during --benchmark\n"
-                "  --json                Print JSON benchmark line\n");
-            return false;
-        } else if (std::strcmp(a, "--benchmark") == 0) {
-            cfg.benchmark = true;
-        } else if (std::strcmp(a, "--seconds") == 0) {
-            const char* v = need_val(a);
-            if (!v) return false;
+                "  --jar-path PATH         Path to local 1.8.9 client jar\n"
+                "  --no-occlusion          Disable section BFS occlusion culling\n"
+                "  --cmd STRING            Send chat/command after joining (repeatable)\n"
+                "  --auto-quit N           Exit cleanly after N seconds\n"
+                "  --auto-walk N           Automated walk/sprint/jump test for N sec\n"
+                "  --auto-menu-test        Automated Compass->S2D->Click menu switch test\n"
+                "  --auto-combat           Automated aim->C0A->C02->S1A combat test\n"
+                "  --benchmark             Run deterministic PvP arena benchmark\n"
+                "  --seconds N / --warmup N Benchmark duration/warmup (default 5.0 / 0.5)\n"
+                "  --hud / --json          Draw HUD in --benchmark / print JSON summary\n");
+            return CliParseStatus::Help;
+        }
+
+        bool matched_bool = false;
+        for (const BoolFlag& bf : kBoolFlags) {
+            if (key == bf.name) {
+                if (reject_eq()) return CliParseStatus::Error;
+                cfg.*(bf.member) = bf.value;
+                matched_bool = true;
+                break;
+            }
+        }
+        if (matched_bool) continue;
+
+        if (key == "--seconds") {
+            const char* v = need_val(key.c_str());
+            if (!v) return CliParseStatus::Error;
             cfg.bench_seconds = std::max(0.2, std::strtod(v, nullptr));
-        } else if (std::strcmp(a, "--warmup") == 0) {
-            const char* v = need_val(a);
-            if (!v) return false;
+        } else if (key == "--warmup") {
+            const char* v = need_val(key.c_str());
+            if (!v) return CliParseStatus::Error;
             cfg.bench_warmup_seconds = std::max(0.0, std::strtod(v, nullptr));
-        } else if (std::strcmp(a, "--chunks") == 0) {
-            const char* v = need_val(a);
-            if (!v) return false;
+        } else if (key == "--chunks" || key == "--render-distance") {
+            const char* v = need_val(key.c_str());
+            if (!v) return CliParseStatus::Error;
             cfg.render_distance = std::clamp(static_cast<int>(std::strtol(v, nullptr, 10)), 0, 16);
-        } else if (std::strcmp(a, "--render-scale") == 0) {
-            const char* v = need_val(a);
-            if (!v) return false;
+        } else if (key == "--render-scale") {
+            const char* v = need_val(key.c_str());
+            if (!v) return CliParseStatus::Error;
             cfg.render_scale = std::clamp(static_cast<float>(std::strtod(v, nullptr)), 0.25f, 1.0f);
-        } else if (std::strcmp(a, "--windowed") == 0) {
-            cfg.fullscreen = false;
-        } else if (std::strcmp(a, "--fullscreen") == 0) {
-            cfg.fullscreen = true;
-        } else if (std::strcmp(a, "--width") == 0) {
-            const char* v = need_val(a);
-            if (!v) return false;
+        } else if (key == "--width") {
+            const char* v = need_val(key.c_str());
+            if (!v) return CliParseStatus::Error;
             cfg.width = std::max(320u, static_cast<uint32_t>(std::strtoul(v, nullptr, 10)));
-        } else if (std::strcmp(a, "--height") == 0) {
-            const char* v = need_val(a);
-            if (!v) return false;
+        } else if (key == "--height") {
+            const char* v = need_val(key.c_str());
+            if (!v) return CliParseStatus::Error;
             cfg.height = std::max(240u, static_cast<uint32_t>(std::strtoul(v, nullptr, 10)));
-        } else if (std::strcmp(a, "--vsync") == 0) {
-            cfg.vsync = true;
-        } else if (std::strcmp(a, "--tearing") == 0) {
-            cfg.tearing = true;
-        } else if (std::strcmp(a, "--no-tearing") == 0) {
-            cfg.tearing = false;
-        } else if (std::strcmp(a, "--no-glthread") == 0) {
-            cfg.disable_glthread = true;
-        } else if (std::strcmp(a, "--user") == 0) {
-            const char* v = need_val(a);
-            if (!v) return false;
+        } else if (key == "--user" || key == "--username" || key == "-u") {
+            const char* v = need_val(key.c_str());
+            if (!v) return CliParseStatus::Error;
             if (!is_valid_username(v)) {
                 std::fprintf(stderr, "Invalid username '%s' (must be 3..16 chars [A-Za-z0-9_])\n", v);
-                return false;
+                return CliParseStatus::Error;
             }
             cfg.username = v;
-        } else if (std::strcmp(a, "--fov") == 0) {
-            const char* v = need_val(a);
-            if (!v) return false;
+        } else if (key == "--fov") {
+            const char* v = need_val(key.c_str());
+            if (!v) return CliParseStatus::Error;
             cfg.fov_deg = std::clamp(static_cast<float>(std::strtod(v, nullptr)), 30.0f, 130.0f);
-        } else if (std::strcmp(a, "--sens") == 0) {
-            const char* v = need_val(a);
-            if (!v) return false;
+        } else if (key == "--sens" || key == "--sensitivity") {
+            const char* v = need_val(key.c_str());
+            if (!v) return CliParseStatus::Error;
             cfg.mouse_sensitivity = std::clamp(static_cast<float>(std::strtod(v, nullptr)), 0.0f, 2.0f);
-        } else if (std::strcmp(a, "--hit-delay-fix") == 0) {
-            cfg.hit_delay_fix = true;
-        } else if (std::strcmp(a, "--item-scroller-ticks") == 0) {
-            const char* v = need_val(a);
-            if (!v) return false;
+        } else if (key == "--item-scroller-ticks") {
+            const char* v = need_val(key.c_str());
+            if (!v) return CliParseStatus::Error;
             cfg.item_scroller_ticks_per_click = std::clamp(static_cast<int>(std::strtol(v, nullptr, 10)), 1, 20);
-        } else if (std::strcmp(a, "--no-item-scroller") == 0) {
-            cfg.item_scroller = false;
-        } else if (std::strcmp(a, "--menu") == 0) {
-            cfg.start_menu = true;
-        } else if (std::strcmp(a, "--auto-menu-test") == 0) {
-            cfg.auto_menu_test = true;
-        } else if (std::strcmp(a, "--auto-combat") == 0) {
-            cfg.auto_combat_test = true;
-        } else if (std::strcmp(a, "--no-blobbies") == 0) {
-            cfg.blobbies = false;
-        } else if (std::strcmp(a, "--no-audio") == 0) {
-            cfg.enable_audio = false;
-        } else if (std::strcmp(a, "--no-pvp-hud") == 0) {
-            cfg.show_pvp_hud = false;
-        } else if (std::strcmp(a, "--keystrokes") == 0) {
-            cfg.show_keystrokes = true;
-        } else if (std::strcmp(a, "--scoreboard") == 0) {
-            cfg.show_scoreboard = true;
-        } else if (std::strcmp(a, "--scoreboard-numbers") == 0) {
-            cfg.scoreboard_numbers = true;
-        } else if (std::strcmp(a, "--always-sprint") == 0) {
-            cfg.always_sprint = true;
-        } else if (std::strcmp(a, "--no-always-sprint") == 0) {
-            cfg.always_sprint = false;
-        } else if (std::strcmp(a, "--servers-dat") == 0) {
-            const char* v = need_val(a);
-            if (!v) return false;
+        } else if (key == "--servers-dat") {
+            const char* v = need_val(key.c_str(), true);
+            if (!v) return CliParseStatus::Error;
             cfg.servers_dat_path = v;
-        } else if (std::strcmp(a, "--connect") == 0) {
-            const char* v = need_val(a);
-            if (!v) return false;
+        } else if (key == "--connect" || key == "--server" || key == "-c" || key == "connect") {
+            const char* v = need_val(key.c_str(), false);
+            if (!v) return CliParseStatus::Error;
             std::string s(v);
             size_t colon = s.rfind(':');
             if (colon != std::string::npos && s.find(']') == std::string::npos) {
                 cfg.connect_host = s.substr(0, colon);
-                cfg.connect_port = static_cast<uint16_t>(std::strtoul(s.substr(colon + 1).c_str(), nullptr, 10));
-                if (cfg.connect_port == 0) cfg.connect_port = 25565;
+                const unsigned long p = std::strtoul(s.substr(colon + 1).c_str(), nullptr, 10);
+                if (p >= 1 && p <= 65535) {
+                    cfg.connect_port = static_cast<uint16_t>(p);
+                    port_overridden = true;
+                } else if (!port_overridden) {
+                    cfg.connect_port = 25565;
+                }
             } else {
                 cfg.connect_host = s;
-                cfg.connect_port = 25565;
+                if (!port_overridden) cfg.connect_port = 25565;
             }
-        } else if (std::strcmp(a, "--cmd") == 0) {
-            const char* v = need_val(a);
-            if (!v) return false;
+        } else if (key == "--port" || key == "-p") {
+            const char* v = need_val(key.c_str(), false);
+            if (!v) return CliParseStatus::Error;
+            char* end = nullptr;
+            const unsigned long p = std::strtoul(v, &end, 10);
+            if (end == v || *end != '\0' || p < 1 || p > 65535) {
+                std::fprintf(stderr, "Invalid port '%s' (must be 1..65535)\n", v);
+                return CliParseStatus::Error;
+            }
+            cfg.connect_port = static_cast<uint16_t>(p);
+            port_overridden = true;
+        } else if (key == "--cmd") {
+            const char* v = need_val(key.c_str(), true);
+            if (!v) return CliParseStatus::Error;
             cfg.auto_cmds.emplace_back(v);
-        } else if (std::strcmp(a, "--auto-quit") == 0) {
-            const char* v = need_val(a);
-            if (!v) return false;
+        } else if (key == "--auto-quit") {
+            const char* v = need_val(key.c_str());
+            if (!v) return CliParseStatus::Error;
             cfg.auto_quit_seconds = std::max(0.1, std::strtod(v, nullptr));
-        } else if (std::strcmp(a, "--auto-walk") == 0) {
-            const char* v = need_val(a);
-            if (!v) return false;
+        } else if (key == "--auto-walk") {
+            const char* v = need_val(key.c_str());
+            if (!v) return CliParseStatus::Error;
             cfg.auto_walk_seconds = std::max(0.1, std::strtod(v, nullptr));
-        } else if (std::strcmp(a, "--pack-dir") == 0) {
-            const char* v = need_val(a);
-            if (!v) return false;
+        } else if (key == "--pack-dir") {
+            const char* v = need_val(key.c_str(), true);
+            if (!v) return CliParseStatus::Error;
             cfg.pack_dir = v;
-        } else if (std::strcmp(a, "--jar-path") == 0) {
-            const char* v = need_val(a);
-            if (!v) return false;
+        } else if (key == "--jar-path") {
+            const char* v = need_val(key.c_str(), true);
+            if (!v) return CliParseStatus::Error;
             cfg.jar_path = v;
-        } else if (std::strcmp(a, "--no-occlusion") == 0) {
-            cfg.occlusion_culling = false;
-        } else if (std::strcmp(a, "--hud") == 0) {
-            cfg.show_hud_in_bench = true;
-        } else if (std::strcmp(a, "--json") == 0) {
-            cfg.json_output = true;
         } else {
-            std::fprintf(stderr, "Unknown argument: %s\n", a);
-            return false;
+            std::fprintf(stderr, "Unknown argument: %s (run with --help for options)\n", raw_a);
+            return CliParseStatus::Error;
         }
     }
-    return true;
+    return CliParseStatus::Ok;
 }
 
 }  // namespace ss

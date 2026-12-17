@@ -2,6 +2,7 @@
 #include "render/gl_loader.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 
@@ -338,6 +339,48 @@ void HudRenderer::push_crosshair(uint32_t win_w, uint32_t win_h, uint32_t rgba) 
     const float cy = static_cast<float>(win_h) * 0.5f;
     push_rect(cx - 5.0f, cy - 1.0f, 10.0f, 2.0f, rgba);
     push_rect(cx - 1.0f, cy - 5.0f, 2.0f, 10.0f, rgba);
+}
+
+void HudRenderer::push_cursor(float x, float y) {
+    static constexpr int kW = 12;
+    static constexpr int kH = 17;
+    static constexpr const char* kBmp[kH] = {
+        "#           ",
+        "##          ",
+        "#.#         ",
+        "#..#        ",
+        "#...#       ",
+        "#....#      ",
+        "#.....#     ",
+        "#......#    ",
+        "#.......#   ",
+        "#........#  ",
+        "#.....##### ",
+        "#..#..#     ",
+        "#.# #..#    ",
+        "##  #..#    ",
+        "#    #..#   ",
+        "     #..#   ",
+        "      ##    ",
+    };
+    const float bx = std::floor(x);
+    const float by = std::floor(y);
+    for (int r = 0; r < kH; ++r) {
+        int c = 0;
+        while (c < kW) {
+            const char ch = kBmp[r][c];
+            if (ch == ' ') {
+                ++c;
+                continue;
+            }
+            int c1 = c + 1;
+            while (c1 < kW && kBmp[r][c1] == ch) ++c1;
+            const uint32_t col = (ch == '#') ? 0xFF000000u : 0xFFFFFFFFu;
+            push_rect(bx + static_cast<float>(c), by + static_cast<float>(r),
+                      static_cast<float>(c1 - c), 1.0f, col);
+            c = c1;
+        }
+    }
 }
 
 void HudRenderer::end_and_draw(uint32_t win_w, uint32_t win_h) {

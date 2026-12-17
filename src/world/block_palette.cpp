@@ -83,14 +83,14 @@ void BlockPalette::init_defaults(bool remove_ground_foliage) {
         set_all_meta(id, rgba(145, 145, 145), BLK_KIND_OPAQUE);
     }
 
-    // Air & non-solid clutter
+    // Air, non-hitbox clutter, and paper-thin decoration blocks
     set_all_meta(0, 0u, BLK_KIND_AIR);
     set_all_meta(6, 0u, BLK_KIND_AIR);    // sapling
     set_all_meta(27, 0u, BLK_KIND_AIR);   // golden_rail
     set_all_meta(28, 0u, BLK_KIND_AIR);   // detector_rail
     set_all_meta(30, rgba(220, 220, 220, 150), BLK_KIND_TRANSLUCENT);  // web
     set_all_meta(36, 0u, BLK_KIND_AIR);   // piston_extension
-    set_all_meta(50, rgba(255, 220, 90), BLK_KIND_OPAQUE);   // torch
+    set_all_meta(50, 0u, BLK_KIND_AIR);   // torch (no hitbox)
     set_all_meta(51, rgba(255, 120, 20, 180), BLK_KIND_TRANSLUCENT);  // fire
     set_all_meta(55, 0u, BLK_KIND_AIR);   // redstone_wire
     set_all_meta(63, 0u, BLK_KIND_AIR);   // standing_sign
@@ -103,19 +103,30 @@ void BlockPalette::init_defaults(bool remove_ground_foliage) {
     set_all_meta(76, 0u, BLK_KIND_AIR);   // redstone_torch
     set_all_meta(77, 0u, BLK_KIND_AIR);   // stone_button
     set_all_meta(90, rgba(160, 60, 240, 160), BLK_KIND_TRANSLUCENT);  // portal
-    set_all_meta(119, rgba(12, 12, 24), BLK_KIND_OPAQUE);  // end_portal
+    set_all_meta(93, 0u, BLK_KIND_AIR);   // unpowered_repeater
+    set_all_meta(94, 0u, BLK_KIND_AIR);   // powered_repeater
+    set_all_meta(111, 0u, BLK_KIND_AIR);  // waterlily (flat decoration)
+    set_all_meta(119, 0u, BLK_KIND_AIR);  // end_portal (no hitbox)
+    set_all_meta(127, 0u, BLK_KIND_AIR);  // cocoa
     set_all_meta(131, 0u, BLK_KIND_AIR);  // tripwire_hook
     set_all_meta(132, 0u, BLK_KIND_AIR);  // tripwire
+    set_all_meta(140, 0u, BLK_KIND_AIR);  // flower_pot (no hitbox)
     set_all_meta(143, 0u, BLK_KIND_AIR);  // wooden_button
+    set_all_meta(144, 0u, BLK_KIND_AIR);  // skull
     set_all_meta(147, 0u, BLK_KIND_AIR);  // light_weighted_pressure_plate
     set_all_meta(148, 0u, BLK_KIND_AIR);  // heavy_weighted_pressure_plate
+    set_all_meta(149, 0u, BLK_KIND_AIR);  // unpowered_comparator
+    set_all_meta(150, 0u, BLK_KIND_AIR);  // powered_comparator
     set_all_meta(157, 0u, BLK_KIND_AIR);  // activator_rail
     set_all_meta(166, 0u, BLK_KIND_AIR);  // barrier
+    set_all_meta(171, 0u, BLK_KIND_AIR);  // carpet (flat 1/16 decoration)
+    set_all_meta(176, 0u, BLK_KIND_AIR);  // standing_banner (no hitbox)
+    set_all_meta(177, 0u, BLK_KIND_AIR);  // wall_banner (no hitbox)
 
     // Ground foliage (respects user's Patcher remove_ground_foliage=true)
     const uint8_t fol_kind = remove_ground_foliage ? BLK_KIND_AIR : BLK_KIND_OPAQUE;
     const uint32_t fol_col = remove_ground_foliage ? 0u : rgba(82, 150, 62);
-    for (int id : {31, 32, 37, 38, 39, 40, 59, 83, 104, 105, 106, 111, 115, 141, 142, 175}) {
+    for (int id : {31, 32, 37, 38, 39, 40, 59, 83, 104, 105, 106, 115, 141, 142, 175}) {
         set_all_meta(id, fol_col, fol_kind);
     }
 
@@ -176,10 +187,13 @@ void BlockPalette::init_defaults(bool remove_ground_foliage) {
     set_all_meta(61, rgba(108, 108, 108)); // furnace
     set_all_meta(62, rgba(128, 104, 88));  // lit_furnace
     set_all_meta(64, rgba(146, 112, 66));  // wooden_door
-    set_all_meta(65, rgba(158, 128, 82));  // ladder
+    set_all_meta(65, rgba(158, 128, 82, 150), BLK_KIND_TRANSLUCENT);  // ladder
     set_all_meta(67, rgba(112, 112, 112)); // stone_stairs
     set_all_meta(71, rgba(206, 210, 214)); // iron_door
-    set_all_meta(78, rgba(242, 248, 250)); // snow_layer
+    for (int m = 0; m < 16; ++m) {
+        if ((m & 7) == 0) set_meta(78, m, 0u, BLK_KIND_AIR);          // 0-layer snow (no hitbox)
+        else              set_meta(78, m, rgba(242, 248, 250), BLK_KIND_OPAQUE);
+    }
     set_all_meta(79, rgba(138, 178, 245, 145), BLK_KIND_TRANSLUCENT); // ice
     set_all_meta(80, rgba(242, 248, 250)); // snow
     set_all_meta(81, rgba(42, 128, 48));   // cactus
@@ -192,7 +206,23 @@ void BlockPalette::init_defaults(bool remove_ground_foliage) {
     set_all_meta(91, rgba(232, 160, 48));  // lit_pumpkin
     set_all_meta(98, rgba(122, 122, 124)); // stonebrick
     set_all_meta(102, rgba(200, 232, 242, 95), BLK_KIND_TRANSLUCENT); // glass_pane
-    set_all_meta(107, rgba(162, 130, 78)); // fence_gate
+    struct WoodVariant { int id; uint8_t wood_idx; };
+    static constexpr WoodVariant kFenceGates[6] = {
+        {107, 0}, {183, 1}, {184, 2}, {185, 3}, {186, 5}, {187, 4},
+    };
+    for (const WoodVariant& fg : kFenceGates) {
+        for (int m = 0; m < 16; ++m) {
+            if ((m & 4) != 0) set_meta(fg.id, m, 0u, BLK_KIND_AIR);  // open fence gate has no hitbox
+            else              set_meta(fg.id, m, kWoodColors[fg.wood_idx], BLK_KIND_OPAQUE);
+        }
+    }
+    static constexpr WoodVariant kWoodExtras[10] = {
+        {188, 1}, {189, 2}, {190, 3}, {191, 5}, {192, 4},  // wood fences
+        {193, 1}, {194, 2}, {195, 3}, {196, 4}, {197, 5},  // wood doors
+    };
+    for (const WoodVariant& we : kWoodExtras) {
+        set_all_meta(we.id, kWoodColors[we.wood_idx]);
+    }
     set_all_meta(108, rgba(152, 78, 62));  // brick_stairs
     set_all_meta(109, rgba(122, 122, 124));// stone_brick_stairs
     set_all_meta(110, rgba(110, 96, 116)); // mycelium
@@ -228,7 +258,6 @@ void BlockPalette::init_defaults(bool remove_ground_foliage) {
 
     for (int m = 0; m < 16; ++m) {
         set_meta(35, m, kDyeColors[m], BLK_KIND_OPAQUE);   // wool
-        set_meta(171, m, kDyeColors[m], BLK_KIND_OPAQUE);  // carpet
         set_meta(159, m, kClayColors[m], BLK_KIND_OPAQUE); // stained_hardened_clay
         const uint32_t dc = kDyeColors[m];
         const uint32_t tc = (dc & 0x00FFFFFFu) | (135u << 24);
@@ -361,7 +390,6 @@ void BlockPalette::load_from_local_packs(const std::string& pack_dir, const std:
     for (int m = 0; m < 16; ++m) {
         std::string wtex = std::string("wool_colored_") + kDyeTextureSuffix[m];
         apply_meta(35, m, wtex.c_str(), true);
-        apply_meta(171, m, wtex.c_str(), true);
         std::string ctex = std::string("hardened_clay_stained_") + kDyeTextureSuffix[m];
         apply_meta(159, m, ctex.c_str(), true);
         std::string gtex = std::string("glass_") + kDyeTextureSuffix[m];
