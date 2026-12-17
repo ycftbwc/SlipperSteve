@@ -15,6 +15,10 @@ float mc_angle_deg(int8_t raw) {
     return static_cast<float>(static_cast<uint8_t>(raw)) * (360.0f / 256.0f);
 }
 
+float mc_pitch_deg(int8_t raw) {
+    return static_cast<float>(raw) * (360.0f / 256.0f);
+}
+
 void mob_dimensions(uint8_t type, float& hw, float& h) {
     switch (type) {
         case 50: hw = 0.3f; h = 1.7f; break;   // Creeper
@@ -155,7 +159,7 @@ bool EntityManager::handle_packet(int32_t id, const uint8_t* data, size_t size) 
             e.prev_yaw = e.yaw;
             e.head_yaw = e.yaw;
             e.prev_head_yaw = e.head_yaw;
-            e.pitch = mc_angle_deg(pitch_b);
+            e.pitch = mc_pitch_deg(pitch_b);
             e.half_width = 0.3f;
             e.height = 1.8f;
             e.equipment_id[0] = (cur_item > 0) ? cur_item : -1;
@@ -183,7 +187,7 @@ bool EntityManager::handle_packet(int32_t id, const uint8_t* data, size_t size) 
             init_entity_fixed_pos(e, x, y, z);
             e.yaw = mc_angle_deg(yaw_b);
             e.prev_yaw = e.yaw;
-            e.pitch = mc_angle_deg(pitch_b);
+            e.pitch = mc_pitch_deg(pitch_b);
             e.head_yaw = mc_angle_deg(head_b);
             e.prev_head_yaw = e.head_yaw;
             mob_dimensions(type, e.half_width, e.height);
@@ -207,7 +211,7 @@ bool EntityManager::handle_packet(int32_t id, const uint8_t* data, size_t size) 
             e.prev_yaw = e.yaw;
             e.head_yaw = e.yaw;
             e.prev_head_yaw = e.head_yaw;
-            e.pitch = mc_angle_deg(pitch_b);
+            e.pitch = mc_pitch_deg(pitch_b);
             if (type == 2) {
                 e.kind = Entity::Kind::ITEM;
                 e.half_width = 0.125f;
@@ -265,7 +269,7 @@ bool EntityManager::handle_packet(int32_t id, const uint8_t* data, size_t size) 
             if (r.read_varint(eid) && r.read_i8(yb) && r.read_i8(pb) && r.read_bool(og)) {
                 if (auto it = entities.find(eid); it != entities.end()) {
                     it->second.yaw = mc_angle_deg(yb);
-                    it->second.pitch = mc_angle_deg(pb);
+                    it->second.pitch = mc_pitch_deg(pb);
                     it->second.on_ground = og;
                 }
             }
@@ -280,7 +284,7 @@ bool EntityManager::handle_packet(int32_t id, const uint8_t* data, size_t size) 
                 if (auto it = entities.find(eid); it != entities.end()) {
                     set_entity_target_fixed(it->second, it->second.srv_x + dx, it->second.srv_y + dy, it->second.srv_z + dz);
                     it->second.yaw = mc_angle_deg(yb);
-                    it->second.pitch = mc_angle_deg(pb);
+                    it->second.pitch = mc_pitch_deg(pb);
                     it->second.on_ground = og;
                 }
             }
@@ -305,7 +309,7 @@ bool EntityManager::handle_packet(int32_t id, const uint8_t* data, size_t size) 
                         set_entity_target_fixed(it->second, x, y, z);
                     }
                     it->second.yaw = mc_angle_deg(yb);
-                    it->second.pitch = mc_angle_deg(pb);
+                    it->second.pitch = mc_pitch_deg(pb);
                     it->second.on_ground = og;
                 }
             }

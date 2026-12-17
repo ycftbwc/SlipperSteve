@@ -147,12 +147,23 @@ public:
     uint64_t ticks_sent = 0;
 
 private:
+    struct PendingClick {
+        uint64_t time_ns = 0;
+        float yaw = 0.0f;
+        float pitch = 0.0f;
+        double alpha = 1.0;
+    };
+
     void handle_packet(const IncomingPacket& pkt, const Config& cfg);
     void push_chat_line(const std::string& line);
     void sync_entity_hud_meta();
     bool start_digging_block(const RaycastResult& hit, ChunkWorld& world);
     void predict_block_change(ChunkWorld& world, int32_t x, int32_t y, int32_t z, uint16_t new_state);
     void reconcile_block_packet(int32_t id, const uint8_t* data, size_t size);
+    RaycastResult perform_left_click_impl(
+        uint64_t now_ns_val, const Config& cfg, ChunkWorld& world,
+        bool record_cps, double override_alpha,
+        float snap_yaw, float snap_pitch, double snap_alpha, bool has_snap);
 
     struct PendingBlockEdit {
         int32_t x = 0;
@@ -176,7 +187,7 @@ private:
 
     uint64_t last_tick_update_ns_ = 0;
     uint64_t tick_accum_ns_ = 0;
-    int pending_lmb_clicks_ = 0;
+    std::deque<PendingClick> pending_lmb_clicks_;
     int pending_rmb_clicks_ = 0;
     bool pending_lmb_release_ = false;
     bool pending_rmb_release_ = false;

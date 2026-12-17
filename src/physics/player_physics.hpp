@@ -95,6 +95,8 @@ public:
     void reset_packet_tracker();
 
     float eye_height() const { return is_sneaking ? 1.54f : 1.62f; }
+    float last_reported_yaw() const { return last_reported_yaw_; }
+    float last_reported_pitch() const { return last_reported_pitch_; }
     AABB bounding_box() const {
         return {pos_x - kHalfWidth, pos_y, pos_z - kHalfWidth,
                 pos_x + kHalfWidth, pos_y + kHeight, pos_z + kHalfWidth};

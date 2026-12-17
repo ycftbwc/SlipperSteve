@@ -139,7 +139,20 @@ bool raycast_world_block(
                 return true;
             }
         } else if (bid != 0 && !(bid >= 8 && bid <= 11)) {
-            get_block_collision_boxes_fast(bx, by, bz, st, &world, boxes);
+            if (bid == 30u) {
+                boxes.clear();
+                boxes.push_back({static_cast<double>(bx), static_cast<double>(by), static_cast<double>(bz),
+                                 static_cast<double>(bx + 1), static_cast<double>(by + 1), static_cast<double>(bz + 1)});
+            } else if (bid == 65u) {
+                boxes.clear();
+                const uint16_t meta = st & 0xFu;
+                if (meta == 2u)      boxes.push_back({bx + 0.0,   by + 0.0, bz + 0.875, bx + 1.0,   by + 1.0, bz + 1.0});
+                else if (meta == 3u) boxes.push_back({bx + 0.0,   by + 0.0, bz + 0.0,   bx + 1.0,   by + 1.0, bz + 0.125});
+                else if (meta == 4u) boxes.push_back({bx + 0.875, by + 0.0, bz + 0.0,   bx + 1.0,   by + 1.0, bz + 1.0});
+                else                 boxes.push_back({bx + 0.0,   by + 0.0, bz + 0.0,   bx + 0.125, by + 1.0, bz + 1.0});
+            } else {
+                get_block_collision_boxes_fast(bx, by, bz, st, &world, boxes);
+            }
             double best_t = max_dist + 1.0;
             int8_t best_face = 1;
             bool hit = false;

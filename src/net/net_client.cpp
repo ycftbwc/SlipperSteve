@@ -96,6 +96,15 @@ void NetClient::send_packet(p47::RawPacket pkt) {
     wake_io();
 }
 
+void NetClient::send_packet_pair(p47::RawPacket a, p47::RawPacket b) {
+    {
+        std::lock_guard<std::mutex> lk(tx_mu_);
+        enqueue_tx_locked(a.id, a.data.data(), a.data.size());
+        enqueue_tx_locked(b.id, b.data.data(), b.data.size());
+    }
+    wake_io();
+}
+
 void NetClient::drain_incoming(std::vector<IncomingPacket>& out) {
     out.clear();
     std::lock_guard<std::mutex> lk(rx_mu_);

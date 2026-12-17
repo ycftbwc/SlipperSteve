@@ -48,7 +48,7 @@ void GameSession::start(const Config& cfg) {
     pending_block_cue = false;
     pending_hit_cue = false;
     pending_crit_cue = false;
-    pending_lmb_clicks_ = 0;
+    pending_lmb_clicks_.clear();
     pending_rmb_clicks_ = 0;
     pending_lmb_release_ = false;
     pending_rmb_release_ = false;
@@ -206,9 +206,10 @@ bool GameSession::start_digging_block(const RaycastResult& hit, ChunkWorld& worl
         return true;
     }
     abort_digging();
-    net_.send_packet(p47::build_animation());
+    net_.send_packet_pair(
+        p47::build_animation(),
+        p47::build_player_digging(0, hit.bx, hit.by, hit.bz, hit.face));
     ++swings_sent;
-    net_.send_packet(p47::build_player_digging(0, hit.bx, hit.by, hit.bz, hit.face));
     ++block_digs_sent;
 
     if (gamemode == 1) {
@@ -293,12 +294,14 @@ void GameSession::click_inventory_slot(int16_t slot, int8_t button, int8_t mode)
 
 void GameSession::queue_left_click(uint64_t now_ns_val) {
     combat.record_lmb(now_ns_val);
-    if (pending_lmb_clicks_ < 2) ++pending_lmb_clicks_;
+    if (pending_lmb_clicks_.size() < 4u) {
+        pending_lmb_clicks_.push_back({now_ns_val, physics.yaw, physics.pitch, tick_alpha()});
+    }
 }
 
 void GameSession::queue_right_click(uint64_t now_ns_val) {
     combat.record_rmb(now_ns_val);
-    if (pending_rmb_clicks_ < 2) ++pending_rmb_clicks_;
+    if (pending_rmb_clicks_ < 4) ++pending_rmb_clicks_;
 }
 
 void GameSession::queue_left_release() {
@@ -310,7 +313,7 @@ void GameSession::queue_right_release() {
 }
 
 void GameSession::clear_pending_clicks() {
-    pending_lmb_clicks_ = 0;
+    pending_lmb_clicks_.clear();
     pending_rmb_clicks_ = 0;
     pending_lmb_release_ = true;
     pending_rmb_release_ = true;
@@ -319,6 +322,15 @@ void GameSession::clear_pending_clicks() {
 RaycastResult GameSession::perform_left_click(
     uint64_t now_ns_val, const Config& cfg, ChunkWorld& world,
     bool record_cps, double override_alpha) {
+    return perform_left_click_impl(
+        now_ns_val, cfg, world, record_cps, override_alpha,
+        physics.yaw, physics.pitch, override_alpha, false);
+}
+
+RaycastResult GameSession::perform_left_click_impl(
+    uint64_t now_ns_val, const Config& cfg, ChunkWorld& world,
+    bool record_cps, double override_alpha,
+    float snap_yaw, float snap_pitch, double snap_alpha, bool has_snap) {
     if (record_cps) combat.record_lmb(now_ns_val);
     if (!active_ || !has_spawned || net_.stats().state != NetState::Play) return {};
     if (!combat.can_left_click(cfg.hit_delay_fix)) return {};
@@ -333,15 +345,42 @@ RaycastResult GameSession::perform_left_click(
     const Vec3 eye = interpolated_eye(alpha);
     const double reach_b = (gamemode == 1) ? 5.0 : 4.5;
     const double reach_e = (gamemode == 1) ? 4.5 : 3.0;
-    const RaycastResult hit = raycast_combat(
+    const RaycastResult primary = raycast_combat(
         eye, physics.yaw, physics.pitch, reach_b, reach_e, entity_id, world, entities, alpha);
+    RaycastResult hit = primary;
+
+    // Zero-drift click-time aim & Blobby interpolation reconciliation (strict <=3.0 reach)
+    if (hit.kind != RaycastResult::Kind::ENTITY && has_snap) {
+        const double ca = std::clamp(snap_alpha, 0.0, 1.0);
+        const Vec3 snap_eye = interpolated_eye(ca);
+        if (ca < 0.999) {
+            const RaycastResult r_alpha = raycast_combat(
+                snap_eye, physics.yaw, physics.pitch, reach_b, reach_e, entity_id, world, entities, ca);
+            if (r_alpha.kind == RaycastResult::Kind::ENTITY) hit = r_alpha;
+        }
+        if (hit.kind != RaycastResult::Kind::ENTITY &&
+            (snap_yaw != physics.yaw || snap_pitch != physics.pitch)) {
+            const RaycastResult r_snap = raycast_combat(
+                snap_eye, snap_yaw, snap_pitch, reach_b, reach_e, entity_id, world, entities, ca);
+            if (r_snap.kind == RaycastResult::Kind::ENTITY) hit = r_snap;
+        }
+        if (hit.kind != RaycastResult::Kind::ENTITY &&
+            (physics.last_reported_yaw() != physics.yaw ||
+             physics.last_reported_pitch() != physics.pitch)) {
+            const RaycastResult r_srv = raycast_combat(
+                snap_eye, physics.last_reported_yaw(), physics.last_reported_pitch(),
+                reach_b, reach_e, entity_id, world, entities, ca);
+            if (r_srv.kind == RaycastResult::Kind::ENTITY) hit = r_srv;
+        }
+    }
 
     if (hit.kind == RaycastResult::Kind::ENTITY) {
         abort_digging();
-        // Vanilla 1.8.9 order: ALWAYS emit C0A Animation BEFORE C02 UseEntity
-        net_.send_packet(p47::build_animation());
+        // Vanilla 1.8.9 order: ALWAYS emit C0A Animation BEFORE C02 UseEntity, flushed atomically
+        net_.send_packet_pair(
+            p47::build_animation(),
+            p47::build_use_entity_attack(hit.entity_id));
         ++swings_sent;
-        net_.send_packet(p47::build_use_entity_attack(hit.entity_id));
         ++attacks_sent;
         if (Entity* te = entities.find_mut(hit.entity_id); te && te->hurt_ticks == 0) {
             te->hurt_ticks = 10;
@@ -350,13 +389,15 @@ RaycastResult GameSession::perform_left_click(
         if (is_crit) pending_crit_cue = true;
         else pending_hit_cue = true;
         physics.on_attack_hit();
-    } else if (hit.kind == RaycastResult::Kind::BLOCK) {
-        start_digging_block(hit, world);
+    } else if (primary.kind == RaycastResult::Kind::BLOCK) {
+        start_digging_block(primary, world);
+        hit = primary;
     } else {
         abort_digging();
         net_.send_packet(p47::build_animation());
         ++swings_sent;
         combat.on_miss(cfg.hit_delay_fix);
+        hit = primary;
     }
     return hit;
 }
@@ -376,10 +417,13 @@ RaycastResult GameSession::perform_right_click(
         const Entity* ent = entities.find(hit.entity_id);
         if (ent) {
             const Vec3 ep = ent->interpolated_pos(alpha);
-            net_.send_packet(p47::build_use_entity_interact_at(
-                hit.entity_id, hit.hit_wx - ep.x, hit.hit_wy - ep.y, hit.hit_wz - ep.z));
+            net_.send_packet_pair(
+                p47::build_use_entity_interact_at(
+                    hit.entity_id, hit.hit_wx - ep.x, hit.hit_wy - ep.y, hit.hit_wz - ep.z),
+                p47::build_use_entity_interact(hit.entity_id));
+        } else {
+            net_.send_packet(p47::build_use_entity_interact(hit.entity_id));
         }
-        net_.send_packet(p47::build_use_entity_interact(hit.entity_id));
         if (!ent || ent->kind != Entity::Kind::PLAYER) {
             right_click_delay_ticks = 4;
             return hit;
@@ -401,9 +445,10 @@ RaycastResult GameSession::perform_right_click(
             const int8_t cx = static_cast<int8_t>(std::clamp(static_cast<int>(hit.hit_cx * 16.0f), 0, 16));
             const int8_t cy = static_cast<int8_t>(std::clamp(static_cast<int>(hit.hit_cy * 16.0f), 0, 16));
             const int8_t cz = static_cast<int8_t>(std::clamp(static_cast<int>(hit.hit_cz * 16.0f), 0, 16));
-            net_.send_packet(p47::build_block_placement(
-                hit.bx, hit.by, hit.bz, hit.face, hw.data(), hw.size(), cx, cy, cz));
-            net_.send_packet(p47::build_animation());
+            net_.send_packet_pair(
+                p47::build_block_placement(
+                    hit.bx, hit.by, hit.bz, hit.face, hw.data(), hw.size(), cx, cy, cz),
+                p47::build_animation());
             ++swings_sent;
             right_click_delay_ticks = 4;
             return hit;
@@ -443,9 +488,10 @@ RaycastResult GameSession::perform_right_click(
             const int8_t cx = static_cast<int8_t>(std::clamp(static_cast<int>(hit.hit_cx * 16.0f), 0, 16));
             const int8_t cy = static_cast<int8_t>(std::clamp(static_cast<int>(hit.hit_cy * 16.0f), 0, 16));
             const int8_t cz = static_cast<int8_t>(std::clamp(static_cast<int>(hit.hit_cz * 16.0f), 0, 16));
-            net_.send_packet(p47::build_block_placement(
-                hit.bx, hit.by, hit.bz, hit.face, hw.data(), hw.size(), cx, cy, cz));
-            net_.send_packet(p47::build_animation());
+            net_.send_packet_pair(
+                p47::build_block_placement(
+                    hit.bx, hit.by, hit.bz, hit.face, hw.data(), hw.size(), cx, cy, cz),
+                p47::build_animation());
             ++swings_sent;
             ++block_places_sent;
             right_click_delay_ticks = 4;
@@ -609,7 +655,7 @@ void GameSession::handle_packet(const IncomingPacket& pkt, const Config& cfg) {
             pending_block_cue = false;
             pending_hit_cue = false;
             pending_crit_cue = false;
-            pending_lmb_clicks_ = 0;
+            pending_lmb_clicks_.clear();
             pending_rmb_clicks_ = 0;
             pending_lmb_release_ = false;
             pending_rmb_release_ = false;
@@ -652,7 +698,7 @@ void GameSession::handle_packet(const IncomingPacket& pkt, const Config& cfg) {
             pending_block_cue = false;
             pending_hit_cue = false;
             pending_crit_cue = false;
-            pending_lmb_clicks_ = 0;
+            pending_lmb_clicks_.clear();
             pending_rmb_clicks_ = 0;
             pending_lmb_release_ = false;
             pending_rmb_release_ = false;
@@ -981,9 +1027,12 @@ void GameSession::update(uint64_t now_ns_val, const Config& cfg, const PlayerInp
             // Vanilla 1.8.9 runTick order: queued clicks -> held use/dig -> physics -> entities
             bool lmb_fired_this_tick = false;
             bool rmb_fired_this_tick = false;
-            if (world && pending_lmb_clicks_ > 0) {
-                --pending_lmb_clicks_;
-                perform_left_click(now_ns_val, cfg, *world, false, 1.0);
+            while (world && !pending_lmb_clicks_.empty()) {
+                const PendingClick click = pending_lmb_clicks_.front();
+                pending_lmb_clicks_.pop_front();
+                perform_left_click_impl(
+                    click.time_ns, cfg, *world, false, 1.0,
+                    click.yaw, click.pitch, click.alpha, true);
                 lmb_fired_this_tick = true;
             }
             if (world && pending_rmb_clicks_ > 0) {

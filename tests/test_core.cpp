@@ -1006,6 +1006,29 @@ void test_entities_and_combat() {
         ss::Vec3{0.5f, 64.6f, 0.0f}, 0.0f, 0.0f, 4.5, 3.0, 1, clear_w, mgr);
     SS_CHECK(fb_hit.kind == ss::RaycastResult::Kind::ENTITY && fb_hit.entity_id == 202);
 
+    // Signed negative entity pitch decoding (-64 -> -90.0f)
+    ss::ByteWriter sp_neg;
+    sp_neg.write_varint(203);
+    for (int i = 0; i < 16; ++i) sp_neg.write_u8(3);
+    sp_neg.write_i32(0); sp_neg.write_i32(64 * 32); sp_neg.write_i32(0);
+    sp_neg.write_i8(0); sp_neg.write_i8(-64); sp_neg.write_i16(-1); sp_neg.write_u8(0x7F);
+    SS_CHECK(mgr.handle_packet(0x0C, sp_neg.buf.data(), sp_neg.buf.size()));
+    SS_CHECK(std::abs(mgr.find(203)->pitch - (-90.0f)) < 1e-4f);
+
+    // Cobweb (30) & ladder (65) targetable by raycast_world_block while non-collidable in physics
+    SS_CHECK(pillar_w.set_block_state(0, 65, 2, 30 << 4));
+    SS_CHECK(pillar_w.set_block_state(0, 66, 2, (65 << 4) | 2));
+    ss::SmallBoxList phys_empty;
+    ss::get_block_collision_boxes_fast(0, 65, 2, 30 << 4, &pillar_w, phys_empty);
+    SS_CHECK(phys_empty.empty());
+    ss::get_block_collision_boxes_fast(0, 66, 2, (65 << 4) | 2, &pillar_w, phys_empty);
+    SS_CHECK(phys_empty.empty());
+    ss::RaycastResult web_hit{}, lad_hit{};
+    SS_CHECK(ss::raycast_world_block(ss::Vec3{0.5f, 65.5f, 0.0f}, ss::Vec3{0.0f, 0.0f, 1.0f}, 4.5, pillar_w, web_hit));
+    SS_CHECK(web_hit.kind == ss::RaycastResult::Kind::BLOCK && web_hit.bx == 0 && web_hit.by == 65 && web_hit.bz == 2);
+    SS_CHECK(ss::raycast_world_block(ss::Vec3{0.5f, 66.5f, 0.0f}, ss::Vec3{0.0f, 0.0f, 1.0f}, 4.5, pillar_w, lad_hit));
+    SS_CHECK(lad_hit.kind == ss::RaycastResult::Kind::BLOCK && lad_hit.bx == 0 && lad_hit.by == 66 && lad_hit.bz == 2);
+
     std::printf("[PASS] test_entities_and_combat\n");
 }
 

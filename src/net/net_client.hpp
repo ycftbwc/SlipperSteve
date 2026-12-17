@@ -43,6 +43,7 @@ public:
     void stop();
 
     void send_packet(p47::RawPacket pkt);
+    void send_packet_pair(p47::RawPacket a, p47::RawPacket b);
     void drain_incoming(std::vector<IncomingPacket>& out);
 
     NetStats stats() const;
