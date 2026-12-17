@@ -122,6 +122,15 @@ Current Milestone: **All 7 Milestones + Complete 1.8.9 PvP Gameplay & Scaled FBO
   - `--auto-menu-test` (`25603` / `25604`): `[auto-menu] PASS`, **673.4 FPS** (`0.8`) / **887.2 FPS** (`1.0`).
 - **M1 8-chunk regression (`--chunks 8`, 3s) & ABI/AVX audit**: **383.2 FPS avg**, `cpu=0.143 ms`, RSS `53.97 MiB`, `ldd` clean, `AVX_COUNT=0`.
 
+### Coordinates Toggle, Exhaustive Non-Movement Block Culling, Pillaring Prediction & 1.8.9 PvP Tick Sync (`ea5c222`, CI `50129056076`, 511,400 B)
+- **Changes**: Hid XYZ coordinates from all HUD strips by default (`show_coords = false`, opt in with `--coords` / `--no-coords`); added exhaustive `block_affects_movement(state)` sweep in `BlockPalette::init_defaults` + `load_from_local_packs` culling all non-movement blocks (`id >= 198`, foliage/crops/vines, and `0`-/`1`-layer snow `78:0..1`) to `BLK_KIND_AIR`; implemented client-side block placement prediction (`compute_placement_target`, `predicted_placed_state`, `can_place_solid_block_at` checking player + entity AABBs, immediate `world.set_block_state` + hotbar decrement on place and immediate break clear) so jumping/pillaring lands on predicted blocks without anti-cheat desync; synchronized PvP clicks and physics to vanilla 1.8.9 `runTick` order (`queue_left_click`/`queue_right_click` -> held use/dig -> physics -> entities), fixed `on_attack_hit()` sprint-reset to persist across the tick (`attack_sprint_reset_`), allowed water sprinting parity, added entity yaw/head-yaw interpolation (`interpolated_yaw`/`interpolated_head_yaw`), and wired tick-queued hit/crit audio cues.
+- **Mock E2E (`tools/mock_server_189.py`) at `render-scale=0.8`**:
+  - `--auto-combat` (`25611`): `[auto-combat] PASS`, **988.3 FPS avg**, 254.7 1% low, `p50=0.955 ms`, launch `126.19 ms`, RSS `61.50 MiB`.
+  - `--auto-menu-test` (`25612`): `[auto-menu] PASS`, **875.2 FPS avg**, 289.3 1% low, `p50=1.208 ms`, launch `127.52 ms`, RSS `61.62 MiB`.
+  - `--auto-walk` (`25572`): walked cleanly with `0` setbacks, `entity_actions=[3, 4]`.
+- **Live `play.pika-network.net:25565` (`--chunks=4 --render-scale=0.8 --fov=90 --hit-delay-fix --always-sprint --sens=0.8`)**: `state=3`, `entities=28`, `quads=6`, `setbacks=0`, **1273.5 FPS avg**, 354.6 1% low, `p50=0.785 ms`, launch `175.35 ms`, RSS `58.42 MiB`.
+- **M1 8-chunk regression (`--chunks 8`, 3s) & AVX audit**: **1349.9 FPS avg**, 610.4 1% low, `p50=0.725 ms`, CPU `0.136 ms`, launch `122.96 ms`, RSS `54.12 MiB`, `AVX_COUNT=0`.
+
 ---
 
 ## 4. Verification Status
@@ -141,4 +150,4 @@ Current Milestone: **All 7 Milestones + Complete 1.8.9 PvP Gameplay & Scaled FBO
 - Fetch/download latest release binary built by CI: `python3 tools/ci_fetch.py`
 - Launch Server Switcher from `servers.dat`: `./bin/slippersteve --menu`
 - Connect directly: `./bin/slippersteve --connect play.pika-network.net:25565`
-- **Key flags**: `--user NAME`, `--fov 89`, `--sens 1.0`, `--hit-delay-fix`, `--item-scroller-ticks N`, `--armor-hud`, `--keystrokes`, `--scoreboard`, `--scoreboard-numbers`, `--no-always-sprint`, `--no-blobbies`, `--no-audio`, `--no-pvp-hud`, `--no-occlusion`, `--vsync`, `--windowed` (both `--flag VAL` and `--flag=VAL` supported).
+- **Key flags**: `--user NAME`, `--fov 89`, `--sens 1.0`, `--hit-delay-fix`, `--item-scroller-ticks N`, `--coords`, `--armor-hud`, `--keystrokes`, `--scoreboard`, `--scoreboard-numbers`, `--no-always-sprint`, `--no-blobbies`, `--no-audio`, `--no-pvp-hud`, `--no-occlusion`, `--vsync`, `--windowed` (both `--flag VAL` and `--flag=VAL` supported).
