@@ -258,7 +258,7 @@ void ItemTextureAtlas::load(const std::string& pack_dir, const std::string& jar_
             if (!za.has(rel_path)) continue;
             if (!za.read_file(rel_path, png_bytes)) continue;
             uint32_t w = 0, h = 0;
-            if (!decode_png_rgba(png_bytes.data(), png_bytes.size(), rgba, w, h)) continue;
+            if (!decode_png_rgba(png_bytes.data(), png_bytes.size(), w, h, rgba)) continue;
             const uint32_t slot = next_slot_++;
             blit_rgba_tile(slot, rgba.data(), w, h);
             slot_map_[key] = slot;
