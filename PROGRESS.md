@@ -2,7 +2,7 @@
 
 Last updated: 2026-12-18  
 Repository: https://github.com/ycftbwc/SlipperSteve  
-Current Milestone: **Maximum Legit 1.8.9 Hit-Reg & Anti-Cheat Parity Verified** (`e4dfa20`, CI `50243411192`)
+Current Milestone: **Ceiling Legit 1.8.9 Hit-Reg: Whole-Tick TCP Coalescing, `S20`/KB19 Fix, `Reach.java` Parity & Hitmarker** (`e8084e8`, CI `50246103497`)
 
 ---
 
@@ -157,6 +157,19 @@ Current Milestone: **Maximum Legit 1.8.9 Hit-Reg & Anti-Cheat Parity Verified** 
   - **Mock E2E (`tools/mock_server_189.py`) at `render-scale=0.8`**: `--auto-combat` PASS (`combat_seq=[('C0A',), ('C02', 200, 1)]`, `setbacks=0`, **963.1 FPS avg**, `launch=96.88 ms`); `--auto-menu-test` PASS (`setbacks=0`, **1591.3 FPS avg**, `launch=95.28 ms`); `--auto-walk` PASS (`pos_moves=97`, `entity_actions=[3, 4, 0, 1]`, `setbacks=0`, **700.8 FPS avg**, `launch=111.03 ms`).
   - **Live `play.pika-network.net:25565` (`--chunks=4 --render-scale=0.8 --fov=90 --hit-delay-fix --always-sprint --sens=0.8`)**: `state=3`, `entities=28`, `quads=6`, `setbacks=0`, **1290.9 FPS avg**, `p50=0.746 ms`, `launch=127.93 ms`.
   - **M1 8-chunk benchmark (`--benchmark --chunks 8 --seconds 3.0`)**: **864.8 FPS avg**, `446.4` 1% low, `p50=1.126 ms`, `cpu=0.146 ms`, `mesh=20.03 ms`, `launch=188.75 ms`, RSS `82.97 MiB`.
+
+### Ceiling Legit 1.8.9 Hit-Reg: Whole-Tick TCP Coalescing, `S20`/KB19 Fix, `Reach.java` Parity & Hitmarker (`e8084e8`, CI `50246103497`, 539,416 B)
+- **Changes**:
+  - **Whole-Tick Atomic TCP Coalescing & Zero-Waste `epoll_ctl`** (`src/net/net_client.hpp/.cpp`, `src/game/session.cpp`): Added `NetClient::ScopedTxBatch` (`begin_tx_batch`/`end_tx_batch`) wrapping each 20 TPS tick in `GameSession::update()` so `C0A`/`C02`/`C08`/`C07`/`C0B`/`C03..C06`/`C0E` flush together in one atomic `send()` (eliminating Wi-Fi tick-split ghost hits while keeping `S32->C0F`/`S08->C06` immediate); gated `epoll_ctl` on `want_write != prev_want_write`.
+  - **`S20` Potion Double-Multiplication Fix & Knockback Enchant Slowdown** (`src/game/inventory.hpp/.cpp`, `src/physics/player_physics.hpp/.cpp`): Skipped vanilla Speed (`91aeaa56-...`) and Slowness (`7107de5e-...`) modifier UUIDs in `apply_attributes_packet` while keeping custom server modifiers; parsed NBT `ench` Knockback (`id=19`) -> `has_knockback_enchant` and applied `0.6×` velocity damping in `on_attack_hit(true)`.
+  - **GrimAC 1.8 `possibleLookDirs`, Spectator Exclusion & `S2B` Gamemode Sync** (`src/net/protocol47.hpp`, `src/game/entities.hpp`, `src/game/hud_state.hpp/.cpp`, `src/game/combat.cpp`, `src/render/entity_renderer.cpp`, `src/game/session.cpp`): Restricted fallback click-aim check to GrimAC 1.8 `possibleLookDirs` `(yaw, pitch)` / `(lastYaw, pitch)`; excluded `S38 gamemode=3` spectators in `raycast_combat_d` and `EntityRenderer`; added `kS_ChangeGameState` (`0x2B`, `reason=3`) gamemode updates.
+  - **Bit-Exact 1.8.9 Mouse GCD & Crosshair Hitmarker** (`src/core/config.hpp`, `src/render/hud_renderer.hpp/.cpp`, `src/main.cpp`): Replaced `quantize_vanilla_mouse` application with exact float/double `EntityRenderer`/`Entity.setAngles` arithmetic (`apply_vanilla_mouse_delta`) and added 8-quad `HudRenderer::push_hitmarker` on hit/crit flash (0 extra draw calls).
+- **Verification**:
+  - **CI (`test-asan` + `build-release`)**: Passed all 11 test suites (including mouse GCD, `S20` potion UUID skip, `id=19` Knockback NBT + damping, and `S38` spectator exclusion tests), `ldd` clean, `AVX_COUNT=0`.
+  - **Warm `--menu` (`--chunks=4 --render-scale=0.8 --fov=90 --hit-delay-fix --always-sprint --sens=0.8 --fullscreen --menu`)**: **911.3 FPS avg**, `393.7` 1% low, `p50=1.103 ms`, `launch=106.93 ms`, RSS `48.92 MiB`.
+  - **Mock E2E (`tools/mock_server_189.py`, `render-scale=0.8`)**: `--auto-combat` PASS (`combat_seq=[('C0A',), ('C02', 200, 1)]`, `setbacks=0`, **883.0 FPS avg**, `launch=101.98 ms`); `--auto-menu-test` PASS (`menu_clicks=[(1, 11, 0, 1, 0, 355)]`, `setbacks=0`, **841.5 FPS avg**); `--auto-walk` PASS (`pos_moves=97`, `entity_actions=[3, 4, 0, 1]`, `setbacks=0`, **676.9 FPS avg**).
+  - **Live `play.pika-network.net:25565` (`--chunks=4 --render-scale=0.8 --fov=90 --hit-delay-fix --always-sprint --sens=0.8`)**: `state=3`, `entities=28`, `quads=6`, `setbacks=0`, **1200.3 FPS avg**, `p50=0.770 ms`, `launch=148.93 ms`, RSS `50.41 MiB`.
+  - **M1 8-chunk benchmark (`--benchmark --chunks 8 --seconds 3.0`)**: **808.7 FPS avg**, `348.5` 1% low, `p50=1.173 ms`, `cpu=0.173 ms`, `mesh=29.03 ms`, `launch=252.52 ms`, RSS `47.22 MiB`.
 
 ---
 
