@@ -1,7 +1,6 @@
 #pragma once
 
 #include "core/types.hpp"
-#include "render/quad_pool.hpp"
 #include "world/chunk_world.hpp"
 
 #include <cstdint>
@@ -19,14 +18,6 @@ struct SectionMeshInfo {
     uint32_t first_quad = 0;
     uint32_t quad_count = 0;
 };
-
-struct DrawArraysIndirectCommand {
-    uint32_t count;
-    uint32_t instanceCount;
-    uint32_t first;
-    uint32_t baseInstance;
-};
-static_assert(sizeof(DrawArraysIndirectCommand) == 16, "DrawArraysIndirectCommand must be 16 bytes");
 
 struct alignas(16) GpuQuad {
     int32_t wx;     // ox + x + face_off_x
@@ -94,12 +85,10 @@ private:
         int32_t origin_y = 0;
         int32_t origin_z = 0;
         uint64_t vis_mask = 0xFFFFFFFFFULL;
-        QuadAlloc opaque_alloc{};
-        uint32_t opaque_first_quad = 0;
+        std::vector<GpuQuad> op_quads;
         uint32_t opaque_quad_count = 0;
         FaceBuckets op_buckets{};
-        QuadAlloc translucent_alloc{};
-        uint32_t translucent_first_quad = 0;
+        std::vector<GpuQuad> tr_quads;
         uint32_t translucent_quad_count = 0;
         FaceBuckets tr_buckets{};
         int32_t neighbors[6]{-1, -1, -1, -1, -1, -1};
@@ -111,11 +100,6 @@ private:
         float max_x = 0.0f, max_y = 0.0f, max_z = 0.0f;
         float cx = 0.0f, cy = 0.0f, cz = 0.0f;
         uint32_t flags = 0u;  // bit 0 = has_opaque, bit 1 = has_translucent
-    };
-
-    struct DeferredFree {
-        QuadAlloc alloc;
-        uint32_t retire_frame;
     };
 
     struct BfsNode {
@@ -130,10 +114,10 @@ private:
     uint32_t get_or_alloc_section_slot(const SectionKey& key);
     void link_neighbors(uint32_t slot);
     void unlink_neighbors(uint32_t slot);
-    void retire_deferred_frees();
 
     static constexpr uint32_t kInFlight = 3;
     static constexpr uint32_t kMaxQuadsPerSection = 16384;
+    static constexpr uint32_t kMaxFrameQuads = 131072;
 
     uint32_t program_ = 0;
     int32_t u_view_proj_loc_ = -1;
@@ -142,12 +126,8 @@ private:
     uint32_t blit_program_ = 0;
     uint32_t vao_ = 0;
     uint32_t blit_vao_ = 0;
-    uint32_t quad_ssbo_ = 0;
-
-    uint32_t indirect_buf_[kInFlight]{};
-    DrawArraysIndirectCommand* indirect_ptr_[kInFlight]{};
-    uint32_t tr_indirect_buf_[kInFlight]{};
-    DrawArraysIndirectCommand* tr_indirect_ptr_[kInFlight]{};
+    uint32_t frame_vbo_ = 0;
+    GpuQuad* frame_ptr_ = nullptr;
     GLsync fences_[kInFlight]{};
 
     uint32_t gpu_query_ = 0;
@@ -165,16 +145,11 @@ private:
     uint32_t win_h_ = 768;
     float render_scale_ = 1.0f;
     uint32_t max_sections_ = 16384;
-    uint32_t max_draws_ = 0;
-    uint32_t max_tr_draws_ = 0;
     bool streaming_pool_ = false;
     uint32_t frame_index_ = 0;
     uint64_t total_quads_ = 0;
     uint32_t active_sections_ = 0;
 
-    QuadPool quad_pool_;
-    std::vector<GpuQuad> upload_scratch_;
-    std::vector<DeferredFree> deferred_frees_;
     std::vector<SectionRecord> sections_;
     std::vector<SectionCullHot> cull_hot_;
     std::vector<uint32_t> free_section_slots_;
