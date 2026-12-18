@@ -517,9 +517,20 @@ void NetClient::refresh_tcp_info() {
         const int32_t rtt_us = static_cast<int32_t>(ti.tcpi_rtt);
         tcp_rtt_us_.store(rtt_us, std::memory_order_relaxed);
         tcp_rtt_ms_.store((rtt_us + 500) / 1000, std::memory_order_relaxed);
-        if constexpr (requires(const struct tcp_info& x) { x.tcpi_min_rtt; }) {
-            if (ti.tcpi_min_rtt > 0u && ti.tcpi_min_rtt != 0xFFFFFFFFu) {
-                tcp_min_rtt_us_.store(static_cast<int32_t>(ti.tcpi_min_rtt), std::memory_order_relaxed);
+        auto read_min_rtt = [](const auto& x) -> uint32_t {
+            if constexpr (requires { x.tcpi_min_rtt; }) {
+                return x.tcpi_min_rtt;
+            } else {
+                return 0u;
+            }
+        };
+        const uint32_t kmin = read_min_rtt(ti);
+        if (kmin > 0u && kmin != 0xFFFFFFFFu) {
+            tcp_min_rtt_us_.store(static_cast<int32_t>(kmin), std::memory_order_relaxed);
+        } else {
+            const int32_t prev = tcp_min_rtt_us_.load(std::memory_order_relaxed);
+            if (prev == 0 || rtt_us < prev) {
+                tcp_min_rtt_us_.store(rtt_us, std::memory_order_relaxed);
             }
         }
     }
