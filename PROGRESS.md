@@ -237,6 +237,33 @@ Current Milestone: **Deep Latency, Hitbox & Physics Parity for Best Hit-Reg** (`
   - Live `play.pika-network.net:25565`: `state=3`, `entities=28`, `setbacks=0`, **1777.6 FPS avg**, `p50=0.496 ms`, `gpu=0.019 ms`, `launch=112.10 ms`, `48.27 MiB` RSS.
   - Menu check (`--chunks=4 --render-scale=0.8 --fov=90 --hit-delay-fix --always-sprint --sens=0.8 --fullscreen --menu`): `rc=0`, **1039.3 FPS avg**, `launch=135.42 ms`, `46.36 MiB` RSS.
 
+### Single-Draw World Stream & Silicon-Wall Verification (`227d9a4` -> `46aa535`, Rounds 10–13, CI `50268256429`, 542,536 B)
+- **Kept — Round 10 (`1125a41`)**: Replaced `glMultiDrawArraysIndirect` + `QuadPool`/`quad_ssbo_` (24 MiB) + `glNamedBufferSubData` (`src/render/world_renderer.hpp/.cpp`) with per-section CPU `op_quads`/`tr_quads` + persistent-coherent `frame_vbo_` ring (`kMaxFrameQuads = 131072`, 6 MiB total) + contiguous octant run-coalesced `copy_buckets` + **1 single direct `glDrawArraysInstancedBaseInstance`** per pass. Verified via `INTEL_DEBUG=bat`: **`MI_LOAD_REGISTER_MEM = 0`** (down from ~1,800/frame) and `total_3DPRIMITIVE = 3` (1 world draw + 2 clear/resolve `RECTLIST`s, down from ~500).
+- **Reverted Probes (UHD 605 Silicon Wall Confirmed)**:
+  - **Round 11 (`9ca9a63`, reverted `cdfb4d8`)**: HiZ-culled sky triangle replacing `glClear(GL_COLOR_BUFFER_BIT)` eliminated `RECTLIST` (`4 -> 0`), but disabled Gen9 `CCS_E` fast-clear bitmasks and doubled GPU time (`0.497 -> 0.975 ms`, Scenario C `-30.64%`).
+  - **Round 12A (`c333d0c`, reverted `c3dabab`)**: Unaligned 16 B `GL_SHORT x3` / `GL_UNSIGNED_BYTE x3` anchored `GpuQuad` cut World VS `58 -> 38 inst (254 -> 120 cyc)` but Gen9 VF unaligned 3-component fetches slowed GPU (`0.504 -> 0.538 ms`, Scenario B `-7.95% clk-norm`).
+  - **Round 12B (`568d8fc`, reverted `4bf4952`)**: `kInFlight = 4` did not reduce swap wait and regressed B (`-1.07%`) and E (`-2.81%`).
+  - **Round 13 (`a7eeb2b`, reverted `46aa535`)**: 2-quads/instance indexed `GL_TRIANGLES` (`32 B` stride, 12-byte `uint8_t` EBO, World VS `64 inst / 288 cyc`, `Instance Count: 1948`) regressed Scenario A (`-16.76% clk-norm`), B (`-14.28%`), C (`-1.79%`), and D (`-19.49%`), confirming Gen9 VF already packs non-indexed 4-vert `GL_TRIANGLE_STRIP` instances optimally.
+- **Sustained 6W PL1 Verification (`A/B/A/B`, 6s warmup, live `gt_act_freq_mhz`)**:
+  - **vs Round 9B (`227d9a4` -> `4bf4952`/`46aa535`)**:
+    - `Scenario A (--chunks 8)`: `1056.6` (`230.4 MHz`, `gpu=0.549 ms`) -> **`1084.2 FPS`** (`202.3 MHz`, `p50=0.878 ms`, `cpu=0.143 ms`, `gpu=0.511 ms`) | **+2.61% raw (+16.86% clk-norm)**
+    - `Scenario B (--chunks 8 --hud)`: `1051.7` (`217.9 MHz`, `gpu=0.538 ms`) -> **`1098.2 FPS`** (`223.2 MHz`, `p50=0.883 ms`, `cpu=0.134 ms`, `gpu=0.505 ms`) | **+4.42% raw (+1.91% clk-norm)**
+    - `Scenario C (--chunks 4 --render-scale 0.8 --hud)`: `956.4` (`226.8 MHz`, `low1=312.2`, `gpu=0.984 ms`) -> **`1086.8 FPS`** (`228.6 MHz`, `low1=395.2`, `p50=0.883 ms`, `cpu=0.098 ms`, `gpu=0.869 ms`) | **+13.63% raw (+12.74% clk-norm)**
+    - `Scenario D (--chunks 12)`: `1060.2` (`228.6 MHz`, `low1=453.5`, `gpu=0.571 ms`) -> **`1094.5 FPS`** (`228.6 MHz`, `low1=486.9`, `p50=0.869 ms`, `cpu=0.135 ms`, `gpu=0.542 ms`) | **+3.23% raw (+3.23% clk-norm)**
+    - `Scenario E (--chunks 0)`: `2083.1` (`242.9 MHz`) -> **`2010.8 FPS`** (`235.7 MHz`, `p50=0.444 ms`, `gpu=0.018 ms`) | **-3.47% raw (-0.55% clk-norm)**
+  - **Total vs Original Baseline (`d1760aa` -> `4bf4952`/`46aa535`)**:
+    - `Scenario A (--chunks 8)`: `812.4` (`208.9 MHz`, `low1=320.6`, `p50=1.144 ms`, `cpu=0.171 ms`, `gpu=1.194 ms`) -> **`995.8 FPS`** (`189.3 MHz`, `low1=332.9`, `p50=0.903 ms`, `cpu=0.169 ms`, `gpu=0.558 ms`) | **+22.58% raw (+35.30% clk-norm, -53.3% GPU ms)**
+    - `Scenario B (--chunks 8 --hud)`: `818.4` (`230.4 MHz`, `low1=404.3`, `p50=1.175 ms`, `cpu=0.160 ms`, `gpu=1.159 ms`) -> **`1113.6 FPS`** (`228.6 MHz`, `low1=483.5`, `p50=0.857 ms`, `cpu=0.132 ms`, `gpu=0.500 ms`) | **+36.08% raw (+37.14% clk-norm, -56.9% GPU ms)**
+    - `Scenario C (--chunks 4 --render-scale 0.8 --hud)`: `865.6` (`214.3 MHz`, `low1=340.8`, `p50=1.077 ms`, `cpu=0.233 ms`, `gpu=1.089 ms`) -> **`1069.9 FPS`** (`230.4 MHz`, `low1=372.9`, `p50=0.885 ms`, `cpu=0.102 ms`, `gpu=0.873 ms`) | **+23.60% raw (+14.98% clk-norm, -56.2% CPU ms)**
+    - `Scenario D (--chunks 12)`: `786.8` (`241.1 MHz`, `low1=367.1`, `p50=1.230 ms`, `cpu=0.154 ms`, `gpu=1.236 ms`) -> **`1088.8 FPS`** (`225.0 MHz`, `low1=415.6`, `p50=0.870 ms`, `cpu=0.140 ms`, `gpu=0.535 ms`) | **+38.38% raw (+48.27% clk-norm, -56.7% GPU ms)**
+    - `Scenario E (--chunks 0)`: `1940.2` (`203.6 MHz`, `p50=0.532 ms`, `cpu=0.102 ms`, `gpu=0.481 ms`) -> **`2083.2 FPS`** (`226.8 MHz`, `p50=0.444 ms`, `cpu=0.079 ms`, `gpu=0.018 ms`) | **+7.37% raw (-96.3% GPU ms)**
+  - **Cool-turbo `--chunks 8` peaks**: **1268.4 FPS** (3s after 5s rest, `avg=303.6 MHz`, `max=500 MHz`, `426.0` 1% low, `p50=0.816 ms`, `cpu=0.128 ms`, `gpu=0.461 ms`, `launch=84.91 ms`, `46.11 MiB` RSS) and **1734.5 FPS** (1s cool burst, `941.5` 1% low, `p50=0.567 ms`, `gpu=0.393 ms`); `--chunks 0` bare ceiling **3324.3 FPS** (`411.1 MHz`, `p50=0.226 ms`, `gpu=0.012 ms`).
+- **E2E, Live & ABI Verification (`4bf4952` == `46aa535`)**:
+  - `ldd` clean, `CLEAN_AVX_COUNT=0`.
+  - Mock E2E (`tools/mock_server_189.py`): `--auto-combat` PASS (**1512.4 FPS avg**, `457.8` 1% low, `p50=0.638 ms`, `gpu=0.540 ms`, `setbacks=0`); `--auto-menu-test` PASS (**1201.0 FPS avg**, `p50=0.830 ms`, `gpu=0.388 ms`, `setbacks=0`); `--auto-walk 1.5` PASS (**1144.3 FPS avg**, `p50=0.864 ms`, `gpu=0.570 ms`, `setbacks=0`).
+  - Live `play.pika-network.net:25565`: `state=3`, `entities=28`, `setbacks=0`, **1838.6 FPS avg**, `p50=0.496 ms`, `gpu=0.018 ms`, `launch=97.22 ms`, `48.05 MiB` RSS.
+  - Menu check (`--chunks=4 --render-scale=0.8 --fov=90 --hit-delay-fix --always-sprint --sens=0.8 --fullscreen --menu`): `rc=0`, **1027.4 FPS avg**, `launch=111.75 ms`, `46.43 MiB` RSS.
+
 ---
 
 ## 4. Verification Status
