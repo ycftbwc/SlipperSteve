@@ -17,28 +17,18 @@ namespace ss {
 namespace {
 
 const char* kOpaqueVSSrc = R"GLSL(#version 460 core
-layout(location = 0) in uvec4 aQuad;
+layout(location = 0) in vec3 aPos;
+layout(location = 1) in vec4 aU;
+layout(location = 2) in vec4 aV;
+layout(location = 3) in vec4 aColor;
+layout(location = 4) in vec2 aCorner;
 uniform mat4 uViewProj;
 layout(location = 0) flat out vec3 vColor;
 
 void main() {
-    uint m = aQuad.z;
-    int wx = int(aQuad.x);
-    int wy = int(m & 1023u) - 256;
-    int wz = int(aQuad.y);
-    int w = int((m >> 10u) & 31u);
-    int h = int((m >> 15u) & 31u);
-
-    uint vid = uint(gl_VertexID);
-    int cu = ((vid & 1u) != 0u) ? w : 0;
-    int cv = ((vid & 2u) != 0u) ? h : 0;
-
-    wx += ((m & 0x00100000u) != 0u ? cu : 0) + ((m & 0x00800000u) != 0u ? cv : 0);
-    wy += ((m & 0x00200000u) != 0u ? cu : 0) + ((m & 0x01000000u) != 0u ? cv : 0);
-    wz += ((m & 0x00400000u) != 0u ? cu : 0) + ((m & 0x02000000u) != 0u ? cv : 0);
-
-    gl_Position = uViewProj * vec4(float(wx), float(wy), float(wz), 1.0);
-    vColor = unpackUnorm4x8(aQuad.w).rgb;
+    vec3 p = aPos + aU.xyz * aCorner.x + aV.xyz * aCorner.y;
+    gl_Position = uViewProj * vec4(p, 1.0);
+    vColor = aColor.rgb;
 }
 )GLSL";
 
@@ -52,28 +42,18 @@ void main() {
 )GLSL";
 
 const char* kTranslucentVSSrc = R"GLSL(#version 460 core
-layout(location = 0) in uvec4 aQuad;
+layout(location = 0) in vec3 aPos;
+layout(location = 1) in vec4 aU;
+layout(location = 2) in vec4 aV;
+layout(location = 3) in vec4 aColor;
+layout(location = 4) in vec2 aCorner;
 uniform mat4 uViewProj;
 layout(location = 0) flat out vec4 vColor;
 
 void main() {
-    uint m = aQuad.z;
-    int wx = int(aQuad.x);
-    int wy = int(m & 1023u) - 256;
-    int wz = int(aQuad.y);
-    int w = int((m >> 10u) & 31u);
-    int h = int((m >> 15u) & 31u);
-
-    uint vid = uint(gl_VertexID);
-    int cu = ((vid & 1u) != 0u) ? w : 0;
-    int cv = ((vid & 2u) != 0u) ? h : 0;
-
-    wx += ((m & 0x00100000u) != 0u ? cu : 0) + ((m & 0x00800000u) != 0u ? cv : 0);
-    wy += ((m & 0x00200000u) != 0u ? cu : 0) + ((m & 0x01000000u) != 0u ? cv : 0);
-    wz += ((m & 0x00400000u) != 0u ? cu : 0) + ((m & 0x02000000u) != 0u ? cv : 0);
-
-    gl_Position = uViewProj * vec4(float(wx), float(wy), float(wz), 1.0);
-    vColor = unpackUnorm4x8(aQuad.w);
+    vec3 p = aPos + aU.xyz * aCorner.x + aV.xyz * aCorner.y;
+    gl_Position = uViewProj * vec4(p, 1.0);
+    vColor = aColor;
 }
 )GLSL";
 
@@ -113,14 +93,8 @@ constexpr float kFaceShade[6] = {0.68f, 0.68f, 1.00f, 0.50f, 0.82f, 0.82f};
 constexpr int32_t kFaceOffXi[6] = {1, 0, 0, 0, 0, 0};
 constexpr int32_t kFaceOffYi[6] = {0, 0, 1, 0, 0, 0};
 constexpr int32_t kFaceOffZi[6] = {0, 0, 0, 0, 1, 0};
-constexpr uint32_t kFaceMetaAxis[6] = {
-    (2u << 20u) | (4u << 23u),  // +X: u=+Y, v=+Z
-    (4u << 20u) | (2u << 23u),  // -X: u=+Z, v=+Y
-    (4u << 20u) | (1u << 23u),  // +Y: u=+Z, v=+X
-    (1u << 20u) | (4u << 23u),  // -Y: u=+X, v=+Z
-    (1u << 20u) | (2u << 23u),  // +Z: u=+X, v=+Y
-    (2u << 20u) | (1u << 23u)   // -Z: u=+Y, v=+X
-};
+// Bucket order: 0=+X, 1=+Y, 2=+Z, 3=-X, 4=-Y, 5=-Z (contiguous octant coalescing)
+constexpr uint32_t kFaceToBucket[6] = {0u, 3u, 1u, 4u, 2u, 5u};
 
 inline uint32_t bake_face_shade(uint32_t rgba, uint32_t face) {
     if (face == FACE_POS_Y) return rgba;
@@ -147,16 +121,16 @@ inline void build_face_buckets(
     uint32_t counts[6]{};
     for (uint32_t i = 0; i < count; ++i) {
         const uint32_t f = std::min(quad_face(src[i]), 5u);
-        ++counts[f];
+        ++counts[kFaceToBucket[f]];
     }
 
     uint32_t write_idx[6]{};
     uint32_t prefix = 0u;
-    for (uint32_t f = 0; f < 6u; ++f) {
-        out.first[f] = base_offset + prefix;
-        out.count[f] = counts[f];
-        write_idx[f] = prefix;
-        prefix += counts[f];
+    for (uint32_t bk = 0; bk < 6u; ++bk) {
+        out.first[bk] = base_offset + prefix;
+        out.count[bk] = counts[bk];
+        write_idx[bk] = prefix;
+        prefix += counts[bk];
     }
 
     out.plane[0] = INT32_MAX;
@@ -172,53 +146,66 @@ inline void build_face_buckets(
     for (uint32_t i = 0; i < count; ++i) {
         const PackedQuad q = src[i];
         const uint32_t f = std::min(quad_face(q), 5u);
+        const uint32_t bk = kFaceToBucket[f];
 
-        const uint32_t ux = quad_x(q);
-        const uint32_t uy = quad_y(q);
-        const uint32_t uz = quad_z(q);
-        const uint32_t uw = quad_w(q);
-        const uint32_t uh = quad_h(q);
-        const int32_t x = static_cast<int32_t>(ux);
-        const int32_t y = static_cast<int32_t>(uy);
-        const int32_t z = static_cast<int32_t>(uz);
+        const uint8_t uw = static_cast<uint8_t>(quad_w(q));
+        const uint8_t uh = static_cast<uint8_t>(quad_h(q));
+        const int32_t x = static_cast<int32_t>(quad_x(q));
+        const int32_t y = static_cast<int32_t>(quad_y(q));
+        const int32_t z = static_cast<int32_t>(quad_z(q));
         const int32_t w = static_cast<int32_t>(uw);
         const int32_t h = static_cast<int32_t>(uh);
-        const int32_t wx = ox + x + kFaceOffXi[f];
-        const int32_t wy = oy + y + kFaceOffYi[f];
-        const int32_t wz = oz + z + kFaceOffZi[f];
-        const uint32_t wy_enc = static_cast<uint32_t>(std::clamp(wy + 256, 0, 1023));
-        const uint32_t meta = wy_enc | (uw << 10u) | (uh << 15u) | kFaceMetaAxis[f];
-        dst[write_idx[f]++] = {wx, wz, meta, bake_face_shade(q.word1, f)};
+        const float wx = static_cast<float>(ox + x + kFaceOffXi[f]);
+        const float wy = static_cast<float>(oy + y + kFaceOffYi[f]);
+        const float wz = static_cast<float>(oz + z + kFaceOffZi[f]);
 
+        uint8_t ux = 0, uy = 0, uz = 0;
+        uint8_t vx = 0, vy = 0, vz = 0;
         int32_t x0 = x, x1 = x, y0 = y, y1 = y, z0 = z, z1 = z;
         switch (f) {
             case FACE_POS_X:
+                uy = uw; vz = uh;
                 out.plane[0] = std::min(out.plane[0], ox + x + 1);
                 x0 = x + 1; x1 = x + 1; y0 = y; y1 = y + w; z0 = z; z1 = z + h;
                 break;
             case FACE_NEG_X:
+                uz = uw; vy = uh;
                 out.plane[1] = std::max(out.plane[1], ox + x);
                 x0 = x; x1 = x; y0 = y; y1 = y + h; z0 = z; z1 = z + w;
                 break;
             case FACE_POS_Y:
+                uz = uw; vx = uh;
                 out.plane[2] = std::min(out.plane[2], oy + y + 1);
                 x0 = x; x1 = x + h; y0 = y + 1; y1 = y + 1; z0 = z; z1 = z + w;
                 break;
             case FACE_NEG_Y:
+                ux = uw; vz = uh;
                 out.plane[3] = std::max(out.plane[3], oy + y);
                 x0 = x; x1 = x + w; y0 = y; y1 = y; z0 = z; z1 = z + h;
                 break;
             case FACE_POS_Z:
+                ux = uw; vy = uh;
                 out.plane[4] = std::min(out.plane[4], oz + z + 1);
                 x0 = x; x1 = x + w; y0 = y; y1 = y + h; z0 = z + 1; z1 = z + 1;
                 break;
             case FACE_NEG_Z:
+                uy = uw; vx = uh;
                 out.plane[5] = std::max(out.plane[5], oz + z);
                 x0 = x; x1 = x + h; y0 = y; y1 = y + w; z0 = z; z1 = z;
                 break;
             default:
                 break;
         }
+        const uint32_t col = bake_face_shade(q.word1, f);
+        dst[write_idx[bk]++] = {
+            wx, wy, wz,
+            ux, uy, uz, 0u,
+            vx, vy, vz, 0u,
+            static_cast<uint8_t>(col & 0xFFu),
+            static_cast<uint8_t>((col >> 8u) & 0xFFu),
+            static_cast<uint8_t>((col >> 16u) & 0xFFu),
+            static_cast<uint8_t>((col >> 24u) & 0xFFu)
+        };
         lx_min = std::min(lx_min, x0); lx_max = std::max(lx_max, x1);
         ly_min = std::min(ly_min, y0); ly_max = std::max(ly_max, y1);
         lz_min = std::min(lz_min, z0); lz_max = std::max(lz_max, z1);
@@ -310,9 +297,28 @@ bool WorldRenderer::init(uint32_t win_w, uint32_t win_h, float render_scale, uin
 
     gl::glCreateVertexArrays(1, &vao_);
     gl::glEnableVertexArrayAttrib(vao_, 0);
-    gl::glVertexArrayAttribIFormat(vao_, 0, 4, GL_UNSIGNED_INT, 0);
+    gl::glVertexArrayAttribFormat(vao_, 0, 3, GL_FLOAT, GL_FALSE, 0);
     gl::glVertexArrayAttribBinding(vao_, 0, 0);
+    gl::glEnableVertexArrayAttrib(vao_, 1);
+    gl::glVertexArrayAttribFormat(vao_, 1, 4, GL_UNSIGNED_BYTE, GL_FALSE, 12);
+    gl::glVertexArrayAttribBinding(vao_, 1, 0);
+    gl::glEnableVertexArrayAttrib(vao_, 2);
+    gl::glVertexArrayAttribFormat(vao_, 2, 4, GL_UNSIGNED_BYTE, GL_FALSE, 16);
+    gl::glVertexArrayAttribBinding(vao_, 2, 0);
+    gl::glEnableVertexArrayAttrib(vao_, 3);
+    gl::glVertexArrayAttribFormat(vao_, 3, 4, GL_UNSIGNED_BYTE, GL_TRUE, 20);
+    gl::glVertexArrayAttribBinding(vao_, 3, 0);
     gl::glVertexArrayBindingDivisor(vao_, 0, 1);
+
+    constexpr float kCorners[8] = {0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f};
+    gl::glCreateBuffers(1, &corner_vbo_);
+    gl::glNamedBufferStorage(corner_vbo_, sizeof(kCorners), kCorners, 0);
+    gl::glVertexArrayVertexBuffer(vao_, 1, corner_vbo_, 0, 8);
+    gl::glEnableVertexArrayAttrib(vao_, 4);
+    gl::glVertexArrayAttribFormat(vao_, 4, 2, GL_FLOAT, GL_FALSE, 0);
+    gl::glVertexArrayAttribBinding(vao_, 4, 1);
+    gl::glVertexArrayBindingDivisor(vao_, 1, 0);
+
     gl::glCreateVertexArrays(1, &blit_vao_);
 
     // Up to 3 front-facing face buckets per visible section in 1 MDI call
@@ -346,7 +352,7 @@ bool WorldRenderer::init(uint32_t win_w, uint32_t win_h, float render_scale, uin
                 return false;
             }
         }
-        quad_pool_.reset(1572864u);  // 24 MiB pre-allocated GPU quad VBO
+        quad_pool_.reset(1310720u);  // ~30 MiB pre-allocated GPU quad VBO
         gl::glCreateBuffers(1, &quad_ssbo_);
         gl::glNamedBufferStorage(
             quad_ssbo_,
@@ -362,6 +368,7 @@ bool WorldRenderer::init(uint32_t win_w, uint32_t win_h, float render_scale, uin
     gl::glViewport(0, 0, static_cast<GLsizei>(win_w_), static_cast<GLsizei>(win_h_));
     gl::glClipControl(GL_LOWER_LEFT, GL_ZERO_TO_ONE);
     gl::glDisable(GL_DITHER);
+    gl::glDisable(GL_MULTISAMPLE);
     gl::glEnable(GL_DEPTH_TEST);
     gl::glDepthFunc(GL_GREATER);
     gl::glClearDepth(0.0);
@@ -830,18 +837,18 @@ RenderFrameMetrics WorldRenderer::begin_world_pass(const Vec3& eye, const Mat4& 
                             DrawArraysIndirectCommand* cmds,
                             uint32_t& draw_count, uint32_t draw_cap) -> bool {
         if (draw_count + 6u > draw_cap) return false;
-        const bool face_vis[6] = {
-            eye.x > static_cast<float>(b.plane[0]),
-            eye.x < static_cast<float>(b.plane[1]),
-            eye.y > static_cast<float>(b.plane[2]),
-            eye.y < static_cast<float>(b.plane[3]),
-            eye.z > static_cast<float>(b.plane[4]),
-            eye.z < static_cast<float>(b.plane[5])
+        const bool bucket_vis[6] = {
+            eye.x > static_cast<float>(b.plane[0]),  // +X
+            eye.y > static_cast<float>(b.plane[2]),  // +Y
+            eye.z > static_cast<float>(b.plane[4]),  // +Z
+            eye.x < static_cast<float>(b.plane[1]),  // -X
+            eye.y < static_cast<float>(b.plane[3]),  // -Y
+            eye.z < static_cast<float>(b.plane[5])   // -Z
         };
-        for (uint32_t f = 0; f < 6u; ++f) {
-            const uint32_t cnt = b.count[f];
-            if (cnt == 0u || !face_vis[f]) continue;
-            const uint32_t first = b.first[f];
+        for (uint32_t bk = 0; bk < 6u; ++bk) {
+            const uint32_t cnt = b.count[bk];
+            if (cnt == 0u || !bucket_vis[bk]) continue;
+            const uint32_t first = b.first[bk];
             if (draw_count > 0u &&
                 cmds[draw_count - 1u].baseInstance + cmds[draw_count - 1u].instanceCount == first) {
                 cmds[draw_count - 1u].instanceCount += cnt;
@@ -970,6 +977,7 @@ void WorldRenderer::destroy() {
     query_active_ = false;
     query_issued_frame_ = 0;
     if (quad_ssbo_) { gl::glDeleteBuffers(1, &quad_ssbo_); quad_ssbo_ = 0; }
+    if (corner_vbo_) { gl::glDeleteBuffers(1, &corner_vbo_); corner_vbo_ = 0; }
     if (blit_vao_) { gl::glDeleteVertexArrays(1, &blit_vao_); blit_vao_ = 0; }
     if (vao_) { gl::glDeleteVertexArrays(1, &vao_); vao_ = 0; }
     if (blit_program_) { gl::glDeleteProgram(blit_program_); blit_program_ = 0; }
