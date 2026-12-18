@@ -6,8 +6,6 @@
 #include <cstdint>
 #include <vector>
 
-typedef struct __GLsync* GLsync;
-
 namespace ss {
 
 struct alignas(16) EntityBoxGPU {
@@ -32,12 +30,12 @@ public:
 
     void render(
         const Mat4& view_proj, const EntityManager& entities,
-        double alpha, bool blobbies, int32_t self_eid);
+        double alpha, bool blobbies, int32_t self_eid, uint32_t frame_slot);
 
     uint32_t last_box_count() const { return last_box_count_; }
 
 private:
-    static constexpr uint32_t kInFlight = 2;
+    static constexpr uint32_t kInFlight = 3;
     static constexpr uint32_t kMaxBoxes = 4096;
 
     uint32_t program_ = 0;
@@ -45,8 +43,6 @@ private:
     uint32_t vao_ = 0;
     uint32_t ssbo_[kInFlight]{};
     EntityBoxGPU* ssbo_ptr_[kInFlight]{};
-    GLsync fences_[kInFlight]{};
-    uint32_t frame_idx_ = 0;
     uint32_t last_box_count_ = 0;
 
     std::vector<EntityBoxGPU> boxes_;

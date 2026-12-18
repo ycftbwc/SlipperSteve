@@ -877,7 +877,7 @@ int main(int argc, char** argv) {
 
         const double frame_alpha = online_mode ? session.tick_alpha() : 0.0;
         if (online_mode) {
-            entity_renderer.render(vp, session.entities, frame_alpha, cfg.blobbies, session.entity_id);
+            entity_renderer.render(vp, session.entities, frame_alpha, cfg.blobbies, session.entity_id, renderer.current_slot());
         }
         renderer.end_world_pass(rm, world_pass_t0);
 
@@ -1262,8 +1262,9 @@ int main(int argc, char** argv) {
             if (!offline_bench && !window.is_pointer_locked()) {
                 hud.push_cursor(window.cursor_x(), window.cursor_y());
             }
-            hud.end_and_draw(window.width(), window.height());
+            hud.end_and_draw(window.width(), window.height(), renderer.current_slot());
         }
+        renderer.mark_frame_complete();
 
         const uint64_t t_before_swap = ss::now_ns();
         window.swap_buffers();

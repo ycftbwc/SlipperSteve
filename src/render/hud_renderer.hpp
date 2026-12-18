@@ -4,8 +4,6 @@
 #include <string_view>
 #include <vector>
 
-typedef struct __GLsync* GLsync;
-
 namespace ss {
 
 struct alignas(4) HudQuad {
@@ -36,10 +34,10 @@ public:
     void push_crosshair(uint32_t win_w, uint32_t win_h, uint32_t rgba = 0xE6FFFFFFu);
     void push_hitmarker(uint32_t win_w, uint32_t win_h, uint32_t rgba = 0xFF33EEFFu);
     void push_cursor(float x, float y);
-    void end_and_draw(uint32_t win_w, uint32_t win_h);
+    void end_and_draw(uint32_t win_w, uint32_t win_h, uint32_t frame_slot);
 
 private:
-    static constexpr uint32_t kInFlight = 2;
+    static constexpr uint32_t kInFlight = 3;
     static constexpr uint32_t kMaxQuads = 8192;
 
     uint32_t program_ = 0;
@@ -49,8 +47,6 @@ private:
     uint32_t item_tex_ = 0;
     uint32_t ssbo_[kInFlight]{};
     HudQuad* ssbo_ptr_[kInFlight]{};
-    GLsync fences_[kInFlight]{};
-    uint32_t frame_idx_ = 0;
 
     std::vector<HudQuad> quads_;
 };

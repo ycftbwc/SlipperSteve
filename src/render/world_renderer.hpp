@@ -69,8 +69,10 @@ public:
     void clear_sections();
 
     void wait_next_frame_slot();
+    uint32_t current_slot() const { return frame_index_ % kInFlight; }
     RenderFrameMetrics begin_world_pass(const Vec3& eye, const Mat4& view_proj, bool occlusion_culling = true, uint64_t* out_t_start = nullptr);
     void end_world_pass(RenderFrameMetrics& metrics, uint64_t t_start);
+    void mark_frame_complete();
     RenderFrameMetrics render_frame(const Vec3& eye, const Mat4& view_proj, bool occlusion_culling = true);
 
     uint64_t total_quads() const { return total_quads_; }
@@ -122,12 +124,15 @@ private:
     void unlink_neighbors(uint32_t slot);
     void retire_deferred_frees();
 
-    static constexpr uint32_t kInFlight = 2;
+    static constexpr uint32_t kInFlight = 3;
     static constexpr uint32_t kMaxQuadsPerSection = 16384;
+    static constexpr uint32_t kMaxUboOrigins = 4096;
+    static constexpr uint32_t kUboAlignVec4 = 16;
 
-    uint32_t program_ = 0;
-    uint32_t blit_program_ = 0;
-    int32_t u_view_proj_loc_ = -1;
+    uint32_t face_programs_[6]{};
+    int32_t face_u_vp_loc_[6]{-1, -1, -1, -1, -1, -1};
+    uint32_t translucent_program_ = 0;
+    int32_t tr_u_vp_loc_ = -1;
     uint32_t vao_ = 0;
     uint32_t ebo_ = 0;
     uint32_t quad_ssbo_ = 0;
@@ -173,6 +178,7 @@ private:
 
     std::vector<uint64_t> visible_keys_;
     std::vector<uint64_t> translucent_keys_;
+    std::vector<uint8_t> sec_face_masks_;
     std::vector<uint8_t> bfs_visited_;
     std::vector<BfsNode> bfs_queue_;
 };

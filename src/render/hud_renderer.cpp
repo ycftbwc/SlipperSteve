@@ -221,10 +221,6 @@ bool HudRenderer::init() {
 
 void HudRenderer::destroy() {
     for (uint32_t i = 0; i < kInFlight; ++i) {
-        if (fences_[i]) {
-            gl::glDeleteSync(fences_[i]);
-            fences_[i] = nullptr;
-        }
         if (ssbo_[i]) {
             if (ssbo_ptr_[i]) gl::glUnmapNamedBuffer(ssbo_[i]);
             gl::glDeleteBuffers(1, &ssbo_[i]);
@@ -360,15 +356,10 @@ void HudRenderer::push_cursor(float x, float y) {
     }
 }
 
-void HudRenderer::end_and_draw(uint32_t win_w, uint32_t win_h) {
+void HudRenderer::end_and_draw(uint32_t win_w, uint32_t win_h, uint32_t frame_slot) {
     if (quads_.empty()) return;
 
-    const uint32_t slot = frame_idx_ % kInFlight;
-    if (fences_[slot]) {
-        gl::glClientWaitSync(fences_[slot], GL_SYNC_FLUSH_COMMANDS_BIT, 1000000000ULL);
-        gl::glDeleteSync(fences_[slot]);
-        fences_[slot] = nullptr;
-    }
+    const uint32_t slot = frame_slot % kInFlight;
     const uint32_t count = std::min<uint32_t>(static_cast<uint32_t>(quads_.size()), kMaxQuads);
     std::memcpy(ssbo_ptr_[slot], quads_.data(), count * sizeof(HudQuad));
 
@@ -377,8 +368,6 @@ void HudRenderer::end_and_draw(uint32_t win_w, uint32_t win_h) {
     gl::glEnable(GL_BLEND);
     gl::glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 
-    gl::glBindFramebuffer(GL_FRAMEBUFFER, 0);
-    gl::glViewport(0, 0, static_cast<GLsizei>(win_w), static_cast<GLsizei>(win_h));
     gl::glUseProgram(program_);
     gl::glUniform2f(u_screen_loc_, 2.0f / static_cast<float>(win_w), -2.0f / static_cast<float>(win_h));
     gl::glBindVertexArray(vao_);
@@ -390,9 +379,6 @@ void HudRenderer::end_and_draw(uint32_t win_w, uint32_t win_h) {
     gl::glDisable(GL_BLEND);
     gl::glEnable(GL_CULL_FACE);
     gl::glEnable(GL_DEPTH_TEST);
-
-    fences_[slot] = gl::glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
-    ++frame_idx_;
 }
 
 }  // namespace ss

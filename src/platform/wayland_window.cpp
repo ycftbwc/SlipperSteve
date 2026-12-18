@@ -386,6 +386,7 @@ void WaylandWindow::lock_pointer() {
             wl_pointer_set_cursor(pointer_, last_pointer_serial_, nullptr, 0, 0);
         }
     }
+    wl_display_flush(display_);
 }
 
 void WaylandWindow::unlock_pointer() {
@@ -400,6 +401,7 @@ void WaylandWindow::unlock_pointer() {
         locked_ptr_ = nullptr;
     }
     pointer_locked_ = false;
+    wl_display_flush(display_);
 }
 
 void WaylandWindow::request_auto_lock() {
@@ -573,19 +575,21 @@ bool WaylandWindow::create(const Config& cfg) {
 
 void WaylandWindow::poll_events() {
     wl_display_dispatch_pending(display_);
-    wl_display_flush(display_);
 
-    if (wl_display_prepare_read(display_) == 0) {
-        struct pollfd pfd{};
-        pfd.fd = wl_display_get_fd(display_);
-        pfd.events = POLLIN;
+    struct pollfd pfd{};
+    pfd.fd = wl_display_get_fd(display_);
+    pfd.events = POLLIN;
+    if (poll(&pfd, 1, 0) > 0 && (pfd.revents & POLLIN)) {
+        while (wl_display_prepare_read(display_) != 0) {
+            wl_display_dispatch_pending(display_);
+        }
         if (poll(&pfd, 1, 0) > 0 && (pfd.revents & POLLIN)) {
             wl_display_read_events(display_);
         } else {
             wl_display_cancel_read(display_);
         }
+        wl_display_dispatch_pending(display_);
     }
-    wl_display_dispatch_pending(display_);
 }
 
 void WaylandWindow::swap_buffers() {

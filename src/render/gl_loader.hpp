@@ -37,6 +37,7 @@ namespace ss::gl {
     X(PFNGLDELETEBUFFERSPROC, glDeleteBuffers) \
     X(PFNGLBINDBUFFERPROC, glBindBuffer) \
     X(PFNGLBINDBUFFERBASEPROC, glBindBufferBase) \
+    X(PFNGLBINDBUFFERRANGEPROC, glBindBufferRange) \
     X(PFNGLVERTEXARRAYELEMENTBUFFERPROC, glVertexArrayElementBuffer) \
     X(PFNGLMULTIDRAWELEMENTSINDIRECTPROC, glMultiDrawElementsIndirect) \
     X(PFNGLDRAWARRAYSINSTANCEDPROC, glDrawArraysInstanced) \

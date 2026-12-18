@@ -140,10 +140,6 @@ bool EntityRenderer::init() {
 
 void EntityRenderer::destroy() {
     for (uint32_t i = 0; i < kInFlight; ++i) {
-        if (fences_[i]) {
-            gl::glDeleteSync(fences_[i]);
-            fences_[i] = nullptr;
-        }
         if (ssbo_[i]) {
             if (ssbo_ptr_[i]) gl::glUnmapNamedBuffer(ssbo_[i]);
             gl::glDeleteBuffers(1, &ssbo_[i]);
@@ -163,7 +159,7 @@ void EntityRenderer::destroy() {
 
 void EntityRenderer::render(
     const Mat4& view_proj, const EntityManager& entities,
-    double alpha, bool blobbies, int32_t self_eid) {
+    double alpha, bool blobbies, int32_t self_eid, uint32_t frame_slot) {
     boxes_.clear();
     last_box_count_ = 0;
 
@@ -240,32 +236,16 @@ void EntityRenderer::render(
 
     if (boxes_.empty()) return;
 
-    const uint32_t slot = frame_idx_ % kInFlight;
-    if (fences_[slot]) {
-        gl::glClientWaitSync(fences_[slot], GL_SYNC_FLUSH_COMMANDS_BIT, 1000000000ULL);
-        gl::glDeleteSync(fences_[slot]);
-        fences_[slot] = nullptr;
-    }
-
+    const uint32_t slot = frame_slot % kInFlight;
     const uint32_t count = static_cast<uint32_t>(boxes_.size());
     last_box_count_ = count;
     std::memcpy(ssbo_ptr_[slot], boxes_.data(), count * sizeof(EntityBoxGPU));
-
-    gl::glEnable(GL_DEPTH_TEST);
-    gl::glDepthFunc(GL_GREATER);
-    gl::glDepthMask(GL_TRUE);
-    gl::glEnable(GL_CULL_FACE);
-    gl::glCullFace(GL_BACK);
-    gl::glDisable(GL_BLEND);
 
     gl::glUseProgram(program_);
     gl::glUniformMatrix4fv(u_view_proj_loc_, 1, GL_FALSE, view_proj.m);
     gl::glBindVertexArray(vao_);
     gl::glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, ssbo_[slot]);
     gl::glDrawArraysInstanced(GL_TRIANGLES, 0, 36, static_cast<GLsizei>(count));
-
-    fences_[slot] = gl::glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
-    ++frame_idx_;
 }
 
 }  // namespace ss
