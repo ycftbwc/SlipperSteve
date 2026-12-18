@@ -34,7 +34,7 @@ public:
     uint32_t last_box_count() const { return last_box_count_; }
 
 private:
-    static constexpr uint32_t kInFlight = 3;
+    static constexpr uint32_t kInFlight = 4;
     static constexpr uint32_t kMaxBoxes = 4096;
 
     uint32_t program_ = 0;
