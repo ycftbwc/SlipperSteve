@@ -28,6 +28,7 @@ void PlayerPhysics::reset_spawn(double x, double y, double z, float y_deg, float
     speed_amp = -1;
     slowness_amp = -1;
     jump_boost_amp = -1;
+    has_blindness = false;
     reset_packet_tracker();
 }
 
@@ -497,7 +498,7 @@ void PlayerPhysics::tick(const PlayerInput& in, const ChunkWorld& world) {
     const bool want_sprint = in.sprint_hold || in.toggle_sprint;
     const bool can_sprint = !is_sneaking && !in.using_item &&
                             forward >= 0.8f && (food > 6 || allow_flying) &&
-                            !is_collided_horiz;
+                            !is_collided_horiz && !has_blindness;
     is_sprinting = want_sprint && can_sprint;
 
     if (jump_ticks > 0) --jump_ticks;

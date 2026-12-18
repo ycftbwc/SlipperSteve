@@ -488,17 +488,22 @@ void WorldRenderer::clear_sections() {
     }
 }
 
-RenderFrameMetrics WorldRenderer::begin_world_pass(const Vec3& eye, const Mat4& view_proj, bool occlusion_culling, uint64_t* out_t_start) {
-    const uint64_t t_start = now_ns();
-    if (out_t_start) *out_t_start = t_start;
-    RenderFrameMetrics out{};
-
+void WorldRenderer::wait_next_frame_slot() {
     const uint32_t slot = frame_index_ % kInFlight;
     if (fences_[slot]) {
         gl::glClientWaitSync(fences_[slot], GL_SYNC_FLUSH_COMMANDS_BIT, 1000000000ULL);
         gl::glDeleteSync(fences_[slot]);
         fences_[slot] = nullptr;
     }
+}
+
+RenderFrameMetrics WorldRenderer::begin_world_pass(const Vec3& eye, const Mat4& view_proj, bool occlusion_culling, uint64_t* out_t_start) {
+    const uint64_t t_start = now_ns();
+    if (out_t_start) *out_t_start = t_start;
+    RenderFrameMetrics out{};
+
+    wait_next_frame_slot();
+    const uint32_t slot = frame_index_ % kInFlight;
 
     if (streaming_pool_ && !deferred_frees_.empty()) {
         retire_deferred_frees();

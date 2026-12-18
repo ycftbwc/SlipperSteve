@@ -80,6 +80,7 @@ public:
     int jump_boost_amp = -1;
     int speed_amp = -1;
     int slowness_amp = -1;
+    bool has_blindness = false;
     int32_t food = 20;
 
     void reset_spawn(double x, double y, double z, float y_deg, float p_deg);

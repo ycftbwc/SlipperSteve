@@ -165,9 +165,13 @@ bool raycast_world_block_d(
             int8_t best_face = 1;
             bool hit = false;
             for (const AABB& b : boxes) {
+                // Vanilla 1.8.9 selection bounds cap fence/wall/gate height at 1.0 (not 1.5 movement box)
+                AABB sel = b;
+                const double block_top = static_cast<double>(by + 1);
+                if (sel.max_y > block_top) sel.max_y = block_top;
                 double ht = 0.0;
                 int8_t hf = 1;
-                if (intersect_ray_aabb(ox, oy, oz, dx, dy, dz, b, max_dist, ht, hf) && ht < best_t) {
+                if (intersect_ray_aabb(ox, oy, oz, dx, dy, dz, sel, max_dist, ht, hf) && ht < best_t) {
                     best_t = ht;
                     best_face = hf;
                     hit = true;

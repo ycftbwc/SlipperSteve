@@ -857,6 +857,7 @@ void GameSession::handle_packet(const IncomingPacket& pkt, const Config& cfg) {
                 else if (eff == 3) haste_amp = amp;
                 else if (eff == 4) mining_fatigue_amp = amp;
                 else if (eff == 8) physics.jump_boost_amp = amp;
+                else if (eff == 15) physics.has_blindness = true;
             }
             break;
         }
@@ -869,6 +870,7 @@ void GameSession::handle_packet(const IncomingPacket& pkt, const Config& cfg) {
                 else if (eff == 3) haste_amp = -1;
                 else if (eff == 4) mining_fatigue_amp = -1;
                 else if (eff == 8) physics.jump_boost_amp = -1;
+                else if (eff == 15) physics.has_blindness = false;
             }
             break;
         }

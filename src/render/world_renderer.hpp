@@ -68,6 +68,7 @@ public:
     void remove_section(const SectionKey& key);
     void clear_sections();
 
+    void wait_next_frame_slot();
     RenderFrameMetrics begin_world_pass(const Vec3& eye, const Mat4& view_proj, bool occlusion_culling = true, uint64_t* out_t_start = nullptr);
     void end_world_pass(RenderFrameMetrics& metrics, uint64_t t_start);
     RenderFrameMetrics render_frame(const Vec3& eye, const Mat4& view_proj, bool occlusion_culling = true);

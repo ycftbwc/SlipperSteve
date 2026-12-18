@@ -5,7 +5,6 @@
 
 #include <atomic>
 #include <cstdint>
-#include <deque>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -95,7 +94,7 @@ private:
     bool tx_batch_dirty_ = false;
 
     std::mutex rx_mu_;
-    std::deque<IncomingPacket> rx_queue_;
+    std::vector<IncomingPacket> rx_queue_;
 };
 
 }  // namespace ss

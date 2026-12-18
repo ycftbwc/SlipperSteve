@@ -157,10 +157,7 @@ void NetClient::send_packet_batch(const p47::RawPacket* pkts, size_t count) {
 void NetClient::drain_incoming(std::vector<IncomingPacket>& out) {
     out.clear();
     std::lock_guard<std::mutex> lk(rx_mu_);
-    while (!rx_queue_.empty()) {
-        out.push_back(std::move(rx_queue_.front()));
-        rx_queue_.pop_front();
-    }
+    out.swap(rx_queue_);
 }
 
 NetStats NetClient::stats() const {
@@ -206,6 +203,10 @@ void NetClient::io_loop() {
 #endif
 #ifdef TCP_QUICKACK
         setsockopt(fd, IPPROTO_TCP, TCP_QUICKACK, &one, sizeof(one));
+#endif
+#ifdef SO_PRIORITY
+        int prio = 6;
+        setsockopt(fd, SOL_SOCKET, SO_PRIORITY, &prio, sizeof(prio));
 #endif
 
         const uint64_t t_conn_start = now_ns();
@@ -416,9 +417,16 @@ void NetClient::io_loop() {
                                 }
                             }
                             if (!batch.empty()) {
-                                std::lock_guard<std::mutex> lk(rx_mu_);
-                                for (auto& p : batch) {
-                                    rx_queue_.push_back(std::move(p));
+                                {
+                                    std::lock_guard<std::mutex> lk(rx_mu_);
+                                    if (rx_queue_.empty()) {
+                                        rx_queue_.swap(batch);
+                                    } else {
+                                        rx_queue_.reserve(rx_queue_.size() + batch.size());
+                                        for (auto& p : batch) {
+                                            rx_queue_.push_back(std::move(p));
+                                        }
+                                    }
                                 }
                                 batch.clear();
                             }

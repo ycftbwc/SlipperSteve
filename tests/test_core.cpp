@@ -701,6 +701,21 @@ void test_physics_and_collisions() {
         p.motion_z = -0.25;
         p.on_attack_hit(true);
         SS_CHECK(std::abs(p.motion_x - 0.3) < 1e-12 && std::abs(p.motion_z - (-0.15)) < 1e-12);
+
+        // 12. Unconnected iron bar (101) forms full '+' cross (2 boxes) & Blindness disables sprint
+        ss::ChunkWorld pane_w;
+        ss::SmallBoxList pane_boxes;
+        ss::get_block_collision_boxes_fast(0, 64, 0, 101u << 4, &pane_w, pane_boxes);
+        SS_CHECK(pane_boxes.count == 2u);
+
+        p.reset_spawn(8.5, 65.0, 8.5, 0.0f, 0.0f);
+        p.has_blindness = true;
+        ss::PlayerInput sp_in{};
+        sp_in.forward = true;
+        sp_in.toggle_sprint = true;
+        p.tick(sp_in, world);
+        SS_CHECK(!p.is_sprinting);
+        p.has_blindness = false;
     }
 
     std::printf("[PASS] test_physics_and_collisions\n");
@@ -1192,6 +1207,56 @@ void test_entities_and_combat() {
         s38_gm.write_bytes(su, 16); s38_gm.write_varint(3);
         SS_CHECK(sp_hs.handle_packet(0x38, s38_gm.buf.data(), s38_gm.buf.size(), 2000ULL));
         SS_CHECK(sp_hs.is_player_spectator(su));
+    }
+
+    // 8. Vanilla 1.0-tall fence raycast selection shoots over fence while movement box stays 1.5-tall
+    mgr.clear();
+    SS_CHECK(pillar_w.set_block_state(0, 64, 0, 0));
+    SS_CHECK(pillar_w.set_block_state(0, 64, 1, 85u << 4));
+    SS_CHECK(pillar_w.set_block_state(0, 65, 1, 0));
+    SS_CHECK(pillar_w.set_block_state(0, 65, 2, 0));
+    {
+        ss::SmallBoxList fboxes;
+        ss::get_block_collision_boxes_fast(0, 64, 1, 85u << 4, &pillar_w, fboxes);
+        SS_CHECK(fboxes.count == 1u && std::abs(fboxes.data[0].max_y - 65.5) < 1e-6);
+
+        spawn_player_at(307, 16, 64 * 32, 80);  // z=2.5 behind fence
+        const ss::RaycastResult over_fence =
+            ss::raycast_combat_d(0.5, 65.25, 0.0, 0.0f, 0.0f, 4.5, 3.0, 1, pillar_w, mgr);
+        SS_CHECK(over_fence.kind == ss::RaycastResult::Kind::ENTITY && over_fence.entity_id == 307);
+    }
+
+    // 9. Dynamic Baby Zombie & Slime S1C hitbox scaling
+    {
+        auto spawn_mob = [&](int32_t meid, uint8_t mtype) {
+            ss::ByteWriter sm;
+            sm.write_varint(meid);
+            sm.write_u8(mtype);
+            sm.write_i32(0); sm.write_i32(64 * 32); sm.write_i32(0);
+            sm.write_i8(0); sm.write_i8(0); sm.write_i8(0);
+            sm.write_i16(0); sm.write_i16(0); sm.write_i16(0);
+            sm.write_u8(0x7F);
+            SS_CHECK(mgr.handle_packet(0x0F, sm.buf.data(), sm.buf.size()));
+        };
+        spawn_mob(308, 54);
+        ss::ByteWriter bz;
+        bz.write_varint(308);
+        bz.write_u8(static_cast<uint8_t>(12u));  // type=0 byte, idx=12
+        bz.write_i8(1);
+        bz.write_u8(0x7F);
+        SS_CHECK(mgr.handle_packet(0x1C, bz.buf.data(), bz.buf.size()));
+        SS_CHECK(mgr.find(308) && std::abs(mgr.find(308)->half_width - 0.15f) < 1e-5f &&
+                 std::abs(mgr.find(308)->height - 0.975f) < 1e-5f);
+
+        spawn_mob(309, 55);
+        ss::ByteWriter sl;
+        sl.write_varint(309);
+        sl.write_u8(static_cast<uint8_t>(16u));  // type=0 byte, idx=16
+        sl.write_i8(4);
+        sl.write_u8(0x7F);
+        SS_CHECK(mgr.handle_packet(0x1C, sl.buf.data(), sl.buf.size()));
+        SS_CHECK(mgr.find(309) && std::abs(mgr.find(309)->half_width - 1.02f) < 1e-5f &&
+                 std::abs(mgr.find(309)->height - 2.04f) < 1e-5f);
     }
 
     std::printf("[PASS] test_entities_and_combat\n");

@@ -5,6 +5,7 @@
 #include "net/chat_json.hpp"
 #include "net/protocol47.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 
@@ -84,6 +85,18 @@ bool parse_entity_metadata(ByteReader& r, Entity& e) {
                     e.on_fire = (b & 0x01) != 0;
                     e.sneaking = (b & 0x02) != 0;
                     e.invisible = (b & 0x20) != 0;
+                } else if (e.kind == Entity::Kind::MOB) {
+                    if (idx == 12 && (e.mob_type == 54 || e.mob_type == 57)) {
+                        if (b != 0) { e.half_width = 0.15f; e.height = 0.975f; }
+                        else        { e.half_width = 0.30f; e.height = 1.95f; }
+                    } else if (idx == 13 && e.mob_type == 51) {
+                        if (b == 1) { e.half_width = 0.36f; e.height = 2.535f; }
+                        else        { e.half_width = 0.30f; e.height = 1.95f; }
+                    } else if (idx == 16 && (e.mob_type == 55 || e.mob_type == 62)) {
+                        const int sz = std::clamp(static_cast<int>(static_cast<uint8_t>(b)), 1, 16);
+                        e.half_width = 0.255f * static_cast<float>(sz);
+                        e.height = 0.51f * static_cast<float>(sz);
+                    }
                 }
                 break;
             }

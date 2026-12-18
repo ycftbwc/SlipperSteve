@@ -433,6 +433,8 @@ int main(int argc, char** argv) {
         const double dt_s = static_cast<double>(t_frame_start - t_prev) * 1e-9;
         t_prev = t_frame_start;
 
+        // Wait on ring-slot N-2 BEFORE polling input so input->packet->photon is freshest
+        renderer.wait_next_frame_slot();
         window.poll_events();
         renderer.resize(window.width(), window.height());
 
