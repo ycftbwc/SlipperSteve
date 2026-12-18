@@ -115,7 +115,7 @@ private:
     void link_neighbors(uint32_t slot);
     void unlink_neighbors(uint32_t slot);
 
-    static constexpr uint32_t kInFlight = 4;
+    static constexpr uint32_t kInFlight = 3;
     static constexpr uint32_t kMaxQuadsPerSection = 16384;
     static constexpr uint32_t kMaxFrameQuads = 131072;
 

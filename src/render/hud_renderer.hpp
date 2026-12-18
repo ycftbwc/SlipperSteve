@@ -41,7 +41,7 @@ private:
         uint32_t uv1;
     };
 
-    static constexpr uint32_t kInFlight = 4;
+    static constexpr uint32_t kInFlight = 3;
     static constexpr uint32_t kMaxQuads = 8192;
 
     uint32_t program_ = 0;
