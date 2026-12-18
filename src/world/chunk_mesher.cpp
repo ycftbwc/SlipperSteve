@@ -1,6 +1,8 @@
 #include "world/chunk_mesher.hpp"
 
 #include <cstring>
+#include <sched.h>
+#include <sys/resource.h>
 
 namespace ss {
 
@@ -290,6 +292,13 @@ size_t ChunkMesherPool::pending_jobs() const {
 }
 
 void ChunkMesherPool::worker_loop() {
+    setpriority(PRIO_PROCESS, 0, 10);
+#ifdef SCHED_BATCH
+    {
+        struct sched_param sp{};
+        sched_setscheduler(0, SCHED_BATCH, &sp);
+    }
+#endif
     while (true) {
         MeshJob job;
         {

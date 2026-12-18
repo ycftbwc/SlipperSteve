@@ -84,36 +84,60 @@ struct PacketFramer::InflateCtx {
 };
 
 PacketFramer::PacketFramer() : inf_(std::make_unique<InflateCtx>()) {
-    rx_buf_.reserve(131072u);
-    inflate_scratch_.reserve(65536u);
+    rx_cap_ = 131072u;
+    rx_buf_ = std::make_unique_for_overwrite<uint8_t[]>(rx_cap_);
+    inflate_cap_ = 65536u;
+    inflate_buf_ = std::make_unique_for_overwrite<uint8_t[]>(inflate_cap_);
 }
 
 PacketFramer::~PacketFramer() = default;
 
 void PacketFramer::compact_if_needed() {
     if (read_pos_ == 0) return;
-    if (read_pos_ >= rx_buf_.size()) {
-        rx_buf_.clear();
+    if (read_pos_ >= rx_size_) {
+        rx_size_ = 0;
         read_pos_ = 0;
         return;
     }
-    if (read_pos_ >= 65536u && read_pos_ * 2u >= rx_buf_.size()) {
-        const size_t rem = rx_buf_.size() - read_pos_;
-        std::memmove(rx_buf_.data(), rx_buf_.data() + read_pos_, rem);
-        rx_buf_.resize(rem);
+    if (read_pos_ >= 65536u && read_pos_ * 2u >= rx_size_) {
+        const size_t rem = rx_size_ - read_pos_;
+        std::memmove(rx_buf_.get(), rx_buf_.get() + read_pos_, rem);
+        rx_size_ = rem;
         read_pos_ = 0;
     }
+}
+
+void PacketFramer::ensure_rx_space(size_t need_bytes) {
+    if (rx_size_ + need_bytes <= rx_cap_) return;
+    const size_t rem = rx_size_ - read_pos_;
+    if (read_pos_ > 0 && rem + need_bytes <= rx_cap_) {
+        if (rem > 0) {
+            std::memmove(rx_buf_.get(), rx_buf_.get() + read_pos_, rem);
+        }
+        rx_size_ = rem;
+        read_pos_ = 0;
+        return;
+    }
+    const size_t new_cap = std::max(rx_cap_ * 2u, rem + need_bytes);
+    auto nb = std::make_unique_for_overwrite<uint8_t[]>(new_cap);
+    if (rem > 0) {
+        std::memcpy(nb.get(), rx_buf_.get() + read_pos_, rem);
+    }
+    rx_buf_ = std::move(nb);
+    rx_cap_ = new_cap;
+    rx_size_ = rem;
+    read_pos_ = 0;
 }
 
 uint8_t* PacketFramer::prepare_rx(size_t max_bytes) {
     compact_if_needed();
-    rx_commit_base_ = rx_buf_.size();
-    rx_buf_.resize(rx_commit_base_ + max_bytes);
-    return rx_buf_.data() + rx_commit_base_;
+    ensure_rx_space(max_bytes);
+    rx_commit_base_ = rx_size_;
+    return rx_buf_.get() + rx_commit_base_;
 }
 
 void PacketFramer::commit_rx(size_t received_bytes) {
-    rx_buf_.resize(rx_commit_base_ + received_bytes);
+    rx_size_ = rx_commit_base_ + received_bytes;
 }
 
 int PacketFramer::pop_packet_view(
@@ -124,10 +148,10 @@ int PacketFramer::pop_packet_view(
     std::string& err) {
     compact_if_needed();
 
-    const size_t end = rx_buf_.size();
+    const size_t end = rx_size_;
     int32_t packet_len = 0;
     size_t body_start = 0;
-    const int vr = peek_varint(rx_buf_.data(), read_pos_, end, packet_len, body_start);
+    const int vr = peek_varint(rx_buf_.get(), read_pos_, end, packet_len, body_start);
     if (vr == 0) return 0;
     if (vr < 0 || packet_len <= 0 || static_cast<size_t>(packet_len) > kMaxPacketBytes) {
         err = "Invalid packet length VarInt";
@@ -137,7 +161,7 @@ int PacketFramer::pop_packet_view(
         return 0;
     }
 
-    const uint8_t* body = rx_buf_.data() + body_start;
+    const uint8_t* body = rx_buf_.get() + body_start;
     const size_t body_len = static_cast<size_t>(packet_len);
 
     if (compression_threshold < 0) {
@@ -172,8 +196,10 @@ int PacketFramer::pop_packet_view(
                 return -1;
             }
             const size_t dlen = static_cast<size_t>(data_len);
-            if (inflate_scratch_.size() < dlen) {
-                inflate_scratch_.resize(dlen);
+            if (inflate_cap_ < dlen) {
+                const size_t new_cap = std::max(inflate_cap_ * 2u, dlen);
+                inflate_buf_ = std::make_unique_for_overwrite<uint8_t[]>(new_cap);
+                inflate_cap_ = new_cap;
             }
             z_stream& zs = inf_->zs;
             if (inflateReset(&zs) != Z_OK) {
@@ -182,14 +208,14 @@ int PacketFramer::pop_packet_view(
             }
             zs.next_in = const_cast<Bytef*>(reinterpret_cast<const Bytef*>(r.cursor()));
             zs.avail_in = static_cast<uInt>(r.remaining());
-            zs.next_out = reinterpret_cast<Bytef*>(inflate_scratch_.data());
+            zs.next_out = reinterpret_cast<Bytef*>(inflate_buf_.get());
             zs.avail_out = static_cast<uInt>(dlen);
             const int zres = inflate(&zs, Z_FINISH);
             if (zres != Z_STREAM_END || zs.total_out != static_cast<uLong>(dlen)) {
                 err = "zlib inflate failed";
                 return -1;
             }
-            ByteReader ur(inflate_scratch_.data(), dlen);
+            ByteReader ur(inflate_buf_.get(), dlen);
             int32_t pid = -1;
             if (!ur.read_varint(pid)) {
                 err = "Truncated decompressed packet ID";
@@ -217,6 +243,52 @@ int PacketFramer::pop_packet(int32_t compression_threshold, IncomingPacket& out,
     return 1;
 }
 
+bool PacketFramer::encode_small_uncompressed(
+    int32_t packet_id,
+    const uint8_t* payload,
+    size_t payload_len,
+    int32_t compression_threshold,
+    uint8_t* dst,
+    size_t dst_cap,
+    size_t& out_len) {
+    uint8_t pid_buf[5];
+    const size_t pid_len = write_varint_arr(packet_id, pid_buf);
+    const size_t inner_len = pid_len + payload_len;
+
+    if (compression_threshold < 0) {
+        const int32_t plen = static_cast<int32_t>(inner_len);
+        const size_t plen_sz = varint_encoded_size(plen);
+        const size_t total = plen_sz + inner_len;
+        if (total > dst_cap) return false;
+        size_t pos = write_varint_arr(plen, dst);
+        std::memcpy(dst + pos, pid_buf, pid_len);
+        pos += pid_len;
+        if (payload && payload_len > 0u) {
+            std::memcpy(dst + pos, payload, payload_len);
+        }
+        out_len = total;
+        return true;
+    }
+
+    if (inner_len < static_cast<size_t>(compression_threshold)) {
+        const int32_t plen = static_cast<int32_t>(1u + inner_len);
+        const size_t plen_sz = varint_encoded_size(plen);
+        const size_t total = plen_sz + static_cast<size_t>(plen);
+        if (total > dst_cap) return false;
+        size_t pos = write_varint_arr(plen, dst);
+        dst[pos++] = 0u;
+        std::memcpy(dst + pos, pid_buf, pid_len);
+        pos += pid_len;
+        if (payload && payload_len > 0u) {
+            std::memcpy(dst + pos, payload, payload_len);
+        }
+        out_len = total;
+        return true;
+    }
+
+    return false;
+}
+
 bool PacketFramer::encode_packet(
     int32_t packet_id,
     const uint8_t* payload,
@@ -228,23 +300,38 @@ bool PacketFramer::encode_packet(
     const size_t inner_len = pid_len + payload_len;
 
     if (compression_threshold < 0) {
-        out.reserve(out.size() + 5u + inner_len);
-        append_varint(out, static_cast<int32_t>(inner_len));
-        out.insert(out.end(), pid_buf, pid_buf + pid_len);
+        const int32_t plen = static_cast<int32_t>(inner_len);
+        const size_t total = varint_encoded_size(plen) + inner_len;
+        const size_t old = out.size();
+        if (out.capacity() < old + total) {
+            out.reserve(std::max(out.capacity() * 2u, old + total));
+        }
+        out.resize(old + total);
+        uint8_t* p = out.data() + old;
+        p += write_varint_arr(plen, p);
+        std::memcpy(p, pid_buf, pid_len);
+        p += pid_len;
         if (payload && payload_len > 0u) {
-            out.insert(out.end(), payload, payload + payload_len);
+            std::memcpy(p, payload, payload_len);
         }
         return true;
     }
 
     if (inner_len < static_cast<size_t>(compression_threshold)) {
         const int32_t pkt_len = static_cast<int32_t>(1u + inner_len);
-        out.reserve(out.size() + 5u + static_cast<size_t>(pkt_len));
-        append_varint(out, pkt_len);
-        out.push_back(0u);
-        out.insert(out.end(), pid_buf, pid_buf + pid_len);
+        const size_t total = varint_encoded_size(pkt_len) + static_cast<size_t>(pkt_len);
+        const size_t old = out.size();
+        if (out.capacity() < old + total) {
+            out.reserve(std::max(out.capacity() * 2u, old + total));
+        }
+        out.resize(old + total);
+        uint8_t* p = out.data() + old;
+        p += write_varint_arr(pkt_len, p);
+        *p++ = 0u;
+        std::memcpy(p, pid_buf, pid_len);
+        p += pid_len;
         if (payload && payload_len > 0u) {
-            out.insert(out.end(), payload, payload + payload_len);
+            std::memcpy(p, payload, payload_len);
         }
         return true;
     }
@@ -276,11 +363,18 @@ bool PacketFramer::encode_packet(
 
     const size_t comp_len = static_cast<size_t>(dctx.zs.total_out);
     const int32_t data_len = static_cast<int32_t>(inner_len);
-    const int32_t pkt_len = static_cast<int32_t>(varint_encoded_size(data_len) + comp_len);
-    out.reserve(out.size() + 5u + static_cast<size_t>(pkt_len));
-    append_varint(out, pkt_len);
-    append_varint(out, data_len);
-    out.insert(out.end(), dctx.scratch.data(), dctx.scratch.data() + comp_len);
+    const size_t dl_sz = varint_encoded_size(data_len);
+    const int32_t pkt_len = static_cast<int32_t>(dl_sz + comp_len);
+    const size_t total = varint_encoded_size(pkt_len) + dl_sz + comp_len;
+    const size_t old = out.size();
+    if (out.capacity() < old + total) {
+        out.reserve(std::max(out.capacity() * 2u, old + total));
+    }
+    out.resize(old + total);
+    uint8_t* p = out.data() + old;
+    p += write_varint_arr(pkt_len, p);
+    p += write_varint_arr(data_len, p);
+    std::memcpy(p, dctx.scratch.data(), comp_len);
     return true;
 }
 

@@ -222,6 +222,14 @@ int main(int argc, char** argv) {
     const bool streaming_mode = (!cfg.connect_host.empty() || cfg.start_menu);
     const bool offline_bench = cfg.benchmark && !streaming_mode;
     bool online_mode = !cfg.connect_host.empty() && !cfg.start_menu;
+    ss::GameSession session;
+    struct SessionStopGuard {
+        ss::GameSession& s;
+        ~SessionStopGuard() { s.stop(); }
+    } session_guard{session};
+    if (online_mode) {
+        session.start(cfg);
+    }
     ss::ArenaBuildResult arena;
     ss::BlockPalette palette;
     ss::ItemTextureAtlas item_atlas;
@@ -320,7 +328,6 @@ int main(int argc, char** argv) {
 
     ss::ChunkWorld world;
     ss::ChunkMesherPool mesher;
-    ss::GameSession session;
     std::vector<ss::ChunkWorld::DirtySnapshot> dirty_snaps;
     std::vector<ss::CompletedMesh> done_meshes;
     bool switcher_open = cfg.start_menu;
@@ -343,7 +350,7 @@ int main(int argc, char** argv) {
                 world.handle_packet(id, data, size);
             });
         if (online_mode) {
-            session.start(cfg);
+            session.drain_rx_only(ss::now_ns(), cfg);
         }
     }
 
@@ -747,8 +754,8 @@ int main(int argc, char** argv) {
                 }
             }
             session.update(t_input_now, cfg, live_input, &world);
-            const ss::NetStats nst = session.net_stats();
-            if (nst.state == ss::NetState::Failed) {
+            if (session.net_state() == ss::NetState::Failed) {
+                const ss::NetStats nst = session.net_stats();
                 std::fprintf(stderr, "[error] %s\n", nst.status_text.c_str());
                 exit_code = 1;
                 break;
@@ -984,9 +991,12 @@ int main(int argc, char** argv) {
                 }
             }
 
-            const ss::NetStats ns = online_mode ? session.net_stats() : ss::NetStats{};
+            const bool need_status_text = (online_mode && !cfg.show_pvp_hud);
+            const ss::NetStats ns = need_status_text ? session.net_stats() : ss::NetStats{};
             int32_t self_ping = online_mode ? session.hud_state.lookup_self_ping(cfg.username) : 0;
-            if (online_mode && self_ping < 0) self_ping = ns.tcp_rtt_ms;
+            if (online_mode && self_ping < 0) {
+                self_ping = need_status_text ? ns.tcp_rtt_ms : session.net_tcp_rtt_ms();
+            }
             const int fps_i = static_cast<int>(std::llround(live_fps));
             const int gpu_c = static_cast<int>(std::llround(live_gpu_ms * 100.0));
             const int lmb_cps = online_mode ? session.combat.lmb_cps(t_frame_start) : 0;
@@ -1323,6 +1333,9 @@ int main(int argc, char** argv) {
         const uint64_t t_before_swap = ss::now_ns();
         window.swap_buffers();
         const uint64_t t_frame_end = ss::now_ns();
+        if (online_mode && session.has_incoming()) {
+            session.drain_rx_only(t_frame_end, cfg);
+        }
 
         const uint64_t frame_dt_ns = t_frame_end - t_frame_start;
         const uint64_t swap_ns = t_frame_end - t_before_swap;

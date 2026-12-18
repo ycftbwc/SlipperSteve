@@ -49,6 +49,7 @@ public:
     void send_packet_batch(const p47::RawPacket* pkts, size_t count);
     void begin_tx_batch();
     void end_tx_batch();
+    void flush_tx_batch_now();
 
     struct ScopedTxBatch {
         NetClient& net;
@@ -62,9 +63,9 @@ public:
         return rx_ready_.load(std::memory_order_acquire);
     }
     void drain_incoming(RxBatch& out);
-    void mark_rx_handled(uint64_t seq) {
-        if (seq > 0u) {
-            rx_handled_seq_.store(seq, std::memory_order_release);
+    void mark_rx_handled(uint64_t causal_seq) {
+        if (causal_seq > 0u) {
+            rx_causal_handled_seq_.store(causal_seq, std::memory_order_release);
         }
     }
 
@@ -72,6 +73,12 @@ public:
         return tx_confirms_fast_echoed_.load(std::memory_order_relaxed);
     }
 
+    NetState state() const {
+        return static_cast<NetState>(state_.load(std::memory_order_acquire));
+    }
+    int32_t tcp_rtt_ms() const {
+        return tcp_rtt_ms_.load(std::memory_order_relaxed);
+    }
     NetStats stats() const;
     bool is_play() const {
         return static_cast<NetState>(state_.load(std::memory_order_acquire)) == NetState::Play;
@@ -84,6 +91,7 @@ public:
 private:
     void io_loop();
     void enqueue_tx_locked(int32_t id, const uint8_t* data, size_t len);
+    bool send_small_or_enqueue_locked(int32_t id, const uint8_t* data, size_t len, bool& need_epollout);
     bool flush_tx_locked(bool& need_epollout);
     void refresh_tcp_info();
     void wake_io();
@@ -117,12 +125,13 @@ private:
     size_t tx_sent_ = 0;
     int tx_batch_depth_ = 0;
     bool tx_batch_dirty_ = false;
+    std::atomic<bool> tx_pending_{false};
 
     std::mutex rx_mu_;
     RxBatch rx_queue_;
     std::atomic<bool> rx_ready_{false};
-    std::atomic<uint64_t> rx_enqueued_seq_{0};
-    std::atomic<uint64_t> rx_handled_seq_{0};
+    std::atomic<uint64_t> rx_causal_enqueued_seq_{0};
+    std::atomic<uint64_t> rx_causal_handled_seq_{0};
 };
 
 }  // namespace ss

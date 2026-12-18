@@ -190,10 +190,85 @@ void configure_low_latency_socket(int fd, int family) {
 #ifdef TCP_THIN_DUPACK
     setsockopt(fd, IPPROTO_TCP, TCP_THIN_DUPACK, &one, sizeof(one));
 #endif
+#ifdef TCP_CONGESTION
+    setsockopt(fd, IPPROTO_TCP, TCP_CONGESTION, "bbr", 3);
+#endif
 #ifdef TCP_USER_TIMEOUT
     int uto = 15000;
     setsockopt(fd, IPPROTO_TCP, TCP_USER_TIMEOUT, &uto, sizeof(uto));
 #endif
+}
+
+constexpr bool is_handled_play_packet(int32_t pid) {
+    switch (pid) {
+        case p47::kS_JoinGame:
+        case p47::kS_Chat:
+        case p47::kS_EntityEquipment:
+        case p47::kS_UpdateHealth:
+        case p47::kS_Respawn:
+        case p47::kS_PlayerPosLook:
+        case p47::kS_HeldItemSlot:
+        case p47::kS_Animation:
+        case p47::kS_SpawnPlayer:
+        case p47::kS_CollectItem:
+        case p47::kS_SpawnObject:
+        case p47::kS_SpawnMob:
+        case p47::kS_EntityVelocity:
+        case p47::kS_DestroyEntities:
+        case p47::kS_EntityRelMove:
+        case p47::kS_EntityLook:
+        case p47::kS_EntityMoveLook:
+        case p47::kS_EntityTeleport:
+        case p47::kS_EntityHeadLook:
+        case p47::kS_EntityStatus:
+        case p47::kS_EntityMetadata:
+        case p47::kS_EntityEffect:
+        case p47::kS_RemoveEntityEffect:
+        case p47::kS_EntityProperties:
+        case p47::kS_MapChunk:
+        case p47::kS_MultiBlockChange:
+        case p47::kS_BlockChange:
+        case p47::kS_MapChunkBulk:
+        case p47::kS_Explosion:
+        case p47::kS_ChangeGameState:
+        case p47::kS_OpenWindow:
+        case p47::kS_CloseWindow:
+        case p47::kS_SetSlot:
+        case p47::kS_WindowItems:
+        case p47::kS_ConfirmTransaction:
+        case p47::kS_PlayerListItem:
+        case p47::kS_PlayerAbilities:
+        case p47::kS_TabComplete:
+        case p47::kS_ScoreboardObjective:
+        case p47::kS_UpdateScore:
+        case p47::kS_DisplayScoreboard:
+        case p47::kS_Teams:
+        case p47::kS_Title:
+        case p47::kS_PlayerListHeaderFooter:
+        case p47::kS_ResourcePackSend:
+            return true;
+        default:
+            return false;
+    }
+}
+
+constexpr bool is_causal_play_packet(int32_t pid) {
+    switch (pid) {
+        case p47::kS_Chat:
+        case p47::kS_EntityEquipment:
+        case p47::kS_Animation:
+        case p47::kS_EntityHeadLook:
+        case p47::kS_TabComplete:
+        case p47::kS_ScoreboardObjective:
+        case p47::kS_UpdateScore:
+        case p47::kS_DisplayScoreboard:
+        case p47::kS_Teams:
+        case p47::kS_Title:
+        case p47::kS_PlayerListHeaderFooter:
+            return false;
+        default:
+            return true;
+    }
 }
 
 int connect_parallel_candidates(
@@ -314,8 +389,9 @@ void NetClient::start_connect(const std::string& host, uint16_t port, const std:
     tcp_rtt_us_.store(0, std::memory_order_relaxed);
     tcp_min_rtt_us_.store(0, std::memory_order_relaxed);
     rx_ready_.store(false, std::memory_order_release);
-    rx_enqueued_seq_.store(0, std::memory_order_release);
-    rx_handled_seq_.store(0, std::memory_order_release);
+    rx_causal_enqueued_seq_.store(0, std::memory_order_release);
+    rx_causal_handled_seq_.store(0, std::memory_order_release);
+    tx_pending_.store(false, std::memory_order_release);
     {
         std::lock_guard<std::mutex> lk(status_mu_);
         status_text_ = "Connecting to " + host + ":" + std::to_string(port);
@@ -333,6 +409,7 @@ void NetClient::start_connect(const std::string& host, uint16_t port, const std:
         std::lock_guard<std::mutex> lk(rx_mu_);
         rx_queue_.clear();
         rx_queue_.end_seq = 0;
+        rx_queue_.causal_end_seq = 0;
     }
     wake_fd_ = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
     io_thread_ = std::thread(&NetClient::io_loop, this);
@@ -382,6 +459,7 @@ void NetClient::enqueue_tx_locked(int32_t id, const uint8_t* data, size_t len) {
 bool NetClient::flush_tx_locked(bool& need_epollout) {
     if (tx_sock_fd_ < 0) {
         need_epollout = false;
+        tx_pending_.store(false, std::memory_order_release);
         return true;
     }
     while (tx_sent_ < tx_buf_.size()) {
@@ -393,16 +471,55 @@ bool NetClient::flush_tx_locked(bool& need_epollout) {
             continue;
         } else if (errno == EAGAIN || errno == EWOULDBLOCK) {
             need_epollout = true;
+            tx_pending_.store(true, std::memory_order_release);
             return true;
         } else {
             need_epollout = true;
+            tx_pending_.store(true, std::memory_order_release);
             return false;
         }
     }
     tx_buf_.clear();
     tx_sent_ = 0;
     need_epollout = false;
+    tx_pending_.store(false, std::memory_order_release);
     return true;
+}
+
+bool NetClient::send_small_or_enqueue_locked(int32_t id, const uint8_t* data, size_t len, bool& need_epollout) {
+    const int32_t thr = compression_threshold_.load(std::memory_order_acquire);
+    uint8_t wire[128];
+    size_t wlen = 0;
+    if (tx_sock_fd_ >= 0 && tx_buf_.empty() &&
+        PacketFramer::encode_small_uncompressed(id, data, len, thr, wire, sizeof(wire), wlen)) {
+        tx_packets_.fetch_add(1, std::memory_order_relaxed);
+        size_t sent = 0;
+        while (sent < wlen) {
+            const ssize_t w = send(tx_sock_fd_, wire + sent, wlen - sent, MSG_NOSIGNAL | MSG_DONTWAIT);
+            if (w > 0) {
+                sent += static_cast<size_t>(w);
+            } else if (errno == EINTR) {
+                continue;
+            } else if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                tx_buf_.insert(tx_buf_.end(), wire + sent, wire + wlen);
+                tx_sent_ = 0;
+                need_epollout = true;
+                tx_pending_.store(true, std::memory_order_release);
+                return true;
+            } else {
+                tx_buf_.insert(tx_buf_.end(), wire + sent, wire + wlen);
+                tx_sent_ = 0;
+                need_epollout = true;
+                tx_pending_.store(true, std::memory_order_release);
+                return false;
+            }
+        }
+        need_epollout = false;
+        tx_pending_.store(false, std::memory_order_release);
+        return true;
+    }
+    enqueue_tx_locked(id, data, len);
+    return flush_tx_locked(need_epollout);
 }
 
 void NetClient::begin_tx_batch() {
@@ -428,16 +545,33 @@ void NetClient::end_tx_batch() {
     }
 }
 
+void NetClient::flush_tx_batch_now() {
+    bool should_wake = false;
+    {
+        std::lock_guard<std::mutex> lk(tx_mu_);
+        if (!tx_buf_.empty()) {
+            tx_batch_dirty_ = false;
+            bool need_ep = false;
+            if (!flush_tx_locked(need_ep) || need_ep) {
+                should_wake = true;
+            }
+        }
+    }
+    if (should_wake) {
+        wake_io();
+    }
+}
+
 void NetClient::send_packet(const p47::RawPacket& pkt) {
     bool should_wake = false;
     {
         std::lock_guard<std::mutex> lk(tx_mu_);
-        enqueue_tx_locked(pkt.id, pkt.data.data(), pkt.data.size());
         if (tx_batch_depth_ > 0) {
+            enqueue_tx_locked(pkt.id, pkt.data.data(), pkt.data.size());
             tx_batch_dirty_ = true;
         } else {
             bool need_ep = false;
-            if (!flush_tx_locked(need_ep) || need_ep) {
+            if (!send_small_or_enqueue_locked(pkt.id, pkt.data.data(), pkt.data.size(), need_ep) || need_ep) {
                 should_wake = true;
             }
         }
@@ -486,10 +620,12 @@ void NetClient::send_packet_batch(const p47::RawPacket* pkts, size_t count) {
 void NetClient::drain_incoming(RxBatch& out) {
     out.clear();
     out.end_seq = 0;
+    out.causal_end_seq = 0;
     std::lock_guard<std::mutex> lk(rx_mu_);
     out.data.swap(rx_queue_.data);
     out.spans.swap(rx_queue_.spans);
     out.end_seq = rx_queue_.end_seq;
+    out.causal_end_seq = rx_queue_.causal_end_seq;
     rx_ready_.store(false, std::memory_order_release);
 }
 
@@ -591,6 +727,7 @@ void NetClient::io_loop() {
             struct addrinfo hints{};
             hints.ai_family = AF_UNSPEC;
             hints.ai_socktype = SOCK_STREAM;
+            hints.ai_flags = AI_ADDRCONFIG;
             struct addrinfo* res = nullptr;
             const int gai = getaddrinfo(host_.c_str(), port_str.c_str(), &hints, &res);
             if (gai != 0 || !res) {
@@ -753,12 +890,15 @@ void NetClient::io_loop() {
     RxBatch batch;
     batch.data.reserve(65536u);
     batch.spans.reserve(64u);
-    bool prev_want_write = true;
+    bool prev_want_write = tx_pending_.load(std::memory_order_acquire);
+    if (!prev_want_write) {
+        set_sock_events(EPOLLIN | EPOLLRDHUP | EPOLLHUP | EPOLLERR);
+    }
     uint64_t last_rtt_poll_ns = now_ns();
 
     while (!stop_flag_.load(std::memory_order_acquire)) {
         bool want_write = false;
-        {
+        if (tx_pending_.load(std::memory_order_acquire)) {
             std::lock_guard<std::mutex> lk(tx_mu_);
             if (!flush_tx_locked(want_write)) {
                 fail_with("TCP send error");
@@ -792,14 +932,27 @@ void NetClient::io_loop() {
                 continue;
             }
             if (events[i].data.fd == sock_fd_) {
+                if (events[i].events & EPOLLOUT) {
+                    tx_pending_.store(true, std::memory_order_release);
+                }
                 if (events[i].events & EPOLLIN) {
                     bool got_any_rx = false;
+                    bool sent_tx_in_burst = false;
+                    bool quickack_armed_in_loop = false;
+                    bool batch_has_causal = false;
                     for (;;) {
                         constexpr size_t kRecvChunk = 65536u;
                         uint8_t* wptr = framer.prepare_rx(kRecvChunk);
                         const ssize_t r = recv(sock_fd_, wptr, kRecvChunk, 0);
                         if (r > 0) {
                             got_any_rx = true;
+#ifdef TCP_QUICKACK
+                            if (r >= 1024) {
+                                int one = 1;
+                                setsockopt(sock_fd_, IPPROTO_TCP, TCP_QUICKACK, &one, sizeof(one));
+                                quickack_armed_in_loop = true;
+                            }
+#endif
                             framer.commit_rx(static_cast<size_t>(r));
                             for (;;) {
                                 int32_t pid = -1;
@@ -866,11 +1019,11 @@ void NetClient::io_loop() {
                                             const auto reply = p47::build_keep_alive(ka_id);
                                             bool need_ep = false;
                                             std::lock_guard<std::mutex> lk(tx_mu_);
-                                            enqueue_tx_locked(reply.id, reply.data.data(), reply.data.size());
-                                            if (!flush_tx_locked(need_ep)) {
+                                            if (!send_small_or_enqueue_locked(reply.id, reply.data.data(), reply.data.size(), need_ep)) {
                                                 fail_with("TCP send error");
                                                 return;
                                             }
+                                            sent_tx_in_burst = true;
                                             keepalives_echoed_.fetch_add(1, std::memory_order_relaxed);
                                         }
                                     } else if (pid == p47::kS_ConfirmTransaction) {
@@ -879,18 +1032,19 @@ void NetClient::io_loop() {
                                         int16_t action = 0;
                                         bool accepted = false;
                                         if (br.read_i8(wid) && br.read_i16(action) && br.read_bool(accepted) &&
-                                            wid == 0 && !accepted && batch.empty() &&
-                                            rx_handled_seq_.load(std::memory_order_acquire) == rx_enqueued_seq_.load(std::memory_order_relaxed)) {
+                                            wid == 0 && !accepted && !batch_has_causal &&
+                                            rx_causal_handled_seq_.load(std::memory_order_acquire) == rx_causal_enqueued_seq_.load(std::memory_order_relaxed)) {
                                             const auto reply = p47::build_confirm_transaction(wid, action, true);
                                             bool need_ep = false;
                                             std::lock_guard<std::mutex> lk(tx_mu_);
-                                            enqueue_tx_locked(reply.id, reply.data.data(), reply.data.size());
-                                            if (!flush_tx_locked(need_ep)) {
+                                            if (!send_small_or_enqueue_locked(reply.id, reply.data.data(), reply.data.size(), need_ep)) {
                                                 fail_with("TCP send error");
                                                 return;
                                             }
+                                            sent_tx_in_burst = true;
                                             tx_confirms_fast_echoed_.fetch_add(1, std::memory_order_relaxed);
                                         } else {
+                                            batch_has_causal = true;
                                             const uint32_t off = static_cast<uint32_t>(batch.data.size());
                                             if (plen > 0u) {
                                                 batch.data.insert(batch.data.end(), pdata, pdata + plen);
@@ -905,7 +1059,10 @@ void NetClient::io_loop() {
                                         std::fprintf(stderr, "[net] %s\n", msg.c_str());
                                         fail_with(msg);
                                         return;
-                                    } else {
+                                    } else if (is_handled_play_packet(pid)) {
+                                        if (is_causal_play_packet(pid)) {
+                                            batch_has_causal = true;
+                                        }
                                         const uint32_t off = static_cast<uint32_t>(batch.data.size());
                                         if (plen > 0u) {
                                             batch.data.insert(batch.data.end(), pdata, pdata + plen);
@@ -915,9 +1072,12 @@ void NetClient::io_loop() {
                                 }
                             }
                             if (!batch.empty()) {
-                                const uint64_t seq = rx_enqueued_seq_.fetch_add(1, std::memory_order_relaxed) + 1ULL;
+                                const uint64_t cseq = batch_has_causal
+                                    ? (rx_causal_enqueued_seq_.fetch_add(1, std::memory_order_relaxed) + 1ULL)
+                                    : rx_causal_enqueued_seq_.load(std::memory_order_relaxed);
                                 {
                                     std::lock_guard<std::mutex> lk(rx_mu_);
+                                    const uint64_t seq = rx_queue_.end_seq + 1ULL;
                                     if (rx_queue_.empty()) {
                                         rx_queue_.data.swap(batch.data);
                                         rx_queue_.spans.swap(batch.spans);
@@ -931,9 +1091,14 @@ void NetClient::io_loop() {
                                         }
                                     }
                                     rx_queue_.end_seq = seq;
+                                    rx_queue_.causal_end_seq = cseq;
                                     rx_ready_.store(true, std::memory_order_release);
                                 }
                                 batch.clear();
+                                batch_has_causal = false;
+                            }
+                            if (static_cast<size_t>(r) < kRecvChunk) {
+                                break;
                             }
                         } else if (r == 0) {
                             framer.commit_rx(0u);
@@ -941,14 +1106,6 @@ void NetClient::io_loop() {
                             break;
                         } else if (errno == EAGAIN || errno == EWOULDBLOCK) {
                             framer.commit_rx(0u);
-#ifdef TCP_QUICKACK
-                            if (got_any_rx) {
-                                int one = 1;
-                                setsockopt(sock_fd_, IPPROTO_TCP, TCP_QUICKACK, &one, sizeof(one));
-                            }
-#else
-                            (void)got_any_rx;
-#endif
                             break;
                         } else if (errno == EINTR) {
                             framer.commit_rx(0u);
@@ -959,6 +1116,16 @@ void NetClient::io_loop() {
                             return;
                         }
                     }
+#ifdef TCP_QUICKACK
+                    if (got_any_rx && !sent_tx_in_burst && !quickack_armed_in_loop) {
+                        int one = 1;
+                        setsockopt(sock_fd_, IPPROTO_TCP, TCP_QUICKACK, &one, sizeof(one));
+                    }
+#else
+                    (void)got_any_rx;
+                    (void)sent_tx_in_burst;
+                    (void)quickack_armed_in_loop;
+#endif
                 }
                 if (sock_closed || (events[i].events & (EPOLLRDHUP | EPOLLHUP | EPOLLERR))) {
                     if (!stop_flag_.load(std::memory_order_acquire)) {

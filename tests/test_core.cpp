@@ -255,12 +255,30 @@ void test_protocol47_codec_and_framer() {
     SS_CHECK(trunc.read_varint(dummy));
     SS_CHECK(!trunc.read_varint(dummy));
 
-    // PacketFramer uncompressed + compressed round-trip
+    // PacketFramer uncompressed + compressed round-trip + uninitialized slab prepare_rx/commit_rx
     std::vector<uint8_t> big_payload(1024, 0x41u);
     std::vector<uint8_t> wire;
     SS_CHECK(ss::PacketFramer::encode_packet(0x21, big_payload.data(), big_payload.size(), -1, wire));
     SS_CHECK(ss::PacketFramer::encode_packet(0x01, big_payload.data(), 10, 256, wire));
     SS_CHECK(ss::PacketFramer::encode_packet(0x26, big_payload.data(), big_payload.size(), 256, wire));
+
+    // encode_small_uncompressed byte-for-byte parity with encode_packet
+    {
+        uint8_t small_wire[128]{};
+        size_t small_len = 0;
+        std::vector<uint8_t> ref_wire;
+        SS_CHECK(ss::PacketFramer::encode_small_uncompressed(0x0F, big_payload.data(), 4, -1, small_wire, sizeof(small_wire), small_len));
+        SS_CHECK(ss::PacketFramer::encode_packet(0x0F, big_payload.data(), 4, -1, ref_wire));
+        SS_CHECK(small_len == ref_wire.size() && std::memcmp(small_wire, ref_wire.data(), small_len) == 0);
+
+        ref_wire.clear();
+        SS_CHECK(ss::PacketFramer::encode_small_uncompressed(0x00, big_payload.data(), 10, 256, small_wire, sizeof(small_wire), small_len));
+        SS_CHECK(ss::PacketFramer::encode_packet(0x00, big_payload.data(), 10, 256, ref_wire));
+        SS_CHECK(small_len == ref_wire.size() && std::memcmp(small_wire, ref_wire.data(), small_len) == 0);
+
+        // Above compression threshold must decline fast uncompressed path
+        SS_CHECK(!ss::PacketFramer::encode_small_uncompressed(0x21, big_payload.data(), 300, 256, small_wire, sizeof(small_wire), small_len));
+    }
 
     ss::PacketFramer framer;
     framer.append_bytes(wire.data(), 7);  // partial chunk feed
@@ -272,6 +290,27 @@ void test_protocol47_codec_and_framer() {
     SS_CHECK(framer.pop_packet(256, pkt, err) == 1 && pkt.id == 0x01 && pkt.payload.size() == 10);
     SS_CHECK(framer.pop_packet(256, pkt, err) == 1 && pkt.id == 0x26 && pkt.payload.size() == 1024);
     SS_CHECK(framer.pop_packet(256, pkt, err) == 0);
+
+    // prepare_rx / commit_rx across > 131072B growth
+    {
+        std::vector<uint8_t> huge_payload(140000u, 0x5Au);
+        std::vector<uint8_t> huge_wire;
+        SS_CHECK(ss::PacketFramer::encode_packet(0x21, huge_payload.data(), huge_payload.size(), -1, huge_wire));
+        size_t off = 0;
+        while (off < huge_wire.size()) {
+            const size_t chunk = std::min<size_t>(65536u, huge_wire.size() - off);
+            uint8_t* dst = framer.prepare_rx(65536u);
+            std::memcpy(dst, huge_wire.data() + off, chunk);
+            framer.commit_rx(chunk);
+            off += chunk;
+        }
+        int32_t out_id = -1;
+        const uint8_t* out_ptr = nullptr;
+        size_t out_len = 0;
+        SS_CHECK(framer.pop_packet_view(-1, out_id, out_ptr, out_len, err) == 1);
+        SS_CHECK(out_id == 0x21 && out_len == huge_payload.size() && out_ptr[0] == 0x5Au && out_ptr[out_len - 1] == 0x5Au);
+        SS_CHECK(framer.pop_packet_view(-1, out_id, out_ptr, out_len, err) == 0);
+    }
 
     // ChatComponent JSON extraction + § code stripping
     const std::string c1 = ss::parse_chat_component(

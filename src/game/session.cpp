@@ -674,11 +674,11 @@ void GameSession::handle_packet(int32_t pkt_id, const uint8_t* payload, size_t p
             dig_delay_ticks = 0;
             release_use_item(false);
             right_click_delay_ticks = 0;
+            net_.send_packet_pair(
+                p47::build_custom_payload_brand("vanilla"),
+                p47::build_client_settings("en_US", static_cast<int8_t>(std::clamp(cfg.render_distance, 2, 16)), 0, true, 0x7Fu));
+            net_.flush_tx_batch_now();
             if (on_world_reset_) on_world_reset_();
-
-            net_.send_packet(p47::build_custom_payload_brand("vanilla"));
-            const int8_t vd = static_cast<int8_t>(std::clamp(cfg.render_distance, 2, 16));
-            net_.send_packet(p47::build_client_settings("en_US", vd, 0, true, 0x7Fu));
             std::printf("[play] JoinGame entity=%d gm=%u dim=%d level=%s\n",
                         entity_id, static_cast<unsigned>(gamemode), static_cast<int>(dimension), lvl.c_str());
             break;
@@ -1013,10 +1013,13 @@ void GameSession::drain_rx_only(uint64_t now_ns_val, const Config& cfg) {
         NetClient::ScopedTxBatch rx_reply_batch(net_);
         const uint8_t* base = rx_scratch_.data.data();
         for (const RxPacketSpan& sp : rx_scratch_.spans) {
+            if (sp.id == p47::kS_MapChunk || sp.id == p47::kS_MapChunkBulk) {
+                net_.flush_tx_batch_now();
+            }
             handle_packet(sp.id, base + sp.offset, sp.size, cfg);
         }
     }
-    net_.mark_rx_handled(rx_scratch_.end_seq);
+    net_.mark_rx_handled(rx_scratch_.causal_end_seq);
 }
 
 void GameSession::update(uint64_t now_ns_val, const Config& cfg, const PlayerInput& input, ChunkWorld* world) {

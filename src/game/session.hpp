@@ -70,6 +70,8 @@ public:
     const std::string& chat_input() const { return chat_input_; }
     const std::deque<std::string>& chat_log() const { return chat_log_; }
     NetStats net_stats() const { return net_.stats(); }
+    NetState net_state() const { return net_.state(); }
+    int32_t net_tcp_rtt_ms() const { return net_.tcp_rtt_ms(); }
     double tick_alpha() const {
         const double a = static_cast<double>(tick_accum_ns_) / 50000000.0;
         return (a < 0.0) ? 0.0 : (a > 1.0 ? 1.0 : a);
