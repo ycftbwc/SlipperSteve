@@ -139,6 +139,9 @@ void test_frustum() {
     SS_CHECK(!f.aabb_visible(-1.0f, -1.0f, -20.0f, 1.0f, 1.0f, -10.0f));
     SS_CHECK(!f.aabb_visible(50.0f, -1.0f, 10.0f, 60.0f, 1.0f, 12.0f));
     SS_CHECK(!f.aabb_visible(-1.0f, -1.0f, 600.0f, 1.0f, 1.0f, 610.0f));
+    SS_CHECK(f.section16_visible(0.0f, 0.0f, 16.0f));
+    SS_CHECK(!f.section16_visible(0.0f, 0.0f, -32.0f));
+    SS_CHECK(!f.section16_visible(100.0f, 0.0f, 16.0f));
 
     std::printf("[PASS] test_frustum\n");
 }

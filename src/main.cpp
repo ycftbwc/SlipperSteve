@@ -871,6 +871,9 @@ int main(int argc, char** argv) {
         uint64_t world_pass_t0 = 0;
         ss::RenderFrameMetrics rm = renderer.begin_world_pass(eye, vp, cfg.occlusion_culling, &world_pass_t0);
         if (rm.draw_calls > last_draw_calls) last_draw_calls = rm.draw_calls;
+        if (rm.gpu_elapsed_ns > 0) {
+            live_gpu_ms = static_cast<double>(rm.gpu_elapsed_ns) * 1e-6;
+        }
 
         const double frame_alpha = online_mode ? session.tick_alpha() : 0.0;
         if (online_mode) {
@@ -1278,7 +1281,9 @@ int main(int argc, char** argv) {
         if (t_frame_end - t_last_report >= 1000000000ULL) {
             const double sec = static_cast<double>(t_frame_end - t_last_report) * 1e-9;
             live_fps = static_cast<double>(report_frames) / sec;
-            live_gpu_ms = static_cast<double>(rm.gpu_elapsed_ns) * 1e-6;
+            if (rm.gpu_elapsed_ns > 0) {
+                live_gpu_ms = static_cast<double>(rm.gpu_elapsed_ns) * 1e-6;
+            }
             if (!offline_bench) {
                 const double rss_mib = static_cast<double>(ss::read_rss_kib()) / 1024.0;
                 std::printf("[live] %.1f FPS | chunks=%zu quads=%llu vis=%u | gpu=%.3f ms | RSS=%.1f MiB\n",

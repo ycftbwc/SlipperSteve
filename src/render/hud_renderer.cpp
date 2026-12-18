@@ -127,7 +127,7 @@ layout(std430, binding = 2) readonly buffer HudBuffer {
     HudQuad quads[];
 };
 uniform vec2 uScreen;
-layout(location = 0) out vec4 vColor;
+layout(location = 0) flat out vec4 vColor;
 layout(location = 1) out vec2 vUV;
 layout(location = 2) flat out uint vMode;
 
@@ -140,7 +140,7 @@ void main() {
     HudQuad q = quads[gl_InstanceID];
     vec2 c = kCorners[gl_VertexID];
     vec2 px = vec2(q.x + c.x * q.w, q.y + c.y * q.h);
-    vec2 ndc = vec2((px.x / uScreen.x) * 2.0 - 1.0, 1.0 - (px.y / uScreen.y) * 2.0);
+    vec2 ndc = px * uScreen + vec2(-1.0, 1.0);
     gl_Position = vec4(ndc, 0.0, 1.0);
     vUV = mix(vec2(q.u0, q.v0), vec2(q.u1, q.v1), c);
     vColor = unpackUnorm4x8(q.rgba);
@@ -151,16 +151,16 @@ void main() {
 const char* kHudFS = R"GLSL(#version 460 core
 layout(binding = 0) uniform sampler2D uFontTex;
 layout(binding = 1) uniform sampler2D uItemTex;
-layout(location = 0) in vec4 vColor;
+layout(location = 0) flat in vec4 vColor;
 layout(location = 1) in vec2 vUV;
 layout(location = 2) flat in uint vMode;
 layout(location = 0) out vec4 outColor;
 
 void main() {
     if (vMode == 2u) {
-        outColor = texture(uItemTex, vUV) * vColor;
+        outColor = textureLod(uItemTex, vUV, 0.0) * vColor;
     } else if (vMode == 1u) {
-        outColor = vec4(vColor.rgb, vColor.a * texture(uFontTex, vUV).r);
+        outColor = vec4(vColor.rgb, vColor.a * textureLod(uFontTex, vUV, 0.0).r);
     } else {
         outColor = vColor;
     }
@@ -380,7 +380,7 @@ void HudRenderer::end_and_draw(uint32_t win_w, uint32_t win_h) {
     gl::glBindFramebuffer(GL_FRAMEBUFFER, 0);
     gl::glViewport(0, 0, static_cast<GLsizei>(win_w), static_cast<GLsizei>(win_h));
     gl::glUseProgram(program_);
-    gl::glUniform2f(u_screen_loc_, static_cast<float>(win_w), static_cast<float>(win_h));
+    gl::glUniform2f(u_screen_loc_, 2.0f / static_cast<float>(win_w), -2.0f / static_cast<float>(win_h));
     gl::glBindVertexArray(vao_);
     gl::glBindTextureUnit(0, font_tex_);
     gl::glBindTextureUnit(1, item_tex_);

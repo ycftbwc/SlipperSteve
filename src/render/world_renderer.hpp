@@ -29,10 +29,10 @@ struct DrawElementsIndirectCommand {
 };
 
 struct SectionOriginGPU {
-    int32_t x;
-    int32_t y;
-    int32_t z;
-    int32_t pad;
+    float x;
+    float y;
+    float z;
+    uint32_t axis_mask;
 };
 
 struct RenderFrameMetrics {
@@ -77,6 +77,14 @@ public:
     uint32_t total_sections() const { return active_sections_; }
 
 private:
+    struct FaceBuckets {
+        uint32_t first[6]{};
+        uint32_t count[6]{};
+        int32_t plane[6]{};  // +X/+Y/+Z: min world plane; -X/-Y/-Z: max world plane
+        float min_x = 0.0f, min_y = 0.0f, min_z = 0.0f;
+        float max_x = 0.0f, max_y = 0.0f, max_z = 0.0f;
+    };
+
     struct SectionRecord {
         SectionKey key{};
         int32_t origin_x = 0;
@@ -86,9 +94,11 @@ private:
         QuadAlloc opaque_alloc{};
         uint32_t opaque_first_quad = 0;
         uint32_t opaque_quad_count = 0;
+        FaceBuckets op_buckets{};
         QuadAlloc translucent_alloc{};
         uint32_t translucent_first_quad = 0;
         uint32_t translucent_quad_count = 0;
+        FaceBuckets tr_buckets{};
         int32_t neighbors[6]{-1, -1, -1, -1, -1, -1};
         bool active = false;
     };
@@ -113,7 +123,6 @@ private:
     void retire_deferred_frees();
 
     static constexpr uint32_t kInFlight = 2;
-    static constexpr uint32_t kQueryRing = 3;
     static constexpr uint32_t kMaxQuadsPerSection = 16384;
 
     uint32_t program_ = 0;
@@ -133,8 +142,10 @@ private:
     SectionOriginGPU* tr_origin_ptr_[kInFlight]{};
     GLsync fences_[kInFlight]{};
 
-    uint32_t gpu_queries_[kQueryRing]{};
-    bool query_issued_[kQueryRing]{};
+    uint32_t gpu_query_ = 0;
+    bool query_pending_ = false;
+    bool query_active_ = false;
+    uint32_t query_issued_frame_ = 0;
 
     uint32_t fbo_ = 0;
     uint32_t color_tex_ = 0;
@@ -146,12 +157,15 @@ private:
     uint32_t win_h_ = 768;
     float render_scale_ = 1.0f;
     uint32_t max_sections_ = 16384;
+    uint32_t max_draws_ = 0;
+    uint32_t max_tr_draws_ = 0;
     bool streaming_pool_ = false;
     uint32_t frame_index_ = 0;
     uint64_t total_quads_ = 0;
     uint32_t active_sections_ = 0;
 
     QuadPool quad_pool_;
+    std::vector<PackedQuad> upload_scratch_;
     std::vector<DeferredFree> deferred_frees_;
     std::vector<SectionRecord> sections_;
     std::vector<uint32_t> free_section_slots_;

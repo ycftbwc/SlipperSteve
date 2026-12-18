@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <climits>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -19,79 +20,48 @@ const char* kVertexShaderSrc = R"GLSL(#version 460 core
 layout(std430, binding = 0) readonly buffer QuadBuffer {
     uvec2 quads[];
 };
+struct SectionOrigin {
+    float ox, oy, oz;
+    uint axisMask;
+};
 layout(std430, binding = 1) readonly buffer OriginBuffer {
-    ivec4 origins[];
+    SectionOrigin origins[];
 };
 
 uniform mat4 uViewProj;
 
-layout(location = 0) out vec4 vColor;
-
-const vec3 kFaceOffset[6] = vec3[6](
-    vec3(1.0, 0.0, 0.0), // +X
-    vec3(0.0, 0.0, 0.0), // -X
-    vec3(0.0, 1.0, 0.0), // +Y
-    vec3(0.0, 0.0, 0.0), // -Y
-    vec3(0.0, 0.0, 1.0), // +Z
-    vec3(0.0, 0.0, 0.0)  // -Z
-);
-
-const vec3 kFaceAxisU[6] = vec3[6](
-    vec3(0.0, 1.0, 0.0), // +X: u=+Y
-    vec3(0.0, 0.0, 1.0), // -X: u=+Z
-    vec3(0.0, 0.0, 1.0), // +Y: u=+Z
-    vec3(1.0, 0.0, 0.0), // -Y: u=+X
-    vec3(1.0, 0.0, 0.0), // +Z: u=+X
-    vec3(0.0, 1.0, 0.0)  // -Z: u=+Y
-);
-
-const vec3 kFaceAxisV[6] = vec3[6](
-    vec3(0.0, 0.0, 1.0), // +X: v=+Z
-    vec3(0.0, 1.0, 0.0), // -X: v=+Y
-    vec3(1.0, 0.0, 0.0), // +Y: v=+X
-    vec3(0.0, 0.0, 1.0), // -Y: v=+Z
-    vec3(0.0, 1.0, 0.0), // +Z: v=+Y
-    vec3(1.0, 0.0, 0.0)  // -Z: v=+X
-);
-
-const float kFaceShade[6] = float[6](
-    0.68, // +X
-    0.68, // -X
-    1.00, // +Y
-    0.50, // -Y
-    0.82, // +Z
-    0.82  // -Z
-);
+layout(location = 0) flat out vec4 vColor;
 
 void main() {
-    uint quadIdx = uint(gl_BaseInstance) + (uint(gl_VertexID) >> 2u);
-    uint corner = uint(gl_VertexID) & 3u;
+    uint vid = uint(gl_VertexID);
+    uint quadIdx = uint(gl_BaseInstance) + (vid >> 2u);
+    uint corner = vid & 3u;
 
     uvec2 q = quads[quadIdx];
     uint w0 = q.x;
-    vec3 base = vec3(
-        float(w0 & 15u),
-        float((w0 >> 4u) & 15u),
-        float((w0 >> 8u) & 15u));
-    float w = float(((w0 >> 12u) & 15u) + 1u);
-    float h = float(((w0 >> 16u) & 15u) + 1u);
-    uint face = min((w0 >> 20u) & 7u, 5u);
+    uint lx = w0 & 15u;
+    uint ly = (w0 >> 4u) & 15u;
+    uint lz = (w0 >> 8u) & 15u;
+    uint w = ((w0 >> 12u) & 15u) + 1u;
+    uint h = ((w0 >> 16u) & 15u) + 1u;
 
-    float cu = ((corner == 1u) || (corner == 2u)) ? w : 0.0;
-    float cv = (corner >= 2u) ? h : 0.0;
+    uint cu = (((corner + 1u) & 2u) != 0u) ? w : 0u;
+    uint cv = ((corner & 2u) != 0u) ? h : 0u;
 
-    vec3 localPos = base + kFaceOffset[face] + kFaceAxisU[face] * cu + kFaceAxisV[face] * cv;
+    SectionOrigin o = origins[gl_DrawID];
+    uint m = o.axisMask;
+    lx += ((m & 1u) != 0u ? cu : 0u) + ((m & 8u) != 0u ? cv : 0u);
+    ly += ((m & 2u) != 0u ? cu : 0u) + ((m & 16u) != 0u ? cv : 0u);
+    lz += ((m & 4u) != 0u ? cu : 0u) + ((m & 32u) != 0u ? cv : 0u);
 
-    ivec3 secOrigin = origins[gl_DrawID].xyz;
-    gl_Position = uViewProj * vec4(vec3(secOrigin) + localPos, 1.0);
-
-    vec4 rgba = unpackUnorm4x8(q.y);
-    vColor = vec4(rgba.rgb * kFaceShade[face], rgba.a);
+    vec3 wp = vec3(o.ox + float(lx), o.oy + float(ly), o.oz + float(lz));
+    gl_Position = uViewProj * vec4(wp, 1.0);
+    vColor = unpackUnorm4x8(q.y);
 }
 )GLSL";
 
 const char* kFragmentShaderSrc = R"GLSL(#version 460 core
-layout(location = 0) in vec4 vColor;
+layout(location = 0) flat in vec4 vColor;
 layout(location = 0) out vec4 outColor;
 
 void main() {
@@ -114,13 +84,126 @@ layout(binding = 0) uniform sampler2D uSceneTex;
 layout(location = 0) in vec2 vUV;
 layout(location = 0) out vec4 outColor;
 void main() {
-    outColor = vec4(texture(uSceneTex, vUV).rgb, 1.0);
+    outColor = vec4(textureLod(uSceneTex, vUV, 0.0).rgb, 1.0);
 }
 )GLSL";
 
 constexpr int kDirDx[6] = {1, -1, 0, 0, 0, 0};
 constexpr int kDirDy[6] = {0, 0, 1, -1, 0, 0};
 constexpr int kDirDz[6] = {0, 0, 0, 0, 1, -1};
+
+constexpr float kFaceShade[6] = {0.68f, 0.68f, 1.00f, 0.50f, 0.82f, 0.82f};
+constexpr float kFaceOffX[6] = {1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+constexpr float kFaceOffY[6] = {0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f};
+constexpr float kFaceOffZ[6] = {0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f};
+constexpr uint32_t kFaceAxisMask[6] = {
+    0x22u,  // +X: u=+Y(2), v=+Z(32)
+    0x14u,  // -X: u=+Z(4), v=+Y(16)
+    0x0Cu,  // +Y: u=+Z(4), v=+X(8)
+    0x21u,  // -Y: u=+X(1), v=+Z(32)
+    0x11u,  // +Z: u=+X(1), v=+Y(16)
+    0x0Au   // -Z: u=+Y(2), v=+X(8)
+};
+
+inline uint32_t bake_face_shade(uint32_t rgba, uint32_t face) {
+    if (face == FACE_POS_Y) return rgba;
+    const float s = kFaceShade[face];
+    const uint32_t r = static_cast<uint32_t>(static_cast<float>(rgba & 0xFFu) * s + 0.5f);
+    const uint32_t g = static_cast<uint32_t>(static_cast<float>((rgba >> 8u) & 0xFFu) * s + 0.5f);
+    const uint32_t b = static_cast<uint32_t>(static_cast<float>((rgba >> 16u) & 0xFFu) * s + 0.5f);
+    return (rgba & 0xFF000000u) | (r & 0xFFu) | ((g & 0xFFu) << 8u) | ((b & 0xFFu) << 16u);
+}
+
+template <typename FaceBucketsT>
+inline void build_face_buckets(
+    const PackedQuad* src,
+    uint32_t count,
+    uint32_t base_offset,
+    int32_t ox,
+    int32_t oy,
+    int32_t oz,
+    PackedQuad* dst,
+    FaceBucketsT& out) {
+    out = FaceBucketsT{};
+    if (count == 0u) return;
+
+    uint32_t counts[6]{};
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint32_t f = std::min(quad_face(src[i]), 5u);
+        ++counts[f];
+    }
+
+    uint32_t write_idx[6]{};
+    uint32_t prefix = 0u;
+    for (uint32_t f = 0; f < 6u; ++f) {
+        out.first[f] = base_offset + prefix;
+        out.count[f] = counts[f];
+        write_idx[f] = prefix;
+        prefix += counts[f];
+    }
+
+    out.plane[0] = INT32_MAX;
+    out.plane[1] = INT32_MIN;
+    out.plane[2] = INT32_MAX;
+    out.plane[3] = INT32_MIN;
+    out.plane[4] = INT32_MAX;
+    out.plane[5] = INT32_MIN;
+
+    int32_t lx_min = 16, ly_min = 16, lz_min = 16;
+    int32_t lx_max = 0, ly_max = 0, lz_max = 0;
+
+    for (uint32_t i = 0; i < count; ++i) {
+        const PackedQuad q = src[i];
+        const uint32_t f = std::min(quad_face(q), 5u);
+        dst[write_idx[f]++] = {q.word0, bake_face_shade(q.word1, f)};
+
+        const int32_t x = static_cast<int32_t>(quad_x(q));
+        const int32_t y = static_cast<int32_t>(quad_y(q));
+        const int32_t z = static_cast<int32_t>(quad_z(q));
+        const int32_t w = static_cast<int32_t>(quad_w(q));
+        const int32_t h = static_cast<int32_t>(quad_h(q));
+
+        int32_t x0 = x, x1 = x, y0 = y, y1 = y, z0 = z, z1 = z;
+        switch (f) {
+            case FACE_POS_X:
+                out.plane[0] = std::min(out.plane[0], ox + x + 1);
+                x0 = x + 1; x1 = x + 1; y0 = y; y1 = y + w; z0 = z; z1 = z + h;
+                break;
+            case FACE_NEG_X:
+                out.plane[1] = std::max(out.plane[1], ox + x);
+                x0 = x; x1 = x; y0 = y; y1 = y + h; z0 = z; z1 = z + w;
+                break;
+            case FACE_POS_Y:
+                out.plane[2] = std::min(out.plane[2], oy + y + 1);
+                x0 = x; x1 = x + h; y0 = y + 1; y1 = y + 1; z0 = z; z1 = z + w;
+                break;
+            case FACE_NEG_Y:
+                out.plane[3] = std::max(out.plane[3], oy + y);
+                x0 = x; x1 = x + w; y0 = y; y1 = y; z0 = z; z1 = z + h;
+                break;
+            case FACE_POS_Z:
+                out.plane[4] = std::min(out.plane[4], oz + z + 1);
+                x0 = x; x1 = x + w; y0 = y; y1 = y + h; z0 = z + 1; z1 = z + 1;
+                break;
+            case FACE_NEG_Z:
+                out.plane[5] = std::max(out.plane[5], oz + z);
+                x0 = x; x1 = x + h; y0 = y; y1 = y + w; z0 = z; z1 = z;
+                break;
+            default:
+                break;
+        }
+        lx_min = std::min(lx_min, x0); lx_max = std::max(lx_max, x1);
+        ly_min = std::min(ly_min, y0); ly_max = std::max(ly_max, y1);
+        lz_min = std::min(lz_min, z0); lz_max = std::max(lz_max, z1);
+    }
+
+    out.min_x = static_cast<float>(ox + lx_min);
+    out.min_y = static_cast<float>(oy + ly_min);
+    out.min_z = static_cast<float>(oz + lz_min);
+    out.max_x = static_cast<float>(ox + lx_max);
+    out.max_y = static_cast<float>(oy + ly_max);
+    out.max_z = static_cast<float>(oz + lz_max);
+}
 
 }  // namespace
 
@@ -204,10 +287,12 @@ bool WorldRenderer::init(uint32_t win_w, uint32_t win_h, float render_scale, uin
     gl::glNamedBufferStorage(ebo_, static_cast<GLsizeiptr>(indices.size() * sizeof(uint16_t)), indices.data(), 0);
     gl::glVertexArrayElementBuffer(vao_, ebo_);
 
-    // Note: *2 capacity in indirect/origin buffers handles opaque + translucent sub-draws cleanly if needed
+    // Up to 3 front-facing face buckets per visible section in 1 MDI call
+    max_draws_ = std::min<uint32_t>(max_sections_ * 3u + 64u, 32768u);
+    max_tr_draws_ = std::min<uint32_t>(max_sections_ * 2u + 64u, 16384u);
     const GLbitfield map_flags = GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT | GL_MAP_COHERENT_BIT;
-    const GLsizeiptr indirect_bytes = static_cast<GLsizeiptr>(max_sections_) * sizeof(DrawElementsIndirectCommand);
-    const GLsizeiptr origin_bytes = static_cast<GLsizeiptr>(max_sections_) * sizeof(SectionOriginGPU);
+    const GLsizeiptr indirect_bytes = static_cast<GLsizeiptr>(max_draws_) * sizeof(DrawElementsIndirectCommand);
+    const GLsizeiptr origin_bytes = static_cast<GLsizeiptr>(max_draws_) * sizeof(SectionOriginGPU);
 
     for (uint32_t i = 0; i < kInFlight; ++i) {
         gl::glCreateBuffers(1, &indirect_buf_[i]);
@@ -227,16 +312,18 @@ bool WorldRenderer::init(uint32_t win_w, uint32_t win_h, float render_scale, uin
     }
 
     if (streaming_pool_) {
+        const GLsizeiptr tr_indirect_bytes = static_cast<GLsizeiptr>(max_tr_draws_) * sizeof(DrawElementsIndirectCommand);
+        const GLsizeiptr tr_origin_bytes = static_cast<GLsizeiptr>(max_tr_draws_) * sizeof(SectionOriginGPU);
         for (uint32_t i = 0; i < kInFlight; ++i) {
             gl::glCreateBuffers(1, &tr_indirect_buf_[i]);
-            gl::glNamedBufferStorage(tr_indirect_buf_[i], indirect_bytes, nullptr, map_flags);
+            gl::glNamedBufferStorage(tr_indirect_buf_[i], tr_indirect_bytes, nullptr, map_flags);
             tr_indirect_ptr_[i] = static_cast<DrawElementsIndirectCommand*>(
-                gl::glMapNamedBufferRange(tr_indirect_buf_[i], 0, indirect_bytes, map_flags));
+                gl::glMapNamedBufferRange(tr_indirect_buf_[i], 0, tr_indirect_bytes, map_flags));
 
             gl::glCreateBuffers(1, &tr_origin_buf_[i]);
-            gl::glNamedBufferStorage(tr_origin_buf_[i], origin_bytes, nullptr, map_flags);
+            gl::glNamedBufferStorage(tr_origin_buf_[i], tr_origin_bytes, nullptr, map_flags);
             tr_origin_ptr_[i] = static_cast<SectionOriginGPU*>(
-                gl::glMapNamedBufferRange(tr_origin_buf_[i], 0, origin_bytes, map_flags));
+                gl::glMapNamedBufferRange(tr_origin_buf_[i], 0, tr_origin_bytes, map_flags));
 
             if (!tr_indirect_ptr_[i] || !tr_origin_ptr_[i]) {
                 std::fprintf(stderr, "glMapNamedBufferRange (translucent) failed\n");
@@ -252,10 +339,11 @@ bool WorldRenderer::init(uint32_t win_w, uint32_t win_h, float render_scale, uin
             GL_DYNAMIC_STORAGE_BIT);
     }
 
-    gl::glGenQueries(kQueryRing, gpu_queries_);
+    gl::glGenQueries(1, &gpu_query_);
     if (!create_render_scale_fbo()) return false;
 
     gl::glClipControl(GL_LOWER_LEFT, GL_ZERO_TO_ONE);
+    gl::glDisable(GL_DITHER);
     gl::glEnable(GL_DEPTH_TEST);
     gl::glDepthFunc(GL_GREATER);
     gl::glClearDepth(0.0);
@@ -285,6 +373,7 @@ void WorldRenderer::upload_static_world(const std::vector<PackedQuad>& quads, co
     total_quads_ = quads.size();
 
     sections_.resize(sections.size());
+    std::vector<PackedQuad> gpu_quads(quads.size());
     for (size_t i = 0; i < sections.size(); ++i) {
         SectionRecord& r = sections_[i];
         r.origin_x = sections[i].origin_x;
@@ -293,8 +382,20 @@ void WorldRenderer::upload_static_world(const std::vector<PackedQuad>& quads, co
         r.key = {r.origin_x >> 4, r.origin_y >> 4, r.origin_z >> 4};
         r.opaque_first_quad = sections[i].first_quad;
         r.opaque_quad_count = sections[i].quad_count;
-        r.active = (sections[i].quad_count > 0u);
-        if (r.active) ++active_sections_;
+        if (sections[i].quad_count > 0u) {
+            build_face_buckets(
+                quads.data() + sections[i].first_quad,
+                sections[i].quad_count,
+                sections[i].first_quad,
+                r.origin_x, r.origin_y, r.origin_z,
+                gpu_quads.data() + sections[i].first_quad,
+                r.op_buckets);
+            r.active = true;
+            ++active_sections_;
+        } else {
+            r.op_buckets = {};
+            r.active = false;
+        }
     }
 
     if (quad_ssbo_) {
@@ -302,8 +403,8 @@ void WorldRenderer::upload_static_world(const std::vector<PackedQuad>& quads, co
         quad_ssbo_ = 0;
     }
     gl::glCreateBuffers(1, &quad_ssbo_);
-    const size_t bytes = std::max<size_t>(1, quads.size()) * sizeof(PackedQuad);
-    const void* data = quads.empty() ? nullptr : static_cast<const void*>(quads.data());
+    const size_t bytes = std::max<size_t>(1, gpu_quads.size()) * sizeof(PackedQuad);
+    const void* data = gpu_quads.empty() ? nullptr : static_cast<const void*>(gpu_quads.data());
     gl::glNamedBufferStorage(quad_ssbo_, static_cast<GLsizeiptr>(bytes), data, 0);
 }
 
@@ -396,42 +497,56 @@ void WorldRenderer::upsert_section(
     if (op_cnt > 0u) {
         QuadAlloc a = quad_pool_.alloc(op_cnt);
         if (a.valid()) {
+            upload_scratch_.resize(op_cnt);
+            build_face_buckets(
+                opaque_quads.data(), op_cnt, a.offset,
+                r.origin_x, r.origin_y, r.origin_z,
+                upload_scratch_.data(), r.op_buckets);
             gl::glNamedBufferSubData(
                 quad_ssbo_,
                 static_cast<GLintptr>(a.offset) * sizeof(PackedQuad),
                 static_cast<GLsizeiptr>(op_cnt) * sizeof(PackedQuad),
-                opaque_quads.data());
+                upload_scratch_.data());
             r.opaque_alloc = a;
             r.opaque_first_quad = a.offset;
             r.opaque_quad_count = op_cnt;
         } else {
             r.opaque_first_quad = 0u;
             r.opaque_quad_count = 0u;
+            r.op_buckets = {};
         }
     } else {
         r.opaque_first_quad = 0u;
         r.opaque_quad_count = 0u;
+        r.op_buckets = {};
     }
 
     const uint32_t tr_cnt = std::min<uint32_t>(static_cast<uint32_t>(translucent_quads.size()), kMaxQuadsPerSection);
     if (tr_cnt > 0u) {
         QuadAlloc a = quad_pool_.alloc(tr_cnt);
         if (a.valid()) {
+            upload_scratch_.resize(tr_cnt);
+            build_face_buckets(
+                translucent_quads.data(), tr_cnt, a.offset,
+                r.origin_x, r.origin_y, r.origin_z,
+                upload_scratch_.data(), r.tr_buckets);
             gl::glNamedBufferSubData(
                 quad_ssbo_,
                 static_cast<GLintptr>(a.offset) * sizeof(PackedQuad),
                 static_cast<GLsizeiptr>(tr_cnt) * sizeof(PackedQuad),
-                translucent_quads.data());
+                upload_scratch_.data());
             r.translucent_alloc = a;
             r.translucent_first_quad = a.offset;
             r.translucent_quad_count = tr_cnt;
         } else {
             r.translucent_first_quad = 0u;
             r.translucent_quad_count = 0u;
+            r.tr_buckets = {};
         }
     } else {
         r.translucent_first_quad = 0u;
         r.translucent_quad_count = 0u;
+        r.tr_buckets = {};
     }
 
     total_quads_ += (r.opaque_quad_count + r.translucent_quad_count);
@@ -459,7 +574,9 @@ void WorldRenderer::remove_section(const SectionKey& key) {
         r.translucent_alloc = {};
     }
     r.opaque_quad_count = 0;
+    r.op_buckets = {};
     r.translucent_quad_count = 0;
+    r.tr_buckets = {};
     unlink_neighbors(slot);
     if (r.active) {
         r.active = false;
@@ -509,21 +626,23 @@ RenderFrameMetrics WorldRenderer::begin_world_pass(const Vec3& eye, const Mat4& 
         retire_deferred_frees();
     }
 
-    const uint32_t read_q = (frame_index_ + 1u) % kQueryRing;
-    if (query_issued_[read_q]) {
+    if (query_pending_ && (frame_index_ - query_issued_frame_) >= 4u) {
         GLint avail = 0;
-        gl::glGetQueryObjectiv(gpu_queries_[read_q], GL_QUERY_RESULT_AVAILABLE, &avail);
+        gl::glGetQueryObjectiv(gpu_query_, GL_QUERY_RESULT_AVAILABLE, &avail);
         if (avail) {
             GLuint64 ns = 0;
-            gl::glGetQueryObjectui64v(gpu_queries_[read_q], GL_QUERY_RESULT, &ns);
+            gl::glGetQueryObjectui64v(gpu_query_, GL_QUERY_RESULT, &ns);
             out.gpu_elapsed_ns = ns;
-            query_issued_[read_q] = false;
+            query_pending_ = false;
         }
     }
 
-    const uint32_t write_q = frame_index_ % kQueryRing;
-    gl::glBeginQuery(GL_TIME_ELAPSED, gpu_queries_[write_q]);
-    query_issued_[write_q] = true;
+    if (!query_pending_ && (frame_index_ & 63u) == 0u) {
+        gl::glBeginQuery(GL_TIME_ELAPSED, gpu_query_);
+        query_pending_ = true;
+        query_active_ = true;
+        query_issued_frame_ = frame_index_;
+    }
 
     const bool use_fbo = (fbo_ != 0);
     gl::glBindFramebuffer(GL_FRAMEBUFFER, use_fbo ? fbo_ : 0);
@@ -566,15 +685,21 @@ RenderFrameMetrics WorldRenderer::begin_world_pass(const Vec3& eye, const Mat4& 
                     const BfsNode cur = bfs_queue_[qh++];
                     const SectionRecord& s = sections_[cur.sec_idx];
 
-                    if (s.opaque_quad_count > 0u || s.translucent_quad_count > 0u) {
+                    const bool vis_op = (s.opaque_quad_count > 0u) &&
+                                        frustum.aabb_visible(s.op_buckets.min_x, s.op_buckets.min_y, s.op_buckets.min_z,
+                                                             s.op_buckets.max_x, s.op_buckets.max_y, s.op_buckets.max_z);
+                    const bool vis_tr = (s.translucent_quad_count > 0u) &&
+                                        frustum.aabb_visible(s.tr_buckets.min_x, s.tr_buckets.min_y, s.tr_buckets.min_z,
+                                                             s.tr_buckets.max_x, s.tr_buckets.max_y, s.tr_buckets.max_z);
+                    if (vis_op || vis_tr) {
                         const float dx = (static_cast<float>(s.origin_x) + 8.0f) - eye.x;
                         const float dy = (static_cast<float>(s.origin_y) + 8.0f) - eye.y;
                         const float dz = (static_cast<float>(s.origin_z) + 8.0f) - eye.z;
                         const uint32_t d_bits = std::bit_cast<uint32_t>(dx * dx + dy * dy + dz * dz);
-                        if (s.opaque_quad_count > 0u) {
+                        if (vis_op) {
                             visible_keys_.push_back((static_cast<uint64_t>(d_bits) << 32) | cur.sec_idx);
                         }
-                        if (s.translucent_quad_count > 0u) {
+                        if (vis_tr) {
                             translucent_keys_.push_back((static_cast<uint64_t>(d_bits) << 32) | cur.sec_idx);
                         }
                     }
@@ -594,7 +719,7 @@ RenderFrameMetrics WorldRenderer::begin_world_pass(const Vec3& eye, const Mat4& 
                         const float mx = static_cast<float>(ns.origin_x);
                         const float my = static_cast<float>(ns.origin_y);
                         const float mz = static_cast<float>(ns.origin_z);
-                        if (!frustum.aabb_visible(mx, my, mz, mx + 16.0f, my + 16.0f, mz + 16.0f)) {
+                        if (!frustum.section16_visible(mx, my, mz)) {
                             continue;
                         }
                         bfs_visited_[nb] = 1u;
@@ -610,20 +735,23 @@ RenderFrameMetrics WorldRenderer::begin_world_pass(const Vec3& eye, const Mat4& 
             for (size_t i = 0; i < n; ++i) {
                 const SectionRecord& s = sections_[i];
                 if (!s.active || (s.opaque_quad_count == 0u && s.translucent_quad_count == 0u)) continue;
-                const float min_x = static_cast<float>(s.origin_x);
-                const float min_y = static_cast<float>(s.origin_y);
-                const float min_z = static_cast<float>(s.origin_z);
-                if (!frustum.aabb_visible(min_x, min_y, min_z, min_x + 16.0f, min_y + 16.0f, min_z + 16.0f)) {
+                const bool vis_op = (s.opaque_quad_count > 0u) &&
+                                    frustum.aabb_visible(s.op_buckets.min_x, s.op_buckets.min_y, s.op_buckets.min_z,
+                                                         s.op_buckets.max_x, s.op_buckets.max_y, s.op_buckets.max_z);
+                const bool vis_tr = (s.translucent_quad_count > 0u) &&
+                                    frustum.aabb_visible(s.tr_buckets.min_x, s.tr_buckets.min_y, s.tr_buckets.min_z,
+                                                         s.tr_buckets.max_x, s.tr_buckets.max_y, s.tr_buckets.max_z);
+                if (!vis_op && !vis_tr) {
                     continue;
                 }
-                const float dx = (min_x + 8.0f) - eye.x;
-                const float dy = (min_y + 8.0f) - eye.y;
-                const float dz = (min_z + 8.0f) - eye.z;
+                const float dx = (static_cast<float>(s.origin_x) + 8.0f) - eye.x;
+                const float dy = (static_cast<float>(s.origin_y) + 8.0f) - eye.y;
+                const float dz = (static_cast<float>(s.origin_z) + 8.0f) - eye.z;
                 const uint32_t d_bits = std::bit_cast<uint32_t>(dx * dx + dy * dy + dz * dz);
-                if (s.opaque_quad_count > 0u) {
+                if (vis_op) {
                     visible_keys_.push_back((static_cast<uint64_t>(d_bits) << 32) | static_cast<uint64_t>(i));
                 }
-                if (s.translucent_quad_count > 0u) {
+                if (vis_tr) {
                     translucent_keys_.push_back((static_cast<uint64_t>(d_bits) << 32) | static_cast<uint64_t>(i));
                 }
             }
@@ -640,6 +768,31 @@ RenderFrameMetrics WorldRenderer::begin_world_pass(const Vec3& eye, const Mat4& 
         ? std::min<uint32_t>(static_cast<uint32_t>(translucent_keys_.size()), max_sections_)
         : 0u;
 
+    auto emit_buckets = [&](const SectionRecord& s, const FaceBuckets& b,
+                            DrawElementsIndirectCommand* cmds, SectionOriginGPU* origs,
+                            uint32_t& draw_count, uint32_t draw_cap) -> bool {
+        if (draw_count + 6u > draw_cap) return false;
+        const float ox = static_cast<float>(s.origin_x);
+        const float oy = static_cast<float>(s.origin_y);
+        const float oz = static_cast<float>(s.origin_z);
+        const bool face_vis[6] = {
+            eye.x > static_cast<float>(b.plane[0]),
+            eye.x < static_cast<float>(b.plane[1]),
+            eye.y > static_cast<float>(b.plane[2]),
+            eye.y < static_cast<float>(b.plane[3]),
+            eye.z > static_cast<float>(b.plane[4]),
+            eye.z < static_cast<float>(b.plane[5])
+        };
+        for (uint32_t f = 0; f < 6u; ++f) {
+            const uint32_t cnt = b.count[f];
+            if (cnt == 0u || !face_vis[f]) continue;
+            cmds[draw_count] = {cnt * 6u, 1u, 0u, 0, b.first[f]};
+            origs[draw_count] = {ox + kFaceOffX[f], oy + kFaceOffY[f], oz + kFaceOffZ[f], kFaceAxisMask[f]};
+            ++draw_count;
+        }
+        return true;
+    };
+
     if (op_vis > 0u || tr_vis > 0u) {
         gl::glUseProgram(program_);
         gl::glUniformMatrix4fv(u_view_proj_loc_, 1, GL_FALSE, view_proj.m);
@@ -649,36 +802,40 @@ RenderFrameMetrics WorldRenderer::begin_world_pass(const Vec3& eye, const Mat4& 
         if (op_vis > 0u) {
             DrawElementsIndirectCommand* cmds = indirect_ptr_[slot];
             SectionOriginGPU* origs = origin_ptr_[slot];
+            uint32_t op_draw_count = 0u;
             for (uint32_t i = 0; i < op_vis; ++i) {
                 const SectionRecord& s = sections_[static_cast<uint32_t>(visible_keys_[i] & 0xFFFFFFFFu)];
-                cmds[i] = {s.opaque_quad_count * 6u, 1u, 0u, 0, s.opaque_first_quad};
-                origs[i] = {s.origin_x, s.origin_y, s.origin_z, 0};
+                if (!emit_buckets(s, s.op_buckets, cmds, origs, op_draw_count, max_draws_)) break;
             }
-            gl::glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, origin_buf_[slot]);
-            gl::glBindBuffer(GL_DRAW_INDIRECT_BUFFER, indirect_buf_[slot]);
-            gl::glMultiDrawElementsIndirect(GL_TRIANGLES, GL_UNSIGNED_SHORT, nullptr,
-                                             static_cast<GLsizei>(op_vis), 0);
-            ++out.draw_calls;
+            if (op_draw_count > 0u) {
+                gl::glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, origin_buf_[slot]);
+                gl::glBindBuffer(GL_DRAW_INDIRECT_BUFFER, indirect_buf_[slot]);
+                gl::glMultiDrawElementsIndirect(GL_TRIANGLES, GL_UNSIGNED_SHORT, nullptr,
+                                                 static_cast<GLsizei>(op_draw_count), 0);
+                ++out.draw_calls;
+            }
         }
 
         if (tr_vis > 0u) {
             DrawElementsIndirectCommand* tcmds = tr_indirect_ptr_[slot];
             SectionOriginGPU* torigs = tr_origin_ptr_[slot];
+            uint32_t tr_draw_count = 0u;
             for (uint32_t i = 0; i < tr_vis; ++i) {
                 const SectionRecord& s = sections_[static_cast<uint32_t>(translucent_keys_[i] & 0xFFFFFFFFu)];
-                tcmds[i] = {s.translucent_quad_count * 6u, 1u, 0u, 0, s.translucent_first_quad};
-                torigs[i] = {s.origin_x, s.origin_y, s.origin_z, 0};
+                if (!emit_buckets(s, s.tr_buckets, tcmds, torigs, tr_draw_count, max_tr_draws_)) break;
             }
-            gl::glEnable(GL_BLEND);
-            gl::glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-            gl::glDepthMask(GL_FALSE);
-            gl::glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, tr_origin_buf_[slot]);
-            gl::glBindBuffer(GL_DRAW_INDIRECT_BUFFER, tr_indirect_buf_[slot]);
-            gl::glMultiDrawElementsIndirect(GL_TRIANGLES, GL_UNSIGNED_SHORT, nullptr,
-                                             static_cast<GLsizei>(tr_vis), 0);
-            ++out.draw_calls;
-            gl::glDepthMask(GL_TRUE);
-            gl::glDisable(GL_BLEND);
+            if (tr_draw_count > 0u) {
+                gl::glEnable(GL_BLEND);
+                gl::glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+                gl::glDepthMask(GL_FALSE);
+                gl::glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, tr_origin_buf_[slot]);
+                gl::glBindBuffer(GL_DRAW_INDIRECT_BUFFER, tr_indirect_buf_[slot]);
+                gl::glMultiDrawElementsIndirect(GL_TRIANGLES, GL_UNSIGNED_SHORT, nullptr,
+                                                 static_cast<GLsizei>(tr_draw_count), 0);
+                ++out.draw_calls;
+                gl::glDepthMask(GL_TRUE);
+                gl::glDisable(GL_BLEND);
+            }
         }
     }
 
@@ -688,6 +845,8 @@ RenderFrameMetrics WorldRenderer::begin_world_pass(const Vec3& eye, const Mat4& 
 
 void WorldRenderer::end_world_pass(RenderFrameMetrics& metrics, uint64_t t_start) {
     if (fbo_ != 0 && color_tex_ != 0 && blit_program_ != 0) {
+        const GLenum depth_att = GL_DEPTH_ATTACHMENT;
+        gl::glInvalidateNamedFramebufferData(fbo_, 1, &depth_att);
         gl::glBindFramebuffer(GL_FRAMEBUFFER, 0);
         gl::glViewport(0, 0, static_cast<GLsizei>(win_w_), static_cast<GLsizei>(win_h_));
         gl::glDisable(GL_DEPTH_TEST);
@@ -697,11 +856,16 @@ void WorldRenderer::end_world_pass(RenderFrameMetrics& metrics, uint64_t t_start
         gl::glBindVertexArray(vao_);
         gl::glBindTextureUnit(0, color_tex_);
         gl::glDrawArraysInstanced(GL_TRIANGLES, 0, 3, 1);
+        const GLenum color_att = GL_COLOR_ATTACHMENT0;
+        gl::glInvalidateNamedFramebufferData(fbo_, 1, &color_att);
         gl::glEnable(GL_CULL_FACE);
         gl::glEnable(GL_DEPTH_TEST);
     }
 
-    gl::glEndQuery(GL_TIME_ELAPSED);
+    if (query_active_) {
+        gl::glEndQuery(GL_TIME_ELAPSED);
+        query_active_ = false;
+    }
     const uint32_t slot = frame_index_ % kInFlight;
     fences_[slot] = gl::glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
 
@@ -748,10 +912,13 @@ void WorldRenderer::destroy() {
             tr_origin_ptr_[i] = nullptr;
         }
     }
-    if (gpu_queries_[0]) {
-        gl::glDeleteQueries(kQueryRing, gpu_queries_);
-        std::memset(gpu_queries_, 0, sizeof(gpu_queries_));
+    if (gpu_query_) {
+        gl::glDeleteQueries(1, &gpu_query_);
+        gpu_query_ = 0;
     }
+    query_pending_ = false;
+    query_active_ = false;
+    query_issued_frame_ = 0;
     if (quad_ssbo_) { gl::glDeleteBuffers(1, &quad_ssbo_); quad_ssbo_ = 0; }
     if (ebo_) { gl::glDeleteBuffers(1, &ebo_); ebo_ = 0; }
     if (vao_) { gl::glDeleteVertexArrays(1, &vao_); vao_ = 0; }

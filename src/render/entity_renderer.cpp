@@ -27,11 +27,10 @@ layout(std430, binding = 3) readonly buffer EntityBuf {
 };
 uniform mat4 uViewProj;
 
-layout(location = 0) out vec3 vNormal;
-layout(location = 1) out vec3 vLocalPos;
-layout(location = 2) out vec4 vColor;
-layout(location = 3) out float vHurt;
-layout(location = 4) out float vShape;
+layout(location = 0) out vec3 vLocalPos;
+layout(location = 1) flat out vec4 vColor;
+layout(location = 2) flat out float vHurt;
+layout(location = 3) flat out float vShape;
 
 const vec3 kCubePos[36] = vec3[36](
     // +Z
@@ -75,9 +74,12 @@ void main() {
         scaled.x * s + scaled.z * c
     ) + b.pos_yaw.xyz;
 
-    vNormal = vec3(ln.x * c - ln.z * s, ln.y, ln.x * s + ln.z * c);
+    const vec3 kLightDir = vec3(0.35777088, 0.89442719, 0.26832816);
+    vec3 wn = vec3(ln.x * c - ln.z * s, ln.y, ln.x * s + ln.z * c);
+    float dir_light = 0.72 + 0.28 * max(dot(wn, kLightDir), 0.0);
+
     vLocalPos = lp;
-    vColor = b.rgba;
+    vColor = vec4(b.rgba.rgb * dir_light, b.rgba.a);
     vHurt = b.fx.x;
     vShape = b.scale_shape.w;
     gl_Position = uViewProj * vec4(wp, 1.0);
@@ -86,17 +88,14 @@ void main() {
 
 const char* kEntityFS = R"GLSL(
 #version 460 core
-layout(location = 0) in vec3 vNormal;
-layout(location = 1) in vec3 vLocalPos;
-layout(location = 2) in vec4 vColor;
-layout(location = 3) in float vHurt;
-layout(location = 4) in float vShape;
+layout(location = 0) in vec3 vLocalPos;
+layout(location = 1) flat in vec4 vColor;
+layout(location = 2) flat in float vHurt;
+layout(location = 3) flat in float vShape;
 out vec4 fragColor;
 
 void main() {
-    vec3 n = normalize(vNormal);
-    float dir_light = 0.72 + 0.28 * max(dot(n, normalize(vec3(0.4, 1.0, 0.3))), 0.0);
-    vec3 col = vColor.rgb * dir_light;
+    vec3 col = vColor.rgb;
     if (vShape > 0.5) {
         // Minimalist Blobbies capsule bevel & soft edge contour
         float edge = max(max(abs(vLocalPos.x), abs(vLocalPos.y)), abs(vLocalPos.z));
