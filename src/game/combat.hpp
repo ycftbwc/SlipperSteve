@@ -31,13 +31,26 @@ struct RaycastResult {
     double dist = 0.0;
 };
 
-/// 3D voxel DDA + block collision AABB raycast matching 1.8.9 block reach.
+/// 3D voxel DDA + block collision AABB raycast matching 1.8.9 block reach (double precision).
+bool raycast_world_block_d(
+    double ox, double oy, double oz,
+    double dx, double dy, double dz,
+    double max_dist, const ChunkWorld& world, RaycastResult& out,
+    bool stop_on_liquid_source = false);
+
 bool raycast_world_block(
     const Vec3& eye, const Vec3& dir, double max_dist,
     const ChunkWorld& world, RaycastResult& out,
     bool stop_on_liquid_source = false);
 
-/// Vanilla 1.8.9 combat raycast: block occlusion + 0.1-expanded interpolated entity AABB reach test.
+/// Vanilla 1.8.9 EntityRenderer.getMouseOver raycast in full double precision.
+RaycastResult raycast_combat_d(
+    double ex, double ey, double ez, float yaw_deg, float pitch_deg,
+    double block_reach, double entity_reach, int32_t self_eid,
+    const ChunkWorld& world, const EntityManager& entities,
+    double alpha = 1.0);
+
+/// Wrapper around raycast_combat_d taking Vec3 eye.
 RaycastResult raycast_combat(
     const Vec3& eye, float yaw_deg, float pitch_deg,
     double block_reach, double entity_reach, int32_t self_eid,

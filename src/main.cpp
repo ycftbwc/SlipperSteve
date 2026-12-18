@@ -882,8 +882,10 @@ int main(int argc, char** argv) {
         if (online_mode && session.has_spawned && !switcher_open && !session.inv.any_window_open()) {
             const double hb = (session.gamemode == 1) ? 5.0 : 4.5;
             const double he = (session.gamemode == 1) ? 4.5 : 3.0;
-            hover_hit = ss::raycast_combat(
-                eye, yaw_deg, pitch_deg, hb, he, session.entity_id, world, session.entities, frame_alpha);
+            double hx = 0.0, hy = 0.0, hz = 0.0;
+            session.interpolated_eye_d(frame_alpha, hx, hy, hz);
+            hover_hit = ss::raycast_combat_d(
+                hx, hy, hz, yaw_deg, pitch_deg, hb, he, session.entity_id, world, session.entities, frame_alpha);
         }
 
         const bool draw_hud = (!offline_bench || cfg.show_hud_in_bench || online_mode || switcher_open);

@@ -44,6 +44,7 @@ public:
 
     void send_packet(p47::RawPacket pkt);
     void send_packet_pair(p47::RawPacket a, p47::RawPacket b);
+    void send_packet_batch(const p47::RawPacket* pkts, size_t count);
     void drain_incoming(std::vector<IncomingPacket>& out);
 
     NetStats stats() const;

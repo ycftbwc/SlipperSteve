@@ -58,6 +58,7 @@ struct Entity {
     bool sneaking = false;
     bool invisible = false;
     bool on_fire = false;
+    bool dead = false;
 
     int16_t equipment_id[5]{-1, -1, -1, -1, -1};  // 0=held, 1=boots..4=helmet
     uint32_t team_rgba = 0;

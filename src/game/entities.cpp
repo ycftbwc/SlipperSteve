@@ -5,6 +5,7 @@
 #include "net/chat_json.hpp"
 #include "net/protocol47.hpp"
 
+#include <cmath>
 #include <cstring>
 
 namespace ss {
@@ -88,7 +89,14 @@ bool parse_entity_metadata(ByteReader& r, Entity& e) {
             }
             case 1: if (!r.skip(2)) return false; break;
             case 2: if (!r.skip(4)) return false; break;
-            case 3: if (!r.skip(4)) return false; break;
+            case 3: {
+                float fv = 0.0f;
+                if (!r.read_f32(fv)) return false;
+                if (idx == 6 && (e.kind == Entity::Kind::PLAYER || e.kind == Entity::Kind::MOB)) {
+                    e.dead = (fv <= 0.0f);
+                }
+                break;
+            }
             case 4: {
                 std::string s;
                 if (!r.read_string(s)) return false;
@@ -151,6 +159,7 @@ bool EntityManager::handle_packet(int32_t id, const uint8_t* data, size_t size) 
                 return true;
             }
             Entity& e = entities[eid];
+            e = Entity{};
             e.id = eid;
             e.kind = Entity::Kind::PLAYER;
             std::memcpy(e.uuid, uuid, 16u);
@@ -181,6 +190,7 @@ bool EntityManager::handle_packet(int32_t id, const uint8_t* data, size_t size) 
             (void)vy;
             (void)vz;
             Entity& e = entities[eid];
+            e = Entity{};
             e.id = eid;
             e.kind = Entity::Kind::MOB;
             e.mob_type = type;
@@ -204,6 +214,7 @@ bool EntityManager::handle_packet(int32_t id, const uint8_t* data, size_t size) 
             }
             (void)obj_data;
             Entity& e = entities[eid];
+            e = Entity{};
             e.id = eid;
             e.mob_type = static_cast<uint8_t>(type);
             init_entity_fixed_pos(e, x, y, z);
@@ -216,8 +227,16 @@ bool EntityManager::handle_packet(int32_t id, const uint8_t* data, size_t size) 
                 e.kind = Entity::Kind::ITEM;
                 e.half_width = 0.125f;
                 e.height = 0.25f;
-            } else if (type == 60 || type == 61 || type == 62 || type == 63 ||
-                       type == 64 || type == 65 || type == 66 || type == 73 || type == 90) {
+            } else if (type == 63) {
+                e.kind = Entity::Kind::PROJECTILE;
+                e.half_width = 0.5f;
+                e.height = 1.0f;
+            } else if (type == 64) {
+                e.kind = Entity::Kind::PROJECTILE;
+                e.half_width = 0.15625f;
+                e.height = 0.3125f;
+            } else if (type == 60 || type == 61 || type == 62 ||
+                       type == 65 || type == 66 || type == 73 || type == 90) {
                 e.kind = Entity::Kind::PROJECTILE;
                 e.half_width = 0.125f;
                 e.height = 0.25f;
@@ -305,6 +324,14 @@ bool EntityManager::handle_packet(int32_t id, const uint8_t* data, size_t size) 
                     const double dz = nz - it->second.pos_z;
                     if (dx * dx + dy * dy + dz * dz > 100.0) {
                         init_entity_fixed_pos(it->second, x, y, z);
+                    } else if (std::abs(dx) < 0.03125 && std::abs(dy) < 0.015625 && std::abs(dz) < 0.03125) {
+                        it->second.srv_x = x;
+                        it->second.srv_y = y;
+                        it->second.srv_z = z;
+                        it->second.target_x = it->second.pos_x;
+                        it->second.target_y = it->second.pos_y;
+                        it->second.target_z = it->second.pos_z;
+                        it->second.lerp_steps = 3;
                     } else {
                         set_entity_target_fixed(it->second, x, y, z);
                     }
@@ -346,6 +373,10 @@ bool EntityManager::handle_packet(int32_t id, const uint8_t* data, size_t size) 
                         if (it->second.hurt_ticks < 6) {
                             it->second.hurt_ticks = 10;
                         }
+                    }
+                } else if (status == 3) {
+                    if (auto it = entities.find(eid); it != entities.end()) {
+                        it->second.dead = true;
                     }
                 }
             }

@@ -73,6 +73,7 @@ public:
         return (a < 0.0) ? 0.0 : (a > 1.0 ? 1.0 : a);
     }
     Vec3 interpolated_eye(double alpha) const;
+    void interpolated_eye_d(double alpha, double& ex, double& ey, double& ez) const;
     bool is_using_item() const { return active_use_kind != ItemUseKind::NONE; }
     bool consume_hurt_cue() {
         const bool v = pending_hurt_cue;
@@ -149,8 +150,6 @@ public:
 private:
     struct PendingClick {
         uint64_t time_ns = 0;
-        float yaw = 0.0f;
-        float pitch = 0.0f;
         double alpha = 1.0;
     };
 
@@ -163,7 +162,7 @@ private:
     RaycastResult perform_left_click_impl(
         uint64_t now_ns_val, const Config& cfg, ChunkWorld& world,
         bool record_cps, double override_alpha,
-        float snap_yaw, float snap_pitch, double snap_alpha, bool has_snap);
+        double snap_alpha, bool has_snap, bool defer_abort_dig);
 
     struct PendingBlockEdit {
         int32_t x = 0;

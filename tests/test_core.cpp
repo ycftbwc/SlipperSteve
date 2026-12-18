@@ -1029,6 +1029,90 @@ void test_entities_and_combat() {
     SS_CHECK(ss::raycast_world_block(ss::Vec3{0.5f, 66.5f, 0.0f}, ss::Vec3{0.0f, 0.0f, 1.0f}, 4.5, pillar_w, lad_hit));
     SS_CHECK(lad_hit.kind == ss::RaycastResult::Kind::BLOCK && lad_hit.bx == 0 && lad_hit.by == 66 && lad_hit.bz == 2);
 
+    // 1. Entity at 3.1..4.5 blocks turns block behind it into MISS (no digging wall behind opponent)
+    mgr.clear();
+    SS_CHECK(pillar_w.set_block_state(0, 65, 4, 1 << 4));
+    auto spawn_player_at = [&](int32_t peid, int32_t sx, int32_t sy, int32_t sz) {
+        ss::ByteWriter sp2;
+        sp2.write_varint(peid);
+        for (int i = 0; i < 16; ++i) sp2.write_u8(static_cast<uint8_t>(peid & 0xFF));
+        sp2.write_i32(sx); sp2.write_i32(sy); sp2.write_i32(sz);
+        sp2.write_i8(0); sp2.write_i8(0); sp2.write_i16(-1); sp2.write_u8(0x7F);
+        SS_CHECK(mgr.handle_packet(0x0C, sp2.buf.data(), sp2.buf.size()));
+    };
+    spawn_player_at(300, 16, 64 * 32, 114);  // (0.5, 64, 3.5625) -> expanded front 3.1625 > 3.0, wall at 4.0
+    SS_CHECK(ss::raycast_combat_d(0.5, 65.0, 0.0, 0.0f, 0.0f, 4.5, 3.0, 1, pillar_w, mgr).kind ==
+             ss::RaycastResult::Kind::MISS);
+
+    // 2. Dead entities (S1A status=3 and S1C float idx=6 hp=0) are skipped so live targets behind are hit
+    mgr.clear();
+    spawn_player_at(301, 16, 64 * 32, 48);  // z=1.5
+    spawn_player_at(302, 16, 64 * 32, 80);  // z=2.5
+    {
+        ss::ByteWriter s1a;
+        s1a.write_i32(301);
+        s1a.write_i8(3);
+        SS_CHECK(mgr.handle_packet(0x1A, s1a.buf.data(), s1a.buf.size()));
+        SS_CHECK(mgr.find(301) && mgr.find(301)->dead);
+    }
+    {
+        const ss::RaycastResult alive_hit =
+            ss::raycast_combat_d(0.5, 65.0, 0.0, 0.0f, 0.0f, 4.5, 3.0, 1, clear_w, mgr);
+        SS_CHECK(alive_hit.kind == ss::RaycastResult::Kind::ENTITY && alive_hit.entity_id == 302);
+    }
+    {
+        ss::ByteWriter s1c;
+        s1c.write_varint(302);
+        s1c.write_u8(static_cast<uint8_t>((3u << 5) | 6u));
+        s1c.write_f32(0.0f);
+        s1c.write_u8(0x7F);
+        SS_CHECK(mgr.handle_packet(0x1C, s1c.buf.data(), s1c.buf.size()));
+        SS_CHECK(mgr.find(302) && mgr.find(302)->dead);
+    }
+    SS_CHECK(ss::raycast_combat_d(0.5, 65.0, 0.0, 0.0f, 0.0f, 4.5, 3.0, 1, clear_w, mgr).kind ==
+             ss::RaycastResult::Kind::MISS);
+
+    // 3. Reusing entity ID resets dead & hurt_ticks
+    if (ss::Entity* e301 = mgr.find_mut(301)) e301->hurt_ticks = 9;
+    spawn_player_at(301, 16, 64 * 32, 48);
+    SS_CHECK(mgr.find(301) && !mgr.find(301)->dead && mgr.find(301)->hurt_ticks == 0);
+
+    // 4. S18 small-delta threshold (<0.03125, <0.015625, <0.03125) keeps current pos as target
+    {
+        ss::ByteWriter s18a;
+        s18a.write_varint(301);
+        s18a.write_i32(18); s18a.write_i32(64 * 32); s18a.write_i32(48);
+        s18a.write_i8(0); s18a.write_i8(0); s18a.write_bool(true);
+        SS_CHECK(mgr.handle_packet(0x18, s18a.buf.data(), s18a.buf.size()));
+        mgr.tick();  // pos_x advances to 0.5 + 0.0625/3 = 0.520833...
+        const double px_after = mgr.find(301)->pos_x;
+
+        ss::ByteWriter s18b;
+        s18b.write_varint(301);
+        s18b.write_i32(17); s18b.write_i32(64 * 32); s18b.write_i32(48);  // dx = 0.0104 < 0.03125
+        s18b.write_i8(0); s18b.write_i8(0); s18b.write_bool(true);
+        SS_CHECK(mgr.handle_packet(0x18, s18b.buf.data(), s18b.buf.size()));
+        SS_CHECK(std::abs(mgr.find(301)->target_x - px_after) < 1e-9);
+    }
+
+    // 5. Large fireball (S0E type=63) exact 1.0x1.0 dimensions + 1.0 border expansion
+    mgr.clear();
+    spawn_proj(303, 63, 112);  // z=3.5 -> expanded front 3.5 - 0.5 - 1.0 = 2.0 <= 3.0
+    SS_CHECK(mgr.find(303) && mgr.find(303)->half_width == 0.5f && mgr.find(303)->height == 1.0f);
+    {
+        const ss::RaycastResult lfb =
+            ss::raycast_combat_d(0.5, 65.0, 0.0, 0.0f, 0.0f, 4.5, 3.0, 1, clear_w, mgr);
+        SS_CHECK(lfb.kind == ss::RaycastResult::Kind::ENTITY && lfb.entity_id == 303);
+    }
+
+    // 6. Double-precision raycast at large world coordinates
+    spawn_player_at(304, 300000 * 32 + 16, 64 * 32, -250000 * 32 + 80);
+    {
+        const ss::RaycastResult far_hit =
+            ss::raycast_combat_d(300000.5, 65.0, -250000.0, 0.0f, 0.0f, 4.5, 3.0, 1, clear_w, mgr);
+        SS_CHECK(far_hit.kind == ss::RaycastResult::Kind::ENTITY && far_hit.entity_id == 304);
+    }
+
     std::printf("[PASS] test_entities_and_combat\n");
 }
 

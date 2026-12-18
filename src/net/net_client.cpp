@@ -10,6 +10,7 @@
 #include <fcntl.h>
 #include <netdb.h>
 #include <netinet/in.h>
+#include <netinet/ip.h>
 #include <netinet/tcp.h>
 #include <poll.h>
 #include <sys/epoll.h>
@@ -105,6 +106,17 @@ void NetClient::send_packet_pair(p47::RawPacket a, p47::RawPacket b) {
     wake_io();
 }
 
+void NetClient::send_packet_batch(const p47::RawPacket* pkts, size_t count) {
+    if (!pkts || count == 0) return;
+    {
+        std::lock_guard<std::mutex> lk(tx_mu_);
+        for (size_t i = 0; i < count; ++i) {
+            enqueue_tx_locked(pkts[i].id, pkts[i].data.data(), pkts[i].data.size());
+        }
+    }
+    wake_io();
+}
+
 void NetClient::drain_incoming(std::vector<IncomingPacket>& out) {
     out.clear();
     std::lock_guard<std::mutex> lk(rx_mu_);
@@ -146,6 +158,18 @@ void NetClient::io_loop() {
 
         int one = 1;
         setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+        int tos = IPTOS_LOWDELAY;
+        if (p->ai_family == AF_INET) {
+            setsockopt(fd, IPPROTO_IP, IP_TOS, &tos, sizeof(tos));
+        }
+#ifdef IPV6_TCLASS
+        else if (p->ai_family == AF_INET6) {
+            setsockopt(fd, IPPROTO_IPV6, IPV6_TCLASS, &tos, sizeof(tos));
+        }
+#endif
+#ifdef TCP_QUICKACK
+        setsockopt(fd, IPPROTO_TCP, TCP_QUICKACK, &one, sizeof(one));
+#endif
 
         const uint64_t t_conn_start = now_ns();
         int cr = connect(fd, p->ai_addr, p->ai_addrlen);
@@ -173,6 +197,12 @@ void NetClient::io_loop() {
         return;
     }
     sock_fd_ = fd;
+#ifdef TCP_QUICKACK
+    {
+        int one = 1;
+        setsockopt(sock_fd_, IPPROTO_TCP, TCP_QUICKACK, &one, sizeof(one));
+    }
+#endif
 
     int ep = epoll_create1(EPOLL_CLOEXEC);
     if (ep < 0) {
@@ -263,9 +293,11 @@ void NetClient::io_loop() {
             }
             if (events[i].data.fd == sock_fd_) {
                 if (events[i].events & EPOLLIN) {
+                    bool got_any_rx = false;
                     for (;;) {
                         const ssize_t r = recv(sock_fd_, recv_buf, sizeof(recv_buf), 0);
                         if (r > 0) {
+                            got_any_rx = true;
                             framer.append_bytes(recv_buf, static_cast<size_t>(r));
                             for (;;) {
                                 IncomingPacket pkt;
@@ -353,6 +385,14 @@ void NetClient::io_loop() {
                             sock_closed = true;
                             break;
                         } else if (errno == EAGAIN || errno == EWOULDBLOCK) {
+#ifdef TCP_QUICKACK
+                            if (got_any_rx) {
+                                int one = 1;
+                                setsockopt(sock_fd_, IPPROTO_TCP, TCP_QUICKACK, &one, sizeof(one));
+                            }
+#else
+                            (void)got_any_rx;
+#endif
                             break;
                         } else {
                             fail_with("TCP recv error");

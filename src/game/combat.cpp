@@ -11,12 +11,25 @@ namespace ss {
 
 namespace {
 
-Vec3 mc_look_vector_lut(float yaw_deg, float pitch_deg) {
-    const float f = mc_cos(-yaw_deg * 0.017453292f - 3.1415927f);
-    const float f1 = mc_sin(-yaw_deg * 0.017453292f - 3.1415927f);
-    const float f2 = -mc_cos(-pitch_deg * 0.017453292f);
-    const float f3 = mc_sin(-pitch_deg * 0.017453292f);
-    return {f1 * f2, f3, f * f2};
+void mc_look_vector_lut_d(float yaw_deg, float pitch_deg, double& dx, double& dy, double& dz) {
+    const double f = static_cast<double>(mc_cos(-yaw_deg * 0.017453292f - 3.1415927f));
+    const double f1 = static_cast<double>(mc_sin(-yaw_deg * 0.017453292f - 3.1415927f));
+    const double f2 = -static_cast<double>(mc_cos(-pitch_deg * 0.017453292f));
+    const double f3 = static_cast<double>(mc_sin(-pitch_deg * 0.017453292f));
+    const double vx = f1 * f2;
+    const double vy = f3;
+    const double vz = f * f2;
+    const double len2 = vx * vx + vy * vy + vz * vz;
+    if (len2 > 1e-24) {
+        const double inv = 1.0 / std::sqrt(len2);
+        dx = vx * inv;
+        dy = vy * inv;
+        dz = vz * inv;
+    } else {
+        dx = 0.0;
+        dy = 0.0;
+        dz = 0.0;
+    }
 }
 
 bool intersect_ray_aabb(
@@ -79,17 +92,12 @@ void push_click_time(std::deque<uint64_t>& q, uint64_t now_ns) {
 
 }  // namespace
 
-bool raycast_world_block(
-    const Vec3& eye, const Vec3& dir, double max_dist,
-    const ChunkWorld& world, RaycastResult& out,
+bool raycast_world_block_d(
+    double ox, double oy, double oz,
+    double dx, double dy, double dz,
+    double max_dist, const ChunkWorld& world, RaycastResult& out,
     bool stop_on_liquid_source) {
     out = RaycastResult{};
-    const double ox = eye.x;
-    const double oy = eye.y;
-    const double oz = eye.z;
-    const double dx = dir.x;
-    const double dy = dir.y;
-    const double dz = dir.z;
 
     int32_t bx = static_cast<int32_t>(std::floor(ox));
     int32_t by = static_cast<int32_t>(std::floor(oy));
@@ -202,46 +210,92 @@ bool raycast_world_block(
     return false;
 }
 
+bool raycast_world_block(
+    const Vec3& eye, const Vec3& dir, double max_dist,
+    const ChunkWorld& world, RaycastResult& out,
+    bool stop_on_liquid_source) {
+    return raycast_world_block_d(
+        static_cast<double>(eye.x), static_cast<double>(eye.y), static_cast<double>(eye.z),
+        static_cast<double>(dir.x), static_cast<double>(dir.y), static_cast<double>(dir.z),
+        max_dist, world, out, stop_on_liquid_source);
+}
+
+RaycastResult raycast_combat_d(
+    double ex, double ey, double ez, float yaw_deg, float pitch_deg,
+    double block_reach, double entity_reach, int32_t self_eid,
+    const ChunkWorld& world, const EntityManager& entities,
+    double alpha) {
+    double dx = 0.0, dy = 0.0, dz = 0.0;
+    mc_look_vector_lut_d(yaw_deg, pitch_deg, dx, dy, dz);
+
+    RaycastResult block_hit{};
+    const bool has_block = raycast_world_block_d(ex, ey, ez, dx, dy, dz, block_reach, world, block_hit);
+    double best_e_dist = has_block ? block_hit.dist : std::max(block_reach, entity_reach);
+
+    RaycastResult entity_hit{};
+    bool found_entity = false;
+
+    for (const auto& [eid, e] : entities.entities) {
+        if (eid == self_eid || e.dead) continue;
+        const bool is_fireball = (e.kind == Entity::Kind::PROJECTILE && (e.mob_type == 63 || e.mob_type == 64));
+        if (e.kind != Entity::Kind::PLAYER && e.kind != Entity::Kind::MOB && !is_fireball) continue;
+
+        // Vanilla 1.8.9 getCollisionBorderSize(): +0.1f for living/players, +1.0f for EntityFireball
+        const double border = (e.kind == Entity::Kind::PROJECTILE) ? 1.0 : 0.1;
+        const AABB box = e.bounding_box_at(alpha).expand(border, border, border);
+        const bool inside = (ex >= box.min_x && ex <= box.max_x &&
+                             ey >= box.min_y && ey <= box.max_y &&
+                             ez >= box.min_z && ez <= box.max_z);
+        if (inside) {
+            if (!found_entity || best_e_dist > 0.0) {
+                best_e_dist = 0.0;
+                entity_hit = RaycastResult{};
+                entity_hit.kind = RaycastResult::Kind::ENTITY;
+                entity_hit.entity_id = eid;
+                entity_hit.dist = 0.0;
+                entity_hit.hit_wx = static_cast<float>(ex);
+                entity_hit.hit_wy = static_cast<float>(ey);
+                entity_hit.hit_wz = static_cast<float>(ez);
+                found_entity = true;
+            }
+            continue;
+        }
+
+        double ht = 0.0;
+        int8_t hf = 1;
+        if (intersect_ray_aabb(ex, ey, ez, dx, dy, dz, box, best_e_dist, ht, hf)) {
+            if (!found_entity ? (ht <= best_e_dist) : (ht < best_e_dist)) {
+                best_e_dist = ht;
+                entity_hit = RaycastResult{};
+                entity_hit.kind = RaycastResult::Kind::ENTITY;
+                entity_hit.entity_id = eid;
+                entity_hit.dist = ht;
+                entity_hit.hit_wx = static_cast<float>(ex + dx * ht);
+                entity_hit.hit_wy = static_cast<float>(ey + dy * ht);
+                entity_hit.hit_wz = static_cast<float>(ez + dz * ht);
+                found_entity = true;
+            }
+        }
+    }
+
+    if (found_entity) {
+        if (best_e_dist <= entity_reach) {
+            return entity_hit;
+        }
+        // Vanilla EntityRenderer.getMouseOver: entity at 3.0..4.5 blocks turns block behind into MISS
+        return RaycastResult{};
+    }
+    return has_block ? block_hit : RaycastResult{};
+}
+
 RaycastResult raycast_combat(
     const Vec3& eye, float yaw_deg, float pitch_deg,
     double block_reach, double entity_reach, int32_t self_eid,
     const ChunkWorld& world, const EntityManager& entities,
     double alpha) {
-    const Vec3 dir = normalize(mc_look_vector_lut(yaw_deg, pitch_deg));
-
-    RaycastResult block_hit{};
-    const bool has_block = raycast_world_block(eye, dir, block_reach, world, block_hit);
-    const double max_e_dist = has_block ? std::min(entity_reach, block_hit.dist) : entity_reach;
-
-    RaycastResult best = has_block ? block_hit : RaycastResult{};
-    double best_e_dist = max_e_dist;
-    bool hit_entity = false;
-
-    for (const auto& [eid, e] : entities.entities) {
-        if (eid == self_eid) continue;
-        const bool is_fireball = (e.kind == Entity::Kind::PROJECTILE && e.mob_type == 63);
-        if (e.kind != Entity::Kind::PLAYER && e.kind != Entity::Kind::MOB && !is_fireball) continue;
-
-        // Vanilla 1.8.9 getCollisionBorderSize() adds +0.1f expansion on every face
-        const AABB box = e.bounding_box_at(alpha).expand(0.1, 0.1, 0.1);
-        double ht = 0.0;
-        int8_t hf = 1;
-        if (intersect_ray_aabb(eye.x, eye.y, eye.z, dir.x, dir.y, dir.z, box, best_e_dist, ht, hf)) {
-            if (ht <= best_e_dist) {
-                best_e_dist = ht;
-                best.kind = RaycastResult::Kind::ENTITY;
-                best.entity_id = eid;
-                best.dist = ht;
-                best.hit_wx = static_cast<float>(eye.x + dir.x * ht);
-                best.hit_wy = static_cast<float>(eye.y + dir.y * ht);
-                best.hit_wz = static_cast<float>(eye.z + dir.z * ht);
-                hit_entity = true;
-            }
-        }
-    }
-
-    (void)hit_entity;
-    return best;
+    return raycast_combat_d(
+        static_cast<double>(eye.x), static_cast<double>(eye.y), static_cast<double>(eye.z),
+        yaw_deg, pitch_deg, block_reach, entity_reach, self_eid, world, entities, alpha);
 }
 
 namespace {
