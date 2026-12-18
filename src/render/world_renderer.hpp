@@ -20,10 +20,10 @@ struct SectionMeshInfo {
 };
 
 struct alignas(16) GpuQuad {
-    int32_t wx;     // ox + x + face_off_x
-    int32_t wz;     // oz + z + face_off_z
-    uint32_t meta;  // (wy + 256)[0..9] | w[10..14] | h[15..19] | u_axis_mask[20..22] | v_axis_mask[23..25]
-    uint32_t rgba;  // face-shaded RGBA8
+    int16_t rx, ry, rz;     // anchor-relative origin
+    uint8_t ux, uy, uz;     // u delta
+    uint8_t vx, vy, vz;     // v delta
+    uint8_t r, g, b, a;     // face-shaded RGBA8
 };
 static_assert(sizeof(GpuQuad) == 16, "GpuQuad must be 16 bytes");
 
@@ -114,6 +114,7 @@ private:
     uint32_t get_or_alloc_section_slot(const SectionKey& key);
     void link_neighbors(uint32_t slot);
     void unlink_neighbors(uint32_t slot);
+    void ensure_anchor_for(int32_t ox, int32_t oz);
 
     static constexpr uint32_t kInFlight = 3;
     static constexpr uint32_t kMaxQuadsPerSection = 16384;
@@ -146,6 +147,9 @@ private:
     float render_scale_ = 1.0f;
     uint32_t max_sections_ = 16384;
     bool streaming_pool_ = false;
+    bool has_anchor_ = false;
+    int32_t anchor_x_ = 0;
+    int32_t anchor_z_ = 0;
     uint32_t frame_index_ = 0;
     uint64_t total_quads_ = 0;
     uint32_t active_sections_ = 0;
@@ -156,6 +160,7 @@ private:
     std::unordered_map<SectionKey, uint32_t, SectionKeyHash> section_map_;
 
     std::vector<uint64_t> visible_keys_;
+    std::vector<uint32_t> sorted_visible_;
     std::vector<uint64_t> translucent_keys_;
     std::vector<uint8_t> bfs_visited_;
     std::vector<BfsNode> bfs_queue_;
