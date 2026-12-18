@@ -811,6 +811,17 @@ void test_inventory_and_servers_dat() {
     SS_CHECK(parsed.display_name == "Game Selector");
     SS_CHECK(parsed.lore.size() == 2 && parsed.lore[0] == "Line 1" && parsed.lore[1] == "Line 2");
     SS_CHECK(parsed.encode_wire() == slot_w.buf);
+    {
+        ss::p47::SmallBytes sb;
+        parsed.encode_wire_into(sb);
+        SS_CHECK(sb.size() == slot_w.buf.size() &&
+                 std::memcmp(sb.data(), slot_w.buf.data(), sb.size()) == 0);
+        ss::ItemStack empty_st;
+        const std::vector<uint8_t> ew = empty_st.encode_wire();
+        ss::p47::SmallBytes esb;
+        empty_st.encode_wire_into(esb);
+        SS_CHECK(esb.size() == ew.size() && std::memcmp(esb.data(), ew.data(), esb.size()) == 0);
+    }
 
     SS_CHECK(ss::item_use_kind(261, 0) == ss::ItemUseKind::BOW);
     SS_CHECK(ss::item_use_kind(322, 1) == ss::ItemUseKind::GOLDEN_APPLE);

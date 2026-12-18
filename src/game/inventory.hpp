@@ -2,6 +2,7 @@
 
 #include "core/config.hpp"
 #include "net/byte_buf.hpp"
+#include "net/protocol47.hpp"
 
 #include <array>
 #include <cstdint>
@@ -77,6 +78,7 @@ struct ItemStack {
 
     bool can_stack_with(const ItemStack& o) const;
     void write_wire(ByteWriter& w) const;
+    void encode_wire_into(p47::SmallBytes& out) const;
     std::vector<uint8_t> encode_wire() const;
     static bool read_wire(ByteReader& r, ItemStack& out);
 };

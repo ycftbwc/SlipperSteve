@@ -43,6 +43,7 @@ public:
 
     void start_connect(const std::string& host, uint16_t port, const std::string& username);
     void stop();
+    static void prewarm_dns(const std::vector<std::string>& hosts, const std::atomic<bool>& stop_flag);
 
     void send_packet(const p47::RawPacket& pkt);
     void send_packet_pair(const p47::RawPacket& a, const p47::RawPacket& b);

@@ -18,12 +18,16 @@
 #include "world/chunk_world.hpp"
 
 #include <linux/input-event-codes.h>
+#include <sys/prctl.h>
+#include <sys/resource.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -209,6 +213,10 @@ void draw_key_box(ss::HudRenderer& hud, float x, float y, float w, float h, bool
 
 int main(int argc, char** argv) {
     const uint64_t t_launch_start = ss::now_ns();
+#ifdef PR_SET_TIMERSLACK
+    prctl(PR_SET_TIMERSLACK, 1L, 0L, 0L, 0L);
+#endif
+    setpriority(PRIO_PROCESS, 0, -5);
 
     ss::Config cfg;
     const ss::CliParseStatus cli_st = ss::parse_cli(argc, argv, cfg);
@@ -261,6 +269,25 @@ int main(int argc, char** argv) {
             servers.insert(servers.begin(), ss::ServerEntry{cfg.connect_host, cfg.connect_host, cfg.connect_port});
             initial_switcher_sel = 0;
         }
+    }
+
+    std::atomic<bool> dns_prewarm_stop{false};
+    std::thread dns_prewarm_thread;
+    struct DnsPrewarmGuard {
+        std::atomic<bool>& stop;
+        std::thread& th;
+        ~DnsPrewarmGuard() {
+            stop.store(true, std::memory_order_release);
+            if (th.joinable()) th.join();
+        }
+    } dns_prewarm_guard{dns_prewarm_stop, dns_prewarm_thread};
+    if (cfg.start_menu && !servers.empty()) {
+        std::vector<std::string> hosts;
+        hosts.reserve(servers.size());
+        for (const auto& se : servers) hosts.push_back(se.host);
+        dns_prewarm_thread = std::thread([hosts = std::move(hosts), &dns_prewarm_stop]() {
+            ss::NetClient::prewarm_dns(hosts, dns_prewarm_stop);
+        });
     }
 
     ss::WaylandWindow window;

@@ -199,6 +199,10 @@ void configure_low_latency_socket(int fd, int family) {
 #endif
 }
 
+#ifndef TCP_FASTOPEN_CONNECT
+#define TCP_FASTOPEN_CONNECT 30
+#endif
+
 constexpr bool is_handled_play_packet(int32_t pid) {
     switch (pid) {
         case p47::kS_JoinGame:
@@ -302,6 +306,10 @@ int connect_parallel_candidates(
         const int fd = socket(cands[i].family, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, IPPROTO_TCP);
         if (fd < 0) continue;
         configure_low_latency_socket(fd, cands[i].family);
+        if (n == 1u) {
+            int one = 1;
+            setsockopt(fd, IPPROTO_TCP, TCP_FASTOPEN_CONNECT, &one, sizeof(one));
+        }
         t0s[i] = now_ns();
         const int cr = connect(fd, reinterpret_cast<const struct sockaddr*>(&cands[i].addr), cands[i].addrlen);
         if (cr == 0) {
@@ -371,6 +379,59 @@ int connect_parallel_candidates(
 
 NetClient::~NetClient() {
     stop();
+}
+
+void NetClient::prewarm_dns(const std::vector<std::string>& hosts, const std::atomic<bool>& stop_flag) {
+    for (const std::string& h : hosts) {
+        if (stop_flag.load(std::memory_order_acquire)) return;
+        if (h.empty()) continue;
+        CandidateAddr lit{};
+        if (ip_to_candidate(h, 25565, lit)) continue;
+        {
+            std::lock_guard<std::mutex> lk(g_dns_mu);
+            load_dns_cache_locked();
+            const int64_t now_s = static_cast<int64_t>(std::time(nullptr));
+            auto it = g_dns_cache.find(h);
+            if (it != g_dns_cache.end() && it->second.expires_at > now_s) continue;
+        }
+        struct addrinfo hints{};
+        hints.ai_family = AF_UNSPEC;
+        hints.ai_socktype = SOCK_STREAM;
+        hints.ai_flags = AI_ADDRCONFIG;
+        struct addrinfo* res = nullptr;
+        if (getaddrinfo(h.c_str(), "25565", &hints, &res) != 0 || !res) {
+            continue;
+        }
+        std::vector<std::string> ips;
+        for (struct addrinfo* p = res; p != nullptr; p = p->ai_next) {
+            char ipbuf[INET6_ADDRSTRLEN]{};
+            if (p->ai_family == AF_INET && p->ai_addrlen >= sizeof(sockaddr_in)) {
+                const auto* s4 = reinterpret_cast<const struct sockaddr_in*>(p->ai_addr);
+                if (inet_ntop(AF_INET, &s4->sin_addr, ipbuf, sizeof(ipbuf))) {
+                    if (std::find(ips.begin(), ips.end(), ipbuf) == ips.end() && ips.size() < 6u) {
+                        ips.emplace_back(ipbuf);
+                    }
+                }
+            } else if (p->ai_family == AF_INET6 && p->ai_addrlen >= sizeof(sockaddr_in6)) {
+                const auto* s6 = reinterpret_cast<const struct sockaddr_in6*>(p->ai_addr);
+                if (inet_ntop(AF_INET6, &s6->sin6_addr, ipbuf, sizeof(ipbuf))) {
+                    if (std::find(ips.begin(), ips.end(), ipbuf) == ips.end() && ips.size() < 6u) {
+                        ips.emplace_back(ipbuf);
+                    }
+                }
+            }
+        }
+        freeaddrinfo(res);
+        if (!ips.empty()) {
+            std::lock_guard<std::mutex> lk(g_dns_mu);
+            load_dns_cache_locked();
+            DnsCacheEntry e;
+            e.expires_at = static_cast<int64_t>(std::time(nullptr)) + 600;
+            e.ips = std::move(ips);
+            g_dns_cache[h] = std::move(e);
+            save_dns_cache_locked();
+        }
+    }
 }
 
 void NetClient::start_connect(const std::string& host, uint16_t port, const std::string& username) {
@@ -469,7 +530,7 @@ bool NetClient::flush_tx_locked(bool& need_epollout) {
             tx_sent_ += static_cast<size_t>(w);
         } else if (errno == EINTR) {
             continue;
-        } else if (errno == EAGAIN || errno == EWOULDBLOCK) {
+        } else if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINPROGRESS) {
             need_epollout = true;
             tx_pending_.store(true, std::memory_order_release);
             return true;
@@ -500,7 +561,7 @@ bool NetClient::send_small_or_enqueue_locked(int32_t id, const uint8_t* data, si
                 sent += static_cast<size_t>(w);
             } else if (errno == EINTR) {
                 continue;
-            } else if (errno == EAGAIN || errno == EWOULDBLOCK) {
+            } else if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINPROGRESS) {
                 tx_buf_.insert(tx_buf_.end(), wire + sent, wire + wlen);
                 tx_sent_ = 0;
                 need_epollout = true;
@@ -1128,6 +1189,11 @@ void NetClient::io_loop() {
 #endif
                 }
                 if (sock_closed || (events[i].events & (EPOLLRDHUP | EPOLLHUP | EPOLLERR))) {
+                    if (used_cache && static_cast<NetState>(state_.load(std::memory_order_acquire)) == NetState::Login) {
+                        std::lock_guard<std::mutex> lk(g_dns_mu);
+                        g_dns_cache.erase(host_);
+                        save_dns_cache_locked();
+                    }
                     if (!stop_flag_.load(std::memory_order_acquire)) {
                         fail_with("Connection closed by remote");
                     }

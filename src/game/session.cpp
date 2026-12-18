@@ -255,7 +255,8 @@ void GameSession::select_hotbar_slot(uint8_t slot) {
 
 void GameSession::use_held_item() {
     if (!active_ || !net_.is_play()) return;
-    const std::vector<uint8_t> held_wire = inv.held_item().encode_wire();
+    p47::SmallBytes held_wire;
+    inv.held_item().encode_wire_into(held_wire);
     net_.send_packet(p47::build_block_placement(
         -1, -1, -1, -1, held_wire.data(), held_wire.size(), 0, 0, 0));
 }
@@ -448,7 +449,8 @@ RaycastResult GameSession::perform_right_click(
         const bool is_block_item = !held.empty() && held.id >= 1 && held.id < 256;
         const bool placeable = is_block_item || (!held.empty() && uk == ItemUseKind::PLACEABLE_ITEM);
         if (open_or_toggle) {
-            const std::vector<uint8_t> hw = held.encode_wire();
+            p47::SmallBytes hw;
+            held.encode_wire_into(hw);
             const int8_t cx = static_cast<int8_t>(std::clamp(static_cast<int>(hit.hit_cx * 16.0f), 0, 16));
             const int8_t cy = static_cast<int8_t>(std::clamp(static_cast<int>(hit.hit_cy * 16.0f), 0, 16));
             const int8_t cz = static_cast<int8_t>(std::clamp(static_cast<int>(hit.hit_cz * 16.0f), 0, 16));
@@ -491,7 +493,8 @@ RaycastResult GameSession::perform_right_click(
                     }
                 }
             }
-            const std::vector<uint8_t> hw = held.encode_wire();
+            p47::SmallBytes hw;
+            held.encode_wire_into(hw);
             const int8_t cx = static_cast<int8_t>(std::clamp(static_cast<int>(hit.hit_cx * 16.0f), 0, 16));
             const int8_t cy = static_cast<int8_t>(std::clamp(static_cast<int>(hit.hit_cy * 16.0f), 0, 16));
             const int8_t cz = static_cast<int8_t>(std::clamp(static_cast<int>(hit.hit_cz * 16.0f), 0, 16));
@@ -733,6 +736,7 @@ void GameSession::handle_packet(int32_t pkt_id, const uint8_t* payload, size_t p
             physics.apply_pos_look(x, y, z, ryaw, rpitch, flags);
             net_.send_packet(p47::build_pos_look(
                 physics.pos_x, physics.pos_y, physics.pos_z, physics.yaw, physics.pitch, false));
+            net_.flush_tx_batch_now();
             has_spawned = true;
             ++poslook_count;
             if (already_moving) {

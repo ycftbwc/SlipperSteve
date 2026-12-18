@@ -457,6 +457,24 @@ void ItemStack::write_wire(ByteWriter& w) const {
     }
 }
 
+void ItemStack::encode_wire_into(p47::SmallBytes& out) const {
+    p47::SmallByteWriter w;
+    if (empty()) {
+        w.write_i16(-1);
+        out = std::move(w.buf);
+        return;
+    }
+    w.write_i16(id);
+    w.write_i8(count);
+    w.write_i16(damage);
+    if (raw_nbt.empty()) {
+        w.write_u8(0);
+    } else {
+        w.write_bytes(raw_nbt.data(), raw_nbt.size());
+    }
+    out = std::move(w.buf);
+}
+
 std::vector<uint8_t> ItemStack::encode_wire() const {
     ByteWriter w;
     write_wire(w);
