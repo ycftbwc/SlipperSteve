@@ -28,12 +28,13 @@ struct DrawArraysIndirectCommand {
 };
 static_assert(sizeof(DrawArraysIndirectCommand) == 16, "DrawArraysIndirectCommand must be 16 bytes");
 
-struct SectionOriginGPU {
-    float x;
-    float y;
-    float z;
-    uint32_t axis_shifts;
+struct alignas(16) GpuQuad {
+    int32_t wx;     // ox + x + face_off_x
+    int32_t wz;     // oz + z + face_off_z
+    uint32_t meta;  // (wy + 256)[0..9] | w[10..14] | h[15..19] | u_axis_mask[20..22] | v_axis_mask[23..25]
+    uint32_t rgba;  // face-shaded RGBA8
 };
+static_assert(sizeof(GpuQuad) == 16, "GpuQuad must be 16 bytes");
 
 struct RenderFrameMetrics {
     uint32_t draw_calls = 0;
@@ -144,13 +145,9 @@ private:
     uint32_t quad_ssbo_ = 0;
 
     uint32_t indirect_buf_[kInFlight]{};
-    uint32_t origin_buf_[kInFlight]{};
     DrawArraysIndirectCommand* indirect_ptr_[kInFlight]{};
-    SectionOriginGPU* origin_ptr_[kInFlight]{};
     uint32_t tr_indirect_buf_[kInFlight]{};
-    uint32_t tr_origin_buf_[kInFlight]{};
     DrawArraysIndirectCommand* tr_indirect_ptr_[kInFlight]{};
-    SectionOriginGPU* tr_origin_ptr_[kInFlight]{};
     GLsync fences_[kInFlight]{};
 
     uint32_t gpu_query_ = 0;
@@ -176,7 +173,7 @@ private:
     uint32_t active_sections_ = 0;
 
     QuadPool quad_pool_;
-    std::vector<PackedQuad> upload_scratch_;
+    std::vector<GpuQuad> upload_scratch_;
     std::vector<DeferredFree> deferred_frees_;
     std::vector<SectionRecord> sections_;
     std::vector<SectionCullHot> cull_hot_;

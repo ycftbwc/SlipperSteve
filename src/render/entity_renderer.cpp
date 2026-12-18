@@ -16,15 +16,10 @@ constexpr float kDegToRad = 3.14159265358979323846f / 180.0f;
 
 const char* kEntityVS = R"GLSL(
 #version 460 core
-struct EntityBox {
-    vec4 pos_yaw;
-    vec4 scale_shape;
-    vec4 rgba;
-    vec4 fx;
-};
-layout(std430, binding = 3) readonly buffer EntityBuf {
-    EntityBox boxes[];
-};
+layout(location = 0) in vec4 aPosYaw;
+layout(location = 1) in vec4 aScaleShape;
+layout(location = 2) in vec4 aRgba;
+layout(location = 3) in vec4 aFx;
 uniform mat4 uViewProj;
 
 layout(location = 0) out vec3 vLocalPos;
@@ -60,28 +55,27 @@ const vec3 kCubeNorm[6] = vec3[6](
 );
 
 void main() {
-    EntityBox b = boxes[gl_InstanceID];
     int vid = gl_VertexID;
     vec3 lp = kCubePos[vid];
     vec3 ln = kCubeNorm[vid / 6];
 
-    vec3 scaled = lp * b.scale_shape.xyz;
-    float c = cos(b.pos_yaw.w);
-    float s = sin(b.pos_yaw.w);
+    vec3 scaled = lp * aScaleShape.xyz;
+    float c = cos(aPosYaw.w);
+    float s = sin(aPosYaw.w);
     vec3 wp = vec3(
         scaled.x * c - scaled.z * s,
         scaled.y,
         scaled.x * s + scaled.z * c
-    ) + b.pos_yaw.xyz;
+    ) + aPosYaw.xyz;
 
     const vec3 kLightDir = vec3(0.35777088, 0.89442719, 0.26832816);
     vec3 wn = vec3(ln.x * c - ln.z * s, ln.y, ln.x * s + ln.z * c);
     float dir_light = 0.72 + 0.28 * max(dot(wn, kLightDir), 0.0);
 
     vLocalPos = lp;
-    vColor = vec4(b.rgba.rgb * dir_light, b.rgba.a);
-    vHurt = b.fx.x;
-    vShape = b.scale_shape.w;
+    vColor = vec4(aRgba.rgb * dir_light, aRgba.a);
+    vHurt = aFx.x;
+    vShape = aScaleShape.w;
     gl_Position = uViewProj * vec4(wp, 1.0);
 }
 )GLSL";
@@ -125,6 +119,12 @@ bool EntityRenderer::init() {
     if (!program_) return false;
     u_view_proj_loc_ = gl::glGetUniformLocation(program_, "uViewProj");
     gl::glCreateVertexArrays(1, &vao_);
+    for (uint32_t a = 0; a < 4u; ++a) {
+        gl::glEnableVertexArrayAttrib(vao_, a);
+        gl::glVertexArrayAttribFormat(vao_, a, 4, GL_FLOAT, GL_FALSE, a * 16u);
+        gl::glVertexArrayAttribBinding(vao_, a, 0);
+    }
+    gl::glVertexArrayBindingDivisor(vao_, 0, 1);
 
     const GLbitfield flags = GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT | GL_MAP_COHERENT_BIT;
     const GLsizeiptr bytes = static_cast<GLsizeiptr>(kMaxBoxes * sizeof(EntityBoxGPU));
@@ -244,7 +244,7 @@ void EntityRenderer::render(
     gl::glUseProgram(program_);
     gl::glUniformMatrix4fv(u_view_proj_loc_, 1, GL_FALSE, view_proj.m);
     gl::glBindVertexArray(vao_);
-    gl::glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, ssbo_[slot]);
+    gl::glVertexArrayVertexBuffer(vao_, 0, ssbo_[slot], 0, static_cast<GLsizei>(sizeof(EntityBoxGPU)));
     gl::glDrawArraysInstanced(GL_TRIANGLES, 0, 36, static_cast<GLsizei>(count));
 }
 
