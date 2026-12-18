@@ -17,24 +17,20 @@ namespace ss {
 namespace {
 
 const char* kOpaqueVSSrc = R"GLSL(#version 460 core
-layout(location = 0) in uvec3 aQuad0;
-layout(location = 1) in vec4 aColor0;
-layout(location = 2) in uvec3 aQuad1;
-layout(location = 3) in vec4 aColor1;
+layout(location = 0) in uvec3 aQuad;
+layout(location = 1) in vec4 aColor;
 uniform mat4 uViewProj;
 layout(location = 0) flat out vec3 vColor;
 
 void main() {
-    uint vid = uint(gl_VertexID);
-    bool q1 = (vid & 4u) != 0u;
-    uvec3 q = q1 ? aQuad1 : aQuad0;
-    uint m = q.z;
-    int wx = int(q.x);
+    uint m = aQuad.z;
+    int wx = int(aQuad.x);
     int wy = int(m & 1023u) - 256;
-    int wz = int(q.y);
+    int wz = int(aQuad.y);
     int w = int((m >> 10u) & 31u);
     int h = int((m >> 15u) & 31u);
 
+    uint vid = uint(gl_VertexID);
     int cu = ((vid & 1u) != 0u) ? w : 0;
     int cv = ((vid & 2u) != 0u) ? h : 0;
 
@@ -43,7 +39,7 @@ void main() {
     wz += ((m & 0x00400000u) != 0u ? cu : 0) + ((m & 0x02000000u) != 0u ? cv : 0);
 
     gl_Position = uViewProj * vec4(float(wx), float(wy), float(wz), 1.0);
-    vColor = (q1 ? aColor1 : aColor0).rgb;
+    vColor = aColor.rgb;
 }
 )GLSL";
 
@@ -57,24 +53,20 @@ void main() {
 )GLSL";
 
 const char* kTranslucentVSSrc = R"GLSL(#version 460 core
-layout(location = 0) in uvec3 aQuad0;
-layout(location = 1) in vec4 aColor0;
-layout(location = 2) in uvec3 aQuad1;
-layout(location = 3) in vec4 aColor1;
+layout(location = 0) in uvec3 aQuad;
+layout(location = 1) in vec4 aColor;
 uniform mat4 uViewProj;
 layout(location = 0) flat out vec4 vColor;
 
 void main() {
-    uint vid = uint(gl_VertexID);
-    bool q1 = (vid & 4u) != 0u;
-    uvec3 q = q1 ? aQuad1 : aQuad0;
-    uint m = q.z;
-    int wx = int(q.x);
+    uint m = aQuad.z;
+    int wx = int(aQuad.x);
     int wy = int(m & 1023u) - 256;
-    int wz = int(q.y);
+    int wz = int(aQuad.y);
     int w = int((m >> 10u) & 31u);
     int h = int((m >> 15u) & 31u);
 
+    uint vid = uint(gl_VertexID);
     int cu = ((vid & 1u) != 0u) ? w : 0;
     int cv = ((vid & 2u) != 0u) ? h : 0;
 
@@ -83,7 +75,7 @@ void main() {
     wz += ((m & 0x00400000u) != 0u ? cu : 0) + ((m & 0x02000000u) != 0u ? cv : 0);
 
     gl_Position = uViewProj * vec4(float(wx), float(wy), float(wz), 1.0);
-    vColor = q1 ? aColor1 : aColor0;
+    vColor = aColor;
 }
 )GLSL";
 
@@ -328,18 +320,7 @@ bool WorldRenderer::init(uint32_t win_w, uint32_t win_h, float render_scale, uin
     gl::glEnableVertexArrayAttrib(vao_, 1);
     gl::glVertexArrayAttribFormat(vao_, 1, 4, GL_UNSIGNED_BYTE, GL_TRUE, 12);
     gl::glVertexArrayAttribBinding(vao_, 1, 0);
-    gl::glEnableVertexArrayAttrib(vao_, 2);
-    gl::glVertexArrayAttribIFormat(vao_, 2, 3, GL_UNSIGNED_INT, 16);
-    gl::glVertexArrayAttribBinding(vao_, 2, 0);
-    gl::glEnableVertexArrayAttrib(vao_, 3);
-    gl::glVertexArrayAttribFormat(vao_, 3, 4, GL_UNSIGNED_BYTE, GL_TRUE, 28);
-    gl::glVertexArrayAttribBinding(vao_, 3, 0);
     gl::glVertexArrayBindingDivisor(vao_, 0, 1);
-
-    static constexpr uint8_t kPairIdx[12] = {0, 1, 2, 2, 1, 3, 4, 5, 6, 6, 5, 7};
-    gl::glCreateBuffers(1, &pair_ebo_);
-    gl::glNamedBufferStorage(pair_ebo_, sizeof(kPairIdx), kPairIdx, 0);
-    gl::glVertexArrayElementBuffer(vao_, pair_ebo_);
     gl::glCreateVertexArrays(1, &blit_vao_);
 
     const GLbitfield map_flags = GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT | GL_MAP_COHERENT_BIT;
@@ -351,7 +332,7 @@ bool WorldRenderer::init(uint32_t win_w, uint32_t win_h, float render_scale, uin
         std::fprintf(stderr, "glMapNamedBufferRange (frame_vbo) failed\n");
         return false;
     }
-    gl::glVertexArrayVertexBuffer(vao_, 0, frame_vbo_, 0, static_cast<GLsizei>(2u * sizeof(GpuQuad)));
+    gl::glVertexArrayVertexBuffer(vao_, 0, frame_vbo_, 0, static_cast<GLsizei>(sizeof(GpuQuad)));
 
     gl::glGenQueries(1, &gpu_query_);
     if (!create_render_scale_fbo()) return false;
@@ -800,15 +781,12 @@ RenderFrameMetrics WorldRenderer::begin_world_pass(const Vec3& eye, const Mat4& 
                 copy_buckets(s.op_quads, s.op_buckets, dst, op_written, kMaxFrameQuads);
             }
             if (op_written > 0u) {
-                if ((op_written & 1u) != 0u) {
-                    dst[op_written++] = {0, 0, 0u, 0u};
-                }
                 gl::glUseProgram(program_);
                 gl::glUniformMatrix4fv(u_view_proj_loc_, 1, GL_FALSE, view_proj.m);
-                gl::glDrawElementsInstancedBaseInstance(
-                    GL_TRIANGLES, 12, GL_UNSIGNED_BYTE, nullptr,
-                    static_cast<GLsizei>(op_written >> 1u),
-                    (slot * kMaxFrameQuads) >> 1u);
+                gl::glDrawArraysInstancedBaseInstance(
+                    GL_TRIANGLE_STRIP, 0, 4,
+                    static_cast<GLsizei>(op_written),
+                    slot * kMaxFrameQuads);
                 ++out.draw_calls;
             }
         }
@@ -822,18 +800,15 @@ RenderFrameMetrics WorldRenderer::begin_world_pass(const Vec3& eye, const Mat4& 
                 copy_buckets(s.tr_quads, s.tr_buckets, tdst, tr_written, tr_cap);
             }
             if (tr_written > 0u) {
-                if ((tr_written & 1u) != 0u) {
-                    tdst[tr_written++] = {0, 0, 0u, 0u};
-                }
                 gl::glEnable(GL_BLEND);
                 gl::glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
                 gl::glDepthMask(GL_FALSE);
                 gl::glUseProgram(translucent_program_);
                 gl::glUniformMatrix4fv(tr_u_vp_loc_, 1, GL_FALSE, view_proj.m);
-                gl::glDrawElementsInstancedBaseInstance(
-                    GL_TRIANGLES, 12, GL_UNSIGNED_BYTE, nullptr,
-                    static_cast<GLsizei>(tr_written >> 1u),
-                    (slot * kMaxFrameQuads + op_written) >> 1u);
+                gl::glDrawArraysInstancedBaseInstance(
+                    GL_TRIANGLE_STRIP, 0, 4,
+                    static_cast<GLsizei>(tr_written),
+                    slot * kMaxFrameQuads + op_written);
                 ++out.draw_calls;
                 gl::glDepthMask(GL_TRUE);
                 gl::glDisable(GL_BLEND);
@@ -909,10 +884,6 @@ void WorldRenderer::destroy() {
     query_pending_ = false;
     query_active_ = false;
     query_issued_frame_ = 0;
-    if (pair_ebo_) {
-        gl::glDeleteBuffers(1, &pair_ebo_);
-        pair_ebo_ = 0;
-    }
     if (frame_vbo_) {
         if (frame_ptr_) gl::glUnmapNamedBuffer(frame_vbo_);
         gl::glDeleteBuffers(1, &frame_vbo_);
