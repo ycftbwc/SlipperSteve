@@ -31,6 +31,8 @@ public:
     }
 
     // Drains incoming packets, ticks 20 TPS physics, and emits exact C03..C06/C0B packets.
+    bool has_incoming() const { return active_ && net_.has_incoming(); }
+    void drain_rx_only(uint64_t now_ns_val, const Config& cfg);
     void update(uint64_t now_ns_val, const Config& cfg, const PlayerInput& input, ChunkWorld* world);
 
     void send_chat(const std::string& msg);
@@ -153,7 +155,7 @@ private:
         double alpha = 1.0;
     };
 
-    void handle_packet(const IncomingPacket& pkt, const Config& cfg);
+    void handle_packet(int32_t pkt_id, const uint8_t* payload, size_t payload_len, const Config& cfg);
     void push_chat_line(const std::string& line);
     void sync_entity_hud_meta();
     bool start_digging_block(const RaycastResult& hit, ChunkWorld& world);
@@ -192,7 +194,7 @@ private:
     bool pending_rmb_release_ = false;
     std::vector<PendingBlockEdit> pending_block_edits_;
 
-    std::vector<IncomingPacket> rx_scratch_;
+    RxBatch rx_scratch_;
     std::vector<std::string> tab_matches_;
 
     WorldResetFn on_world_reset_;

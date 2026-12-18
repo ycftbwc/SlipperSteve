@@ -25,8 +25,11 @@ struct NetStats {
     uint64_t rx_packets = 0;
     uint64_t tx_packets = 0;
     uint64_t keepalives_echoed = 0;
+    uint64_t tx_confirms_fast_echoed = 0;
     int32_t compression_threshold = -1;
     int32_t tcp_rtt_ms = 0;
+    int32_t tcp_rtt_us = 0;
+    int32_t tcp_min_rtt_us = 0;
     std::string status_text;
 };
 
@@ -41,8 +44,8 @@ public:
     void start_connect(const std::string& host, uint16_t port, const std::string& username);
     void stop();
 
-    void send_packet(p47::RawPacket pkt);
-    void send_packet_pair(p47::RawPacket a, p47::RawPacket b);
+    void send_packet(const p47::RawPacket& pkt);
+    void send_packet_pair(const p47::RawPacket& a, const p47::RawPacket& b);
     void send_packet_batch(const p47::RawPacket* pkts, size_t count);
     void begin_tx_batch();
     void end_tx_batch();
@@ -55,9 +58,24 @@ public:
         ScopedTxBatch& operator=(const ScopedTxBatch&) = delete;
     };
 
-    void drain_incoming(std::vector<IncomingPacket>& out);
+    bool has_incoming() const {
+        return rx_ready_.load(std::memory_order_acquire);
+    }
+    void drain_incoming(RxBatch& out);
+    void mark_rx_handled(uint64_t seq) {
+        if (seq > 0u) {
+            rx_handled_seq_.store(seq, std::memory_order_release);
+        }
+    }
+
+    uint64_t fast_tx_confirms() const {
+        return tx_confirms_fast_echoed_.load(std::memory_order_relaxed);
+    }
 
     NetStats stats() const;
+    bool is_play() const {
+        return static_cast<NetState>(state_.load(std::memory_order_acquire)) == NetState::Play;
+    }
     bool is_connected() const {
         const NetState st = static_cast<NetState>(state_.load(std::memory_order_acquire));
         return st == NetState::Login || st == NetState::Play;
@@ -66,6 +84,8 @@ public:
 private:
     void io_loop();
     void enqueue_tx_locked(int32_t id, const uint8_t* data, size_t len);
+    bool flush_tx_locked(bool& need_epollout);
+    void refresh_tcp_info();
     void wake_io();
     void fail_with(const std::string& msg);
 
@@ -81,7 +101,10 @@ private:
     std::atomic<uint64_t> rx_packets_{0};
     std::atomic<uint64_t> tx_packets_{0};
     std::atomic<uint64_t> keepalives_echoed_{0};
+    std::atomic<uint64_t> tx_confirms_fast_echoed_{0};
     std::atomic<int32_t> tcp_rtt_ms_{0};
+    std::atomic<int32_t> tcp_rtt_us_{0};
+    std::atomic<int32_t> tcp_min_rtt_us_{0};
 
     std::thread io_thread_;
 
@@ -89,12 +112,17 @@ private:
     std::string status_text_ = "Idle";
 
     std::mutex tx_mu_;
+    int tx_sock_fd_ = -1;
     std::vector<uint8_t> tx_buf_;
+    size_t tx_sent_ = 0;
     int tx_batch_depth_ = 0;
     bool tx_batch_dirty_ = false;
 
     std::mutex rx_mu_;
-    std::vector<IncomingPacket> rx_queue_;
+    RxBatch rx_queue_;
+    std::atomic<bool> rx_ready_{false};
+    std::atomic<uint64_t> rx_enqueued_seq_{0};
+    std::atomic<uint64_t> rx_handled_seq_{0};
 };
 
 }  // namespace ss

@@ -453,6 +453,7 @@ int main(int argc, char** argv) {
         // Wait on ring-slot N-2 BEFORE polling input so input->packet->photon is freshest
         renderer.wait_next_frame_slot();
         window.poll_events();
+        const uint64_t t_input_now = ss::now_ns();
         renderer.resize(window.width(), window.height());
 
         if (cfg.auto_quit_seconds > 0.0 && (t_frame_start - t_loop_start) >= auto_quit_ns) {
@@ -672,13 +673,13 @@ int main(int argc, char** argv) {
                     for (const ss::MouseEvent& me : mouse_events) {
                         if (me.button == BTN_LEFT) {
                             if (me.pressed && window.is_pointer_locked()) {
-                                session.queue_left_click(t_frame_start);
+                                session.queue_left_click(t_input_now);
                             } else if (!me.pressed) {
                                 session.queue_left_release();
                             }
                         } else if (me.button == BTN_RIGHT) {
                             if (me.pressed && window.is_pointer_locked()) {
-                                session.queue_right_click(t_frame_start);
+                                session.queue_right_click(t_input_now);
                             } else if (!me.pressed) {
                                 session.queue_right_release();
                             }
@@ -745,7 +746,7 @@ int main(int argc, char** argv) {
                     }
                 }
             }
-            session.update(t_frame_start, cfg, live_input, &world);
+            session.update(t_input_now, cfg, live_input, &world);
             const ss::NetStats nst = session.net_stats();
             if (nst.state == ss::NetState::Failed) {
                 std::fprintf(stderr, "[error] %s\n", nst.status_text.c_str());
@@ -1315,6 +1316,10 @@ int main(int argc, char** argv) {
         }
         renderer.mark_frame_complete();
 
+        if (online_mode && session.has_incoming()) {
+            session.drain_rx_only(ss::now_ns(), cfg);
+        }
+
         const uint64_t t_before_swap = ss::now_ns();
         window.swap_buffers();
         const uint64_t t_frame_end = ss::now_ns();
@@ -1369,13 +1374,13 @@ int main(int argc, char** argv) {
                 "joins=%llu respawns=%llu poslooks=%llu setbacks=%llu ticks=%llu chats=%llu | "
                 "open_win=%llu set_slot=%llu win_items=%llu clicks=%llu servers_dat=%zu(%d) | "
                 "entities=%zu swings=%llu attacks=%llu digs=%llu places=%llu | "
-                "tab=%zu sb_lines=%zu ping=%dms audio=%d | "
+                "tab=%zu sb_lines=%zu ping=%dms (rtt=%dus min=%dus) audio=%d | "
                 "chunks=%zu quads=%llu | pos=(%.2f,%.2f,%.2f)\n",
                 static_cast<int>(ns.state), ns.status_text.c_str(),
                 static_cast<unsigned long long>(ns.rx_packets),
                 static_cast<unsigned long long>(ns.tx_packets),
                 static_cast<unsigned long long>(ns.keepalives_echoed),
-                static_cast<unsigned long long>(session.tx_confirm_count),
+                static_cast<unsigned long long>(session.tx_confirm_count + ns.tx_confirms_fast_echoed),
                 static_cast<unsigned long long>(session.join_count),
                 static_cast<unsigned long long>(session.respawn_count),
                 static_cast<unsigned long long>(session.poslook_count),
@@ -1392,7 +1397,8 @@ int main(int argc, char** argv) {
                 static_cast<unsigned long long>(session.attacks_sent),
                 static_cast<unsigned long long>(session.block_digs_sent),
                 static_cast<unsigned long long>(session.block_places_sent),
-                session.hud_state.tab_players.size(), sb_lines.size(), self_ping, audio_ready ? 1 : 0,
+                session.hud_state.tab_players.size(), sb_lines.size(), self_ping,
+                ns.tcp_rtt_us, ns.tcp_min_rtt_us, audio_ready ? 1 : 0,
                 world.chunk_count(),
                 static_cast<unsigned long long>(renderer.total_quads()),
                 session.physics.pos_x, session.physics.pos_y, session.physics.pos_z);

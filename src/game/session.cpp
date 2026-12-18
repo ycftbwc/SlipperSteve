@@ -169,7 +169,7 @@ void GameSession::reconcile_block_packet(int32_t id, const uint8_t* data, size_t
 
 void GameSession::abort_digging() {
     if (!is_digging) return;
-    if (active_ && net_.stats().state == NetState::Play) {
+    if (active_ && net_.is_play()) {
         net_.send_packet(p47::build_player_digging(1, dig_x, dig_y, dig_z, 0));
     }
     is_digging = false;
@@ -178,7 +178,7 @@ void GameSession::abort_digging() {
 
 void GameSession::release_use_item(bool send_packet) {
     if (active_use_kind == ItemUseKind::NONE) return;
-    if (send_packet && active_ && net_.stats().state == NetState::Play &&
+    if (send_packet && active_ && net_.is_play() &&
         (active_use_kind == ItemUseKind::BOW ||
          active_use_kind == ItemUseKind::FOOD ||
          active_use_kind == ItemUseKind::GOLDEN_APPLE ||
@@ -248,20 +248,20 @@ void GameSession::select_hotbar_slot(uint8_t slot) {
     abort_digging();
     release_use_item(false);
     inv.selected_hotbar = slot;
-    if (active_ && net_.stats().state == NetState::Play) {
+    if (active_ && net_.is_play()) {
         net_.send_packet(p47::build_held_item_change(static_cast<int16_t>(slot)));
     }
 }
 
 void GameSession::use_held_item() {
-    if (!active_ || net_.stats().state != NetState::Play) return;
+    if (!active_ || !net_.is_play()) return;
     const std::vector<uint8_t> held_wire = inv.held_item().encode_wire();
     net_.send_packet(p47::build_block_placement(
         -1, -1, -1, -1, held_wire.data(), held_wire.size(), 0, 0, 0));
 }
 
 void GameSession::drop_held_item(bool whole_stack) {
-    if (!active_ || net_.stats().state != NetState::Play) return;
+    if (!active_ || !net_.is_play()) return;
     net_.send_packet(p47::build_player_digging(whole_stack ? 3 : 4, 0, 0, 0, 0));
     ItemStack& held = inv.player_slots[36u + inv.selected_hotbar];
     if (!held.empty()) {
@@ -272,7 +272,7 @@ void GameSession::drop_held_item(bool whole_stack) {
 
 void GameSession::open_player_inventory() {
     if (inv.any_window_open()) return;
-    if (active_ && net_.stats().state == NetState::Play) {
+    if (active_ && net_.is_play()) {
         net_.send_packet(p47::build_client_status(2));
     }
     inv.open_player_inventory();
@@ -281,7 +281,7 @@ void GameSession::open_player_inventory() {
 void GameSession::close_active_inventory() {
     if (!inv.any_window_open()) return;
     const uint8_t wid = inv.close_active_window();
-    if (active_ && net_.stats().state == NetState::Play) {
+    if (active_ && net_.is_play()) {
         net_.send_packet(p47::build_close_window(wid));
     }
 }
@@ -289,7 +289,7 @@ void GameSession::close_active_inventory() {
 void GameSession::click_inventory_slot(int16_t slot, int8_t button, int8_t mode) {
     InventoryClickWire w{};
     if (!inv.click_slot(slot, button, mode, w)) return;
-    if (active_ && net_.stats().state == NetState::Play) {
+    if (active_ && net_.is_play()) {
         net_.send_packet(p47::build_click_window(
             w.window_id, w.slot, w.button, w.action_num, w.mode,
             w.clicked_slot_wire.data(), w.clicked_slot_wire.size()));
@@ -337,7 +337,7 @@ RaycastResult GameSession::perform_left_click_impl(
     bool record_cps, double override_alpha,
     double snap_alpha, bool has_snap, bool defer_abort_dig) {
     if (record_cps) combat.record_lmb(now_ns_val);
-    if (!active_ || !has_spawned || net_.stats().state != NetState::Play) return {};
+    if (!active_ || !has_spawned || !net_.is_play()) return {};
     if (!combat.can_left_click(cfg.hit_delay_fix)) return {};
     if (is_using_item()) return {};
 
@@ -412,7 +412,7 @@ RaycastResult GameSession::perform_right_click(
     uint64_t now_ns_val, ChunkWorld& world,
     bool record_cps, double override_alpha) {
     if (record_cps) combat.record_rmb(now_ns_val);
-    if (!active_ || !has_spawned || net_.stats().state != NetState::Play) return {};
+    if (!active_ || !has_spawned || !net_.is_play()) return {};
 
     const double alpha = (override_alpha >= 0.0) ? override_alpha : tick_alpha();
     double ex = 0.0, ey = 0.0, ez = 0.0;
@@ -632,9 +632,9 @@ void GameSession::handle_tab() {
     request_tab_complete(chat_input_);
 }
 
-void GameSession::handle_packet(const IncomingPacket& pkt, const Config& cfg) {
-    ByteReader r(pkt.payload.data(), pkt.payload.size());
-    switch (pkt.id) {
+void GameSession::handle_packet(int32_t pkt_id, const uint8_t* payload, size_t payload_len, const Config& cfg) {
+    ByteReader r(payload, payload_len);
+    switch (pkt_id) {
         case p47::kS_JoinGame: {
             int32_t eid = 0;
             uint8_t gm = 0, diff = 0, max_p = 0;
@@ -844,7 +844,7 @@ void GameSession::handle_packet(const IncomingPacket& pkt, const Config& cfg) {
             break;
         }
         case p47::kS_EntityProperties: {
-            physics.apply_attributes_packet(pkt.payload.data(), pkt.payload.size(), entity_id);
+            physics.apply_attributes_packet(payload, payload_len, entity_id);
             break;
         }
         case p47::kS_EntityEffect: {
@@ -950,23 +950,23 @@ void GameSession::handle_packet(const IncomingPacket& pkt, const Config& cfg) {
         case p47::kS_MultiBlockChange:
         case p47::kS_BlockChange:
         case p47::kS_MapChunkBulk: {
-            if (pkt.id == p47::kS_BlockChange || pkt.id == p47::kS_MultiBlockChange) {
-                reconcile_block_packet(pkt.id, pkt.payload.data(), pkt.payload.size());
+            if (pkt_id == p47::kS_BlockChange || pkt_id == p47::kS_MultiBlockChange) {
+                reconcile_block_packet(pkt_id, payload, payload_len);
             }
             if (on_chunk_packet_) {
-                on_chunk_packet_(pkt.id, pkt.payload.data(), pkt.payload.size());
+                on_chunk_packet_(pkt_id, payload, payload_len);
             }
             break;
         }
         case p47::kS_EntityStatus: {
-            ByteReader sr(pkt.payload.data(), pkt.payload.size());
+            ByteReader sr(payload, payload_len);
             int32_t eid = 0;
             int8_t status = 0;
             if (sr.read_i32(eid) && sr.read_i8(status) && eid == entity_id) {
                 if (status == 2) pending_hurt_cue = true;
                 else if (status == 9) release_use_item(false);
             }
-            entities.handle_packet(pkt.id, pkt.payload.data(), pkt.payload.size());
+            entities.handle_packet(pkt_id, payload, payload_len);
             break;
         }
         case p47::kS_Animation:
@@ -982,8 +982,8 @@ void GameSession::handle_packet(const IncomingPacket& pkt, const Config& cfg) {
         case p47::kS_EntityHeadLook:
         case p47::kS_EntityEquipment:
         case p47::kS_EntityMetadata: {
-            entities.handle_packet(pkt.id, pkt.payload.data(), pkt.payload.size());
-            if (pkt.id == p47::kS_SpawnPlayer) sync_entity_hud_meta();
+            entities.handle_packet(pkt_id, payload, payload_len);
+            if (pkt_id == p47::kS_SpawnPlayer) sync_entity_hud_meta();
             break;
         }
         case p47::kS_PlayerListItem:
@@ -993,8 +993,8 @@ void GameSession::handle_packet(const IncomingPacket& pkt, const Config& cfg) {
         case p47::kS_DisplayScoreboard:
         case p47::kS_Teams:
         case p47::kS_Title: {
-            hud_state.handle_packet(pkt.id, pkt.payload.data(), pkt.payload.size(), last_update_ns_);
-            if (pkt.id == p47::kS_PlayerListItem || pkt.id == p47::kS_Teams) {
+            hud_state.handle_packet(pkt_id, payload, payload_len, last_update_ns_);
+            if (pkt_id == p47::kS_PlayerListItem || pkt_id == p47::kS_Teams) {
                 sync_entity_hud_meta();
             }
             break;
@@ -1004,14 +1004,26 @@ void GameSession::handle_packet(const IncomingPacket& pkt, const Config& cfg) {
     }
 }
 
+void GameSession::drain_rx_only(uint64_t now_ns_val, const Config& cfg) {
+    if (!active_ || !net_.has_incoming()) return;
+    last_update_ns_ = now_ns_val;
+    net_.drain_incoming(rx_scratch_);
+    if (rx_scratch_.empty()) return;
+    {
+        NetClient::ScopedTxBatch rx_reply_batch(net_);
+        const uint8_t* base = rx_scratch_.data.data();
+        for (const RxPacketSpan& sp : rx_scratch_.spans) {
+            handle_packet(sp.id, base + sp.offset, sp.size, cfg);
+        }
+    }
+    net_.mark_rx_handled(rx_scratch_.end_seq);
+}
+
 void GameSession::update(uint64_t now_ns_val, const Config& cfg, const PlayerInput& input, ChunkWorld* world) {
     if (!active_) return;
     last_update_ns_ = now_ns_val;
 
-    net_.drain_incoming(rx_scratch_);
-    for (const IncomingPacket& pkt : rx_scratch_) {
-        handle_packet(pkt, cfg);
-    }
+    drain_rx_only(now_ns_val, cfg);
 
     if (has_spawned && spawn_time_ns_ == 0) {
         spawn_time_ns_ = now_ns_val;
@@ -1038,7 +1050,7 @@ void GameSession::update(uint64_t now_ns_val, const Config& cfg, const PlayerInp
     while (tick_accum_ns_ >= kTickNs && catchup_ticks < 3) {
         tick_accum_ns_ -= kTickNs;
         ++catchup_ticks;
-        if (has_spawned && net_.stats().state == NetState::Play) {
+        if (has_spawned && net_.is_play()) {
             NetClient::ScopedTxBatch tick_batch(net_);
             combat.tick();
             if (right_click_delay_ticks > 0) --right_click_delay_ticks;

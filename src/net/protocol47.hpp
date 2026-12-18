@@ -2,15 +2,159 @@
 
 #include "net/byte_buf.hpp"
 
+#include <bit>
 #include <cstdint>
+#include <cstring>
 #include <string_view>
 #include <vector>
 
 namespace ss::p47 {
 
+struct SmallBytes {
+    static constexpr size_t kInline = 64u;
+
+    uint8_t inline_buf_[kInline]{};
+    uint8_t inline_len_ = 0u;
+    bool on_heap_ = false;
+    std::vector<uint8_t> heap_;
+
+    const uint8_t* data() const {
+        return on_heap_ ? heap_.data() : inline_buf_;
+    }
+
+    uint8_t* data() {
+        return on_heap_ ? heap_.data() : inline_buf_;
+    }
+
+    size_t size() const {
+        return on_heap_ ? heap_.size() : static_cast<size_t>(inline_len_);
+    }
+
+    bool empty() const {
+        return size() == 0u;
+    }
+
+    void reserve(size_t n) {
+        if (n > kInline) {
+            if (!on_heap_) {
+                heap_.reserve(n);
+                heap_.assign(inline_buf_, inline_buf_ + inline_len_);
+                on_heap_ = true;
+            } else {
+                heap_.reserve(n);
+            }
+        }
+    }
+
+    void push_back(uint8_t b) {
+        if (!on_heap_) {
+            if (inline_len_ < kInline) {
+                inline_buf_[inline_len_++] = b;
+                return;
+            }
+            heap_.reserve(kInline * 2u);
+            heap_.assign(inline_buf_, inline_buf_ + inline_len_);
+            on_heap_ = true;
+        }
+        heap_.push_back(b);
+    }
+
+    void append(const uint8_t* p, size_t n) {
+        if (n == 0u) return;
+        if (!on_heap_) {
+            if (static_cast<size_t>(inline_len_) + n <= kInline) {
+                std::memcpy(inline_buf_ + inline_len_, p, n);
+                inline_len_ = static_cast<uint8_t>(inline_len_ + n);
+                return;
+            }
+            heap_.reserve(static_cast<size_t>(inline_len_) + n);
+            heap_.assign(inline_buf_, inline_buf_ + inline_len_);
+            on_heap_ = true;
+        }
+        heap_.insert(heap_.end(), p, p + n);
+    }
+};
+
+struct SmallByteWriter {
+    SmallBytes buf;
+
+    void write_u8(uint8_t v) { buf.push_back(v); }
+    void write_i8(int8_t v) { buf.push_back(static_cast<uint8_t>(v)); }
+    void write_bool(bool v) { buf.push_back(v ? 1u : 0u); }
+
+    void write_u16(uint16_t v) {
+        const uint8_t tmp[2] = {
+            static_cast<uint8_t>((v >> 8) & 0xFFu),
+            static_cast<uint8_t>(v & 0xFFu),
+        };
+        buf.append(tmp, 2u);
+    }
+
+    void write_i16(int16_t v) { write_u16(static_cast<uint16_t>(v)); }
+
+    void write_u32(uint32_t v) {
+        const uint8_t tmp[4] = {
+            static_cast<uint8_t>((v >> 24) & 0xFFu),
+            static_cast<uint8_t>((v >> 16) & 0xFFu),
+            static_cast<uint8_t>((v >> 8) & 0xFFu),
+            static_cast<uint8_t>(v & 0xFFu),
+        };
+        buf.append(tmp, 4u);
+    }
+
+    void write_i32(int32_t v) { write_u32(static_cast<uint32_t>(v)); }
+
+    void write_u64(uint64_t v) {
+        const uint8_t tmp[8] = {
+            static_cast<uint8_t>((v >> 56) & 0xFFu),
+            static_cast<uint8_t>((v >> 48) & 0xFFu),
+            static_cast<uint8_t>((v >> 40) & 0xFFu),
+            static_cast<uint8_t>((v >> 32) & 0xFFu),
+            static_cast<uint8_t>((v >> 24) & 0xFFu),
+            static_cast<uint8_t>((v >> 16) & 0xFFu),
+            static_cast<uint8_t>((v >> 8) & 0xFFu),
+            static_cast<uint8_t>(v & 0xFFu),
+        };
+        buf.append(tmp, 8u);
+    }
+
+    void write_f32(float v) { write_u32(std::bit_cast<uint32_t>(v)); }
+    void write_f64(double v) { write_u64(std::bit_cast<uint64_t>(v)); }
+
+    void write_varint(int32_t v) {
+        uint32_t uv = static_cast<uint32_t>(v);
+        uint8_t tmp[5];
+        size_t n = 0;
+        do {
+            uint8_t byte = static_cast<uint8_t>(uv & 0x7Fu);
+            uv >>= 7;
+            if (uv != 0u) byte |= 0x80u;
+            tmp[n++] = byte;
+        } while (uv != 0u);
+        buf.append(tmp, n);
+    }
+
+    void write_string(std::string_view s) {
+        write_varint(static_cast<int32_t>(s.size()));
+        buf.append(reinterpret_cast<const uint8_t*>(s.data()), s.size());
+    }
+
+    void write_bytes(const uint8_t* p, size_t n) {
+        if (p && n > 0u) buf.append(p, n);
+    }
+
+    void write_position(int32_t x, int32_t y, int32_t z) {
+        const uint64_t encoded =
+            ((static_cast<uint64_t>(x) & 0x3FFFFFFULL) << 38) |
+            ((static_cast<uint64_t>(y) & 0xFFFULL) << 26) |
+            (static_cast<uint64_t>(z) & 0x3FFFFFFULL);
+        write_u64(encoded);
+    }
+};
+
 struct RawPacket {
     int32_t id = 0;
-    std::vector<uint8_t> data;
+    SmallBytes data;
 };
 
 // Handshake & Login IDs
@@ -98,7 +242,7 @@ constexpr int32_t kC_CustomPayload = 0x17;
 constexpr int32_t kC_ResourcePackStatus = 0x19;
 
 inline RawPacket build_handshake(int32_t proto_ver, std::string_view host, uint16_t port, int32_t next_state) {
-    ByteWriter w;
+    SmallByteWriter w;
     w.write_varint(proto_ver);
     w.write_string(host);
     w.write_u16(port);
@@ -107,32 +251,32 @@ inline RawPacket build_handshake(int32_t proto_ver, std::string_view host, uint1
 }
 
 inline RawPacket build_login_start(std::string_view username) {
-    ByteWriter w;
+    SmallByteWriter w;
     w.write_string(username);
     return {kC_LoginStart, std::move(w.buf)};
 }
 
 inline RawPacket build_keep_alive(int32_t keep_alive_id) {
-    ByteWriter w;
+    SmallByteWriter w;
     w.write_varint(keep_alive_id);
     return {kC_KeepAlive, std::move(w.buf)};
 }
 
 inline RawPacket build_chat(std::string_view msg) {
-    ByteWriter w;
+    SmallByteWriter w;
     if (msg.size() > 100u) msg = msg.substr(0, 100u);
     w.write_string(msg);
     return {kC_Chat, std::move(w.buf)};
 }
 
 inline RawPacket build_flying(bool on_ground) {
-    ByteWriter w;
+    SmallByteWriter w;
     w.write_bool(on_ground);
     return {kC_Flying, std::move(w.buf)};
 }
 
 inline RawPacket build_position(double x, double y, double z, bool on_ground) {
-    ByteWriter w;
+    SmallByteWriter w;
     w.write_f64(x);
     w.write_f64(y);
     w.write_f64(z);
@@ -141,7 +285,7 @@ inline RawPacket build_position(double x, double y, double z, bool on_ground) {
 }
 
 inline RawPacket build_look(float yaw, float pitch, bool on_ground) {
-    ByteWriter w;
+    SmallByteWriter w;
     w.write_f32(yaw);
     w.write_f32(pitch);
     w.write_bool(on_ground);
@@ -149,7 +293,7 @@ inline RawPacket build_look(float yaw, float pitch, bool on_ground) {
 }
 
 inline RawPacket build_pos_look(double x, double y, double z, float yaw, float pitch, bool on_ground) {
-    ByteWriter w;
+    SmallByteWriter w;
     w.write_f64(x);
     w.write_f64(y);
     w.write_f64(z);
@@ -160,7 +304,7 @@ inline RawPacket build_pos_look(double x, double y, double z, float yaw, float p
 }
 
 inline RawPacket build_confirm_transaction(int8_t window_id, int16_t action, bool accepted) {
-    ByteWriter w;
+    SmallByteWriter w;
     w.write_i8(window_id);
     w.write_i16(action);
     w.write_bool(accepted);
@@ -168,14 +312,14 @@ inline RawPacket build_confirm_transaction(int8_t window_id, int16_t action, boo
 }
 
 inline RawPacket build_tab_complete(std::string_view text) {
-    ByteWriter w;
+    SmallByteWriter w;
     w.write_string(text);
-    w.write_bool(false);  // no looked-at block
+    w.write_bool(false);
     return {kC_TabComplete, std::move(w.buf)};
 }
 
 inline RawPacket build_client_settings(std::string_view locale, int8_t view_dist, int8_t chat_flags, bool chat_colors, uint8_t skin_parts) {
-    ByteWriter w;
+    SmallByteWriter w;
     w.write_string(locale);
     w.write_i8(view_dist);
     w.write_i8(chat_flags);
@@ -185,27 +329,27 @@ inline RawPacket build_client_settings(std::string_view locale, int8_t view_dist
 }
 
 inline RawPacket build_client_status(int32_t action) {
-    ByteWriter w;
+    SmallByteWriter w;
     w.write_varint(action);
     return {kC_ClientStatus, std::move(w.buf)};
 }
 
 inline RawPacket build_custom_payload_brand(std::string_view brand) {
-    ByteWriter w;
+    SmallByteWriter w;
     w.write_string("MC|Brand");
     w.write_string(brand);
     return {kC_CustomPayload, std::move(w.buf)};
 }
 
 inline RawPacket build_resource_pack_status(std::string_view hash, int32_t result) {
-    ByteWriter w;
+    SmallByteWriter w;
     w.write_string(hash);
     w.write_varint(result);
     return {kC_ResourcePackStatus, std::move(w.buf)};
 }
 
 inline RawPacket build_player_digging(int32_t status, int32_t x, int32_t y, int32_t z, int8_t face) {
-    ByteWriter w;
+    SmallByteWriter w;
     w.write_varint(status);
     w.write_position(x, y, z);
     w.write_i8(face);
@@ -215,7 +359,7 @@ inline RawPacket build_player_digging(int32_t status, int32_t x, int32_t y, int3
 inline RawPacket build_block_placement(int32_t x, int32_t y, int32_t z, int8_t dir,
                                        const uint8_t* slot_bytes, size_t slot_len,
                                        int8_t cx = 0, int8_t cy = 0, int8_t cz = 0) {
-    ByteWriter w;
+    SmallByteWriter w;
     w.write_position(x, y, z);
     w.write_i8(dir);
     w.write_bytes(slot_bytes, slot_len);
@@ -226,13 +370,13 @@ inline RawPacket build_block_placement(int32_t x, int32_t y, int32_t z, int8_t d
 }
 
 inline RawPacket build_held_item_change(int16_t slot) {
-    ByteWriter w;
+    SmallByteWriter w;
     w.write_i16(slot);
     return {kC_HeldItemChange, std::move(w.buf)};
 }
 
 inline RawPacket build_close_window(uint8_t window_id) {
-    ByteWriter w;
+    SmallByteWriter w;
     w.write_u8(window_id);
     return {kC_CloseWindow, std::move(w.buf)};
 }
@@ -240,7 +384,7 @@ inline RawPacket build_close_window(uint8_t window_id) {
 inline RawPacket build_click_window(uint8_t window_id, int16_t slot, int8_t button,
                                     int16_t action_num, int8_t mode,
                                     const uint8_t* slot_bytes, size_t slot_len) {
-    ByteWriter w;
+    SmallByteWriter w;
     w.write_u8(window_id);
     w.write_i16(slot);
     w.write_i8(button);
@@ -255,21 +399,21 @@ inline RawPacket build_animation() {
 }
 
 inline RawPacket build_use_entity_attack(int32_t target_id) {
-    ByteWriter w;
+    SmallByteWriter w;
     w.write_varint(target_id);
     w.write_varint(1);
     return {kC_UseEntity, std::move(w.buf)};
 }
 
 inline RawPacket build_use_entity_interact(int32_t target_id) {
-    ByteWriter w;
+    SmallByteWriter w;
     w.write_varint(target_id);
     w.write_varint(0);
     return {kC_UseEntity, std::move(w.buf)};
 }
 
 inline RawPacket build_use_entity_interact_at(int32_t target_id, float hx, float hy, float hz) {
-    ByteWriter w;
+    SmallByteWriter w;
     w.write_varint(target_id);
     w.write_varint(2);
     w.write_f32(hx);
@@ -279,7 +423,7 @@ inline RawPacket build_use_entity_interact_at(int32_t target_id, float hx, float
 }
 
 inline RawPacket build_entity_action(int32_t entity_id, int32_t action_id, int32_t jump_boost = 0) {
-    ByteWriter w;
+    SmallByteWriter w;
     w.write_varint(entity_id);
     w.write_varint(action_id);
     w.write_varint(jump_boost);

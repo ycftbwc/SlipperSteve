@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -11,9 +12,35 @@ struct IncomingPacket {
     std::vector<uint8_t> payload;
 };
 
+struct RxPacketSpan {
+    int32_t id = -1;
+    uint32_t offset = 0;
+    uint32_t size = 0;
+};
+
+struct RxBatch {
+    std::vector<uint8_t> data;
+    std::vector<RxPacketSpan> spans;
+    uint64_t end_seq = 0;
+
+    void clear() {
+        data.clear();
+        spans.clear();
+    }
+
+    bool empty() const {
+        return spans.empty();
+    }
+};
+
 class PacketFramer {
 public:
     static constexpr size_t kMaxPacketBytes = 8u * 1024u * 1024u;
+
+    PacketFramer();
+    ~PacketFramer();
+    PacketFramer(const PacketFramer&) = delete;
+    PacketFramer& operator=(const PacketFramer&) = delete;
 
     void reset() {
         rx_buf_.clear();
@@ -22,17 +49,22 @@ public:
 
     void append_bytes(const uint8_t* data, size_t len) {
         if (len == 0) return;
-        if (read_pos_ > 0 && read_pos_ == rx_buf_.size()) {
-            rx_buf_.clear();
-            read_pos_ = 0;
-        }
+        compact_if_needed();
         rx_buf_.insert(rx_buf_.end(), data, data + len);
     }
 
-    // Pops one complete packet if available. Returns:
-    //  1 if a packet was decoded into `out`
-    //  0 if more TCP bytes are needed
-    // -1 on protocol/zlib framing error (`err` populated)
+    uint8_t* prepare_rx(size_t max_bytes);
+    void commit_rx(size_t received_bytes);
+
+    // Zero-copy view into rx_buf_ / inflate_scratch_; valid until next pop_packet* or prepare_rx/append_bytes.
+    int pop_packet_view(
+        int32_t compression_threshold,
+        int32_t& out_id,
+        const uint8_t*& out_ptr,
+        size_t& out_len,
+        std::string& err);
+
+    // Legacy owning pop (used by unit tests).
     int pop_packet(int32_t compression_threshold, IncomingPacket& out, std::string& err);
 
     static bool encode_packet(
@@ -43,11 +75,14 @@ public:
         std::vector<uint8_t>& out);
 
 private:
+    struct InflateCtx;
     void compact_if_needed();
 
     std::vector<uint8_t> rx_buf_;
     size_t read_pos_ = 0;
+    size_t rx_commit_base_ = 0;
     std::vector<uint8_t> inflate_scratch_;
+    std::unique_ptr<InflateCtx> inf_;
 };
 
 }  // namespace ss
