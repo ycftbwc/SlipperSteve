@@ -2,7 +2,7 @@
 
 Last updated: 2026-12-18  
 Repository: https://github.com/ycftbwc/SlipperSteve  
-Current Milestone: **Ultra-Low Network Latency Push** (`f945504`, CI `50279348413`)
+Current Milestone: **Lobby NPC & Room-Join Interaction Fix** (`dab6334`, CI `50283983660`)
 
 ---
 
@@ -294,6 +294,17 @@ Current Milestone: **Ultra-Low Network Latency Push** (`f945504`, CI `5027934841
     - `mc.universocraft.com:25565`: `state=3`, `rtt=172742us min=140301us`, `chunks=49 quads=1451`, **1396.9 FPS avg**, `launch=101.76 ms`, `52.22 MiB` RSS.
     - `--menu` DNS prewarm: cached all 6 `servers.dat` hosts in `~/.cache/slippersteve/dns_cache.txt` (`1373.7 FPS avg`).
   - **M1 8-chunk FPS regression check**: **1113.6 FPS avg** (`p50=0.832 ms`, `cpu=0.132 ms`, `gpu=0.502 ms`, zero FPS regression).
+
+### Lobby NPC & Room-Join Interaction Fix (`dab6334`, CI `50283983660`, 570,544 B)
+- **Changes**:
+  - **ArmorStand & Hologram Metadata (`src/game/entities.hpp/.cpp`, `src/render/entity_renderer.cpp`)**: Added `Entity::Kind::ARMOR_STAND` for `S0F type=30` and `S0E type=78` (plus `S0E type=51` EnderCrystal and missing mob sizes); parsed `idx=3` (`custom_name_visible`) and `idx=10` ArmorStand flags (`0x01` Small `0.125×0.9875`, `0x10` Marker `0×0`), skipping Marker ArmorStands in both `EntityRenderer` and raycast.
+  - **NPC Priority Raycast (`src/game/combat.cpp`)**: Updated `raycast_combat_d` so primary entities (`PLAYER`, `MOB`, visible `ARMOR_STAND`, `EnderCrystal`, `Fireball`) strictly take priority over overlapping invisible non-marker hologram ArmorStands, while standalone invisible non-marker ArmorStands remain clickable.
+  - **Clean NPC Right-Click & `S2D` Cleanup (`src/game/session.cpp`)**: Prevented `perform_right_click` from falling through to `C08` after `C02(INTERACT_AT)+C02(INTERACT)` on a `PLAYER` NPC unless holding an active consumable/PvP item (`SWORD_BLOCK`, `BOW`, `FOOD`, `GOLDEN_APPLE`, `DRINK`, `THROWABLE`), added `right_click_delay_ticks = 4`, used creative reach (`5.0/4.5`), masked `gamemode & 0x07u`, and cleared dig/use state on `kS_OpenWindow`.
+  - **Lobby NPC & Hologram Nametags (`src/main.cpp`)**: Rendered floating custom nametags for `ARMOR_STAND` holograms and named visible `MOB` NPCs alongside `PLAYER` entities (capped at `48` labels/frame).
+- **Verification (`dab6334`)**:
+  - **CI (`test-asan` + `build-release`)**: Passed all 11 test suites (including Marker ArmorStand bypass, `S0E type=78` Small ArmorStand, legacy invisible ArmorStand vs Player NPC priority, and EnderCrystal raycast); `BAD_SONAME=0`, `AVX_COUNT=0`.
+  - **Mock E2E**: `--auto-combat` PASS (`1539.5 FPS`, `setbacks=0`); `--auto-menu-test` PASS (`2244.6 FPS`, `setbacks=0`); `--auto-walk 1.5` PASS (`1762.6 FPS`, `setbacks=0`).
+  - **Live `play.pika-network.net:25565`**: `state=3`, `entities=28`, `setbacks=0`, **2346.9 FPS avg**, `launch=79.65 ms`, `51.61 MiB` RSS.
 
 ---
 
