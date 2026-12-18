@@ -118,6 +118,7 @@ private:
     static constexpr uint32_t kInFlight = 3;
     static constexpr uint32_t kMaxQuadsPerSection = 16384;
     static constexpr uint32_t kMaxFrameQuads = 131072;
+    static_assert((kMaxFrameQuads & 1u) == 0u, "kMaxFrameQuads must be even");
 
     uint32_t program_ = 0;
     int32_t u_view_proj_loc_ = -1;
@@ -127,6 +128,7 @@ private:
     uint32_t vao_ = 0;
     uint32_t blit_vao_ = 0;
     uint32_t frame_vbo_ = 0;
+    uint32_t pair_ebo_ = 0;
     GpuQuad* frame_ptr_ = nullptr;
     GLsync fences_[kInFlight]{};
 
