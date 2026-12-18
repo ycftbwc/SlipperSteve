@@ -207,6 +207,36 @@ Current Milestone: **Deep Latency, Hitbox & Physics Parity for Best Hit-Reg** (`
   - Mock E2E (`tools/mock_server_189.py`): `--auto-combat` PASS (`combat_seq=[('C0A',), ('C02', 200, 1)]`, `setbacks=0`, **885.4 FPS avg**); `--auto-menu-test` PASS (`menu_clicks=[(1, 11, 0, 1, 0, 355)]`, `setbacks=0`, **959.4 FPS avg**); `--auto-walk 1.5` PASS (`pos_moves=34`, `entity_actions=[3, 4]`, `setbacks=0`, **855.4 FPS avg**).
   - Live `play.pika-network.net:25565`: `state=3`, `entities=28`, `quads=6`, `setbacks=0`, **1753.9 FPS avg**, `launch=124.68 ms`, `48.26 MiB` RSS.
 
+### Deep Performance Push (`f16889f` -> `227d9a4`, Rounds 6–9, CI `50260370352`, 547,064 B)
+- **Changes (Kept)**:
+  - **Wayland Opaque Region, `XRGB8888` (`XR24`, `AUX_CCS_E`) `EGLConfig` & `EGL_BUFFER_DESTROYED`** (`src/platform/wayland_window.cpp`): Replaced `eglChooseConfig` `[0]` (`B10G10R10A2_UNORM`, `AUX_NONE`) with exact `8/8/8/0` `D24S0` `XRGB8888` (`ISL_FORMAT_B8G8R8X8_UNORM`, enabling Gen9 `AUX_CCS_E` lossless RT compression and direct 8-bit scanout), declared `wl_surface_set_opaque_region`, fixed `EGL_KHR_create_context_no_error` fallback order, and set `EGL_BUFFER_DESTROYED`.
+  - **Unified `512×320` Single-Atlas HUD, Direct Ring Write, State Fusion & String Cache** (`src/render/gl_loader.hpp`, `src/render/hud_renderer.hpp/.cpp`, `src/render/world_renderer.hpp/.cpp`, `src/main.cpp`): Merged font, item icons, solid white texel, and single-quad pixel-art cursor into one `512×320` `RGBA8` atlas on unit 1; switched `HudQuad` to 28 B written directly into a persistent `kInFlight=3` VBO ring (`glDrawArraysInstancedBaseInstance`); fused World->HUD 2D GL state; cached `glUniform2f` and top-left info-strip `snprintf`.
+  - **32 B Indexed `EntityRenderer` w/ Frustum Culling** (`src/render/entity_renderer.hpp/.cpp`, `src/main.cpp`): Shrunk `EntityBoxGPU` to 32 B (`uint8_t r,g,b,shape` w/ CPU hurt tint), replaced the 36-vert shader array with a 24-vert VBO + 36-index `uint8_t` EBO (`glDrawElementsInstancedBaseInstance`), added per-entity `Frustum::aabb_visible` culling, and eliminated the `SIMD32 FS` register spill.
+  - **16 B `GpuQuad` Hardware VF Color & Octant-Coalesced `FaceBuckets`** (`src/render/world_renderer.cpp`): Unpacked `aQuad.w` via hardware VF (`aColor`, `58` inst World VS), ordered `FaceBuckets` as `{+X,+Y,+Z,-X,-Y,-Z}` (`890`/`592` -> `500` `3DPRIMITIVE`s in 8-chunk), and disabled `GL_MULTISAMPLE`.
+- **Reverted During Profiling**:
+  - **Round 7 (`85b9b40`, reverted `9cb6c0d`)**: 24 B pre-expanded `GpuQuad` + 2nd `corner_vbo_` cut World VS to `32 inst / 91 cyc` and `499` `3DPRIMITIVE`s, but +50% vertex bandwidth regressed Scenario B (`clk-norm -7.17%`).
+  - **Probe 9A (`bff2438`, reverted `1382f96`)**: `glBlitNamedFramebuffer` (`BLORP`) on `XRGB8888 CCS_E` regressed `render-scale=0.8` by `-2.53%` (HUD) and `-23.51%` (World-only `1029.8 -> 877.5 FPS`).
+- **UHD 605 Shader Progression (`INTEL_DEBUG=vs,fs,perf`)**:
+  - **World VS**: `61 inst / 254 cyc` (`f16889f`) -> **`58 inst / 254 cyc / 2 sends (0x hdc1, 2x urb)`** (from original `127 inst / 432 cyc`).
+  - **HUD VS / FS**: `38 inst / 150 cyc / 3 sends` & `24 inst / 1658 cyc (SIMD16) / 2x smpl` -> **`26 inst / 74 cyc / 2 sends`** & **`8 inst / 814 cyc (SIMD16) / 1x smpl`**.
+  - **Entity FS**: Eliminated `SIMD32 FS compile failed: Failure to register allocate` (`0` perf warnings).
+- **Cumulative Sustained 6W PL1 (`A/B/A/B`, 6s warmup, live `gt_act_freq_mhz`)**:
+  - **vs Round 5 (`f16889f` -> `227d9a4`)**:
+    - `Scenario A (--chunks 8)`: `950.5` (`201.7 MHz`, `gpu=1.008 ms`) -> **`1012.3 FPS`** (`216.1 MHz`, `p50=0.926 ms`, `gpu=0.576 ms`) | **+6.50% raw**
+    - `Scenario B (--chunks 8 --hud)`: `927.8` (`212.5 MHz`, `gpu=1.031 ms`) -> **`1035.7 FPS`** (`233.9 MHz`, `p50=0.914 ms`, `gpu=0.548 ms`) | **+11.63% raw (+1.40% clk-norm)**
+    - `Scenario C (--chunks 4 --render-scale 0.8 --hud)`: `968.4` (`242.9 MHz`, `low1=280.8`) -> **`980.8 FPS`** (`244.6 MHz`, `low1=436.1`, `cpu=0.086 ms`) | **+1.29% raw (+0.55% clk-norm)**
+    - `Scenario D (--chunks 12)`: `926.0` (`216.1 MHz`, `gpu=1.046 ms`) -> **`988.6 FPS`** (`205.0 MHz`, `p50=0.931 ms`, `gpu=0.605 ms`) | **+6.76% raw (+12.53% clk-norm)**
+    - `Scenario E (--chunks 0)`: `1935.4` (`200.0 MHz`, `gpu=0.488 ms`) -> **`2027.4 FPS`** (`223.2 MHz`, `p50=0.445 ms`, `gpu=0.018 ms`) | **+4.75% raw**
+  - **Total vs Original Baseline (`d1760aa` -> `227d9a4`)**:
+    - `Scenario A (--chunks 8)`: `836.1` (`221.0 MHz`, `p50=1.152 ms`, `cpu=0.150 ms`, `gpu=1.163 ms`) -> **`1085.0 FPS`** (`232.1 MHz`, `p50=0.873 ms`, `cpu=0.115 ms`, `gpu=0.538 ms`) | **+29.76% raw (+23.51% clk-norm, -53.7% GPU ms)**
+    - `Scenario B (--chunks 8 --hud)`: `807.6` (`235.7 MHz`, `p50=1.198 ms`, `cpu=0.156 ms`, `gpu=1.175 ms`) -> **`1048.2 FPS`** (`232.1 MHz`, `low1=473.5`, `p50=0.909 ms`, `cpu=0.115 ms`, `gpu=0.544 ms`) | **+29.79% raw (+31.79% clk-norm, -53.7% GPU ms)**
+  - **Cool-turbo `--chunks 8` peak** (`max=500 MHz`, `avg=346.4 MHz`): **1262.5 FPS avg**, `463.8` 1% low, `p50=0.846 ms`, `cpu=0.107 ms`, `gpu=0.493 ms`.
+- **E2E, Live & ABI Verification (`227d9a4`)**:
+  - `ldd` clean, `CLEAN_AVX_COUNT=0`.
+  - Mock E2E (`tools/mock_server_189.py`): `--auto-combat` PASS (`setbacks=0`, **1452.4 FPS avg**, `gpu=0.570 ms`); `--auto-menu-test` PASS (`setbacks=0`, **1164.1 FPS avg**, `gpu=0.419 ms`); `--auto-walk 1.5` PASS (`setbacks=0`, **1099.1 FPS avg**).
+  - Live `play.pika-network.net:25565`: `state=3`, `entities=28`, `setbacks=0`, **1777.6 FPS avg**, `p50=0.496 ms`, `gpu=0.019 ms`, `launch=112.10 ms`, `48.27 MiB` RSS.
+  - Menu check (`--chunks=4 --render-scale=0.8 --fov=90 --hit-delay-fix --always-sprint --sens=0.8 --fullscreen --menu`): `rc=0`, **1039.3 FPS avg**, `launch=135.42 ms`, `46.36 MiB` RSS.
+
 ---
 
 ## 4. Verification Status
