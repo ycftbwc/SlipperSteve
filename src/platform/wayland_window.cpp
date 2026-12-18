@@ -386,7 +386,7 @@ void WaylandWindow::lock_pointer() {
             wl_pointer_set_cursor(pointer_, last_pointer_serial_, nullptr, 0, 0);
         }
     }
-    wl_display_flush(display_);
+    if (display_) wl_display_flush(display_);
 }
 
 void WaylandWindow::unlock_pointer() {
@@ -401,7 +401,7 @@ void WaylandWindow::unlock_pointer() {
         locked_ptr_ = nullptr;
     }
     pointer_locked_ = false;
-    wl_display_flush(display_);
+    if (display_) wl_display_flush(display_);
 }
 
 void WaylandWindow::request_auto_lock() {
