@@ -117,32 +117,22 @@ constexpr uint8_t kFont8x8[95][8] = {
 // bit 0..3 = 0x0F (horizontal serif top? wait 0x0F=00001111, 0x06=00000110, 0x7F=01111111 -> LSB on left = vertical bar on left!). Yes! LSB = left!
 
 const char* kHudVS = R"GLSL(#version 460 core
-struct HudQuad {
-    vec4 rect;
-    uvec4 data;
-};
-layout(std430, binding = 2) readonly buffer HudBuffer {
-    HudQuad quads[];
-};
+layout(location = 0) in vec4 aRect;
+layout(location = 1) in uvec4 aData;
 uniform vec2 uScreen;
 layout(location = 0) flat out vec4 vColor;
 layout(location = 1) out vec2 vUV;
 layout(location = 2) flat out uint vMode;
 
-const vec2 kCorners[6] = vec2[6](
-    vec2(0.0, 0.0), vec2(0.0, 1.0), vec2(1.0, 1.0),
-    vec2(0.0, 0.0), vec2(1.0, 1.0), vec2(1.0, 0.0)
-);
-
 void main() {
-    HudQuad q = quads[gl_InstanceID];
-    vec2 c = kCorners[gl_VertexID];
-    vec2 px = q.rect.xy + c * q.rect.zw;
+    uint vid = uint(gl_VertexID);
+    vec2 c = vec2(float(vid & 1u), float((vid >> 1u) & 1u));
+    vec2 px = aRect.xy + c * aRect.zw;
     vec2 ndc = px * uScreen + vec2(-1.0, 1.0);
     gl_Position = vec4(ndc, 0.0, 1.0);
-    vUV = mix(unpackUnorm2x16(q.data.x), unpackUnorm2x16(q.data.y), c);
-    vColor = unpackUnorm4x8(q.data.z);
-    vMode = q.data.w;
+    vUV = mix(unpackUnorm2x16(aData.x), unpackUnorm2x16(aData.y), c);
+    vColor = unpackUnorm4x8(aData.z);
+    vMode = aData.w;
 }
 )GLSL";
 
@@ -177,6 +167,13 @@ bool HudRenderer::init() {
     u_screen_loc_ = gl::glGetUniformLocation(program_, "uScreen");
 
     gl::glCreateVertexArrays(1, &vao_);
+    gl::glEnableVertexArrayAttrib(vao_, 0);
+    gl::glVertexArrayAttribFormat(vao_, 0, 4, GL_FLOAT, GL_FALSE, 0);
+    gl::glVertexArrayAttribBinding(vao_, 0, 0);
+    gl::glEnableVertexArrayAttrib(vao_, 1);
+    gl::glVertexArrayAttribIFormat(vao_, 1, 4, GL_UNSIGNED_INT, 16);
+    gl::glVertexArrayAttribBinding(vao_, 1, 0);
+    gl::glVertexArrayBindingDivisor(vao_, 0, 1);
 
     const GLbitfield flags = GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT | GL_MAP_COHERENT_BIT;
     const GLsizeiptr bytes = static_cast<GLsizeiptr>(kMaxQuads * sizeof(HudQuad));
@@ -375,10 +372,10 @@ void HudRenderer::end_and_draw(uint32_t win_w, uint32_t win_h, uint32_t frame_sl
     gl::glUseProgram(program_);
     gl::glUniform2f(u_screen_loc_, 2.0f / static_cast<float>(win_w), -2.0f / static_cast<float>(win_h));
     gl::glBindVertexArray(vao_);
+    gl::glVertexArrayVertexBuffer(vao_, 0, ssbo_[slot], 0, static_cast<GLsizei>(sizeof(HudQuad)));
     gl::glBindTextureUnit(0, font_tex_);
     gl::glBindTextureUnit(1, item_tex_);
-    gl::glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, ssbo_[slot]);
-    gl::glDrawArraysInstanced(GL_TRIANGLES, 0, 6, static_cast<GLsizei>(count));
+    gl::glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, static_cast<GLsizei>(count));
 
     gl::glDisable(GL_BLEND);
     gl::glEnable(GL_CULL_FACE);

@@ -20,13 +20,13 @@ struct SectionMeshInfo {
     uint32_t quad_count = 0;
 };
 
-struct DrawElementsIndirectCommand {
+struct DrawArraysIndirectCommand {
     uint32_t count;
     uint32_t instanceCount;
-    uint32_t firstIndex;
-    int32_t baseVertex;
+    uint32_t first;
     uint32_t baseInstance;
 };
+static_assert(sizeof(DrawArraysIndirectCommand) == 16, "DrawArraysIndirectCommand must be 16 bytes");
 
 struct SectionOriginGPU {
     float x;
@@ -105,6 +105,13 @@ private:
         bool active = false;
     };
 
+    struct SectionCullHot {
+        float min_x = 0.0f, min_y = 0.0f, min_z = 0.0f;
+        float max_x = 0.0f, max_y = 0.0f, max_z = 0.0f;
+        float cx = 0.0f, cy = 0.0f, cz = 0.0f;
+        uint32_t flags = 0u;  // bit 0 = has_opaque, bit 1 = has_translucent
+    };
+
     struct DeferredFree {
         QuadAlloc alloc;
         uint32_t retire_frame;
@@ -133,16 +140,16 @@ private:
     int32_t tr_u_vp_loc_ = -1;
     uint32_t blit_program_ = 0;
     uint32_t vao_ = 0;
-    uint32_t ebo_ = 0;
+    uint32_t blit_vao_ = 0;
     uint32_t quad_ssbo_ = 0;
 
     uint32_t indirect_buf_[kInFlight]{};
     uint32_t origin_buf_[kInFlight]{};
-    DrawElementsIndirectCommand* indirect_ptr_[kInFlight]{};
+    DrawArraysIndirectCommand* indirect_ptr_[kInFlight]{};
     SectionOriginGPU* origin_ptr_[kInFlight]{};
     uint32_t tr_indirect_buf_[kInFlight]{};
     uint32_t tr_origin_buf_[kInFlight]{};
-    DrawElementsIndirectCommand* tr_indirect_ptr_[kInFlight]{};
+    DrawArraysIndirectCommand* tr_indirect_ptr_[kInFlight]{};
     SectionOriginGPU* tr_origin_ptr_[kInFlight]{};
     GLsync fences_[kInFlight]{};
 
@@ -172,6 +179,7 @@ private:
     std::vector<PackedQuad> upload_scratch_;
     std::vector<DeferredFree> deferred_frees_;
     std::vector<SectionRecord> sections_;
+    std::vector<SectionCullHot> cull_hot_;
     std::vector<uint32_t> free_section_slots_;
     std::unordered_map<SectionKey, uint32_t, SectionKeyHash> section_map_;
 
