@@ -107,6 +107,21 @@ void main() {
 }
 )GLSL";
 
+const char* kSkyVSSrc = R"GLSL(#version 460 core
+void main() {
+    vec2 p = vec2((gl_VertexID == 1) ? 3.0 : -1.0,
+                  (gl_VertexID == 2) ? 3.0 : -1.0);
+    gl_Position = vec4(p, 0.0, 1.0);
+}
+)GLSL";
+
+const char* kSkyFSSrc = R"GLSL(#version 460 core
+layout(location = 0) out vec4 outColor;
+void main() {
+    outColor = vec4(0.52, 0.72, 0.96, 1.0);
+}
+)GLSL";
+
 constexpr int kDirDx[6] = {1, -1, 0, 0, 0, 0};
 constexpr int kDirDy[6] = {0, 0, 1, -1, 0, 0};
 constexpr int kDirDz[6] = {0, 0, 0, 0, 1, -1};
@@ -260,6 +275,17 @@ bool WorldRenderer::create_shaders() {
     if (!blit_program_) {
         gl::glDeleteProgram(translucent_program_);
         gl::glDeleteProgram(program_);
+        translucent_program_ = 0;
+        program_ = 0;
+        return false;
+    }
+
+    sky_program_ = gl::build_or_load_cached_program("sky", kSkyVSSrc, kSkyFSSrc);
+    if (!sky_program_) {
+        gl::glDeleteProgram(blit_program_);
+        gl::glDeleteProgram(translucent_program_);
+        gl::glDeleteProgram(program_);
+        blit_program_ = 0;
         translucent_program_ = 0;
         program_ = 0;
         return false;
@@ -614,7 +640,7 @@ RenderFrameMetrics WorldRenderer::begin_world_pass(const Vec3& eye, const Mat4& 
         gl::glBindFramebuffer(GL_FRAMEBUFFER, fbo_);
         gl::glViewport(0, 0, static_cast<GLsizei>(fbo_w_), static_cast<GLsizei>(fbo_h_));
     }
-    gl::glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    gl::glClear(GL_DEPTH_BUFFER_BIT);
 
     visible_keys_.clear();
     translucent_keys_.clear();
@@ -770,49 +796,59 @@ RenderFrameMetrics WorldRenderer::begin_world_pass(const Vec3& eye, const Mat4& 
         flush();
     };
 
-    if ((op_vis > 0u || tr_vis > 0u) && frame_ptr_) {
-        gl::glBindVertexArray(vao_);
-        GpuQuad* dst = frame_ptr_ + static_cast<size_t>(slot) * kMaxFrameQuads;
-        uint32_t op_written = 0u;
+    uint32_t op_written = 0u;
+    GpuQuad* dst = frame_ptr_ ? (frame_ptr_ + static_cast<size_t>(slot) * kMaxFrameQuads) : nullptr;
 
-        if (op_vis > 0u) {
-            for (uint32_t i = 0; i < op_vis && op_written < kMaxFrameQuads; ++i) {
-                const SectionRecord& s = sections_[static_cast<uint32_t>(visible_keys_[i] & 0xFFFFFFFFu)];
-                copy_buckets(s.op_quads, s.op_buckets, dst, op_written, kMaxFrameQuads);
-            }
-            if (op_written > 0u) {
-                gl::glUseProgram(program_);
-                gl::glUniformMatrix4fv(u_view_proj_loc_, 1, GL_FALSE, view_proj.m);
-                gl::glDrawArraysInstancedBaseInstance(
-                    GL_TRIANGLE_STRIP, 0, 4,
-                    static_cast<GLsizei>(op_written),
-                    slot * kMaxFrameQuads);
-                ++out.draw_calls;
-            }
+    if (op_vis > 0u && dst) {
+        for (uint32_t i = 0; i < op_vis && op_written < kMaxFrameQuads; ++i) {
+            const SectionRecord& s = sections_[static_cast<uint32_t>(visible_keys_[i] & 0xFFFFFFFFu)];
+            copy_buckets(s.op_quads, s.op_buckets, dst, op_written, kMaxFrameQuads);
         }
+        if (op_written > 0u) {
+            gl::glBindVertexArray(vao_);
+            gl::glUseProgram(program_);
+            gl::glUniformMatrix4fv(u_view_proj_loc_, 1, GL_FALSE, view_proj.m);
+            gl::glDrawArraysInstancedBaseInstance(
+                GL_TRIANGLE_STRIP, 0, 4,
+                static_cast<GLsizei>(op_written),
+                slot * kMaxFrameQuads);
+            ++out.draw_calls;
+        }
+    }
 
-        if (tr_vis > 0u && op_written < kMaxFrameQuads) {
-            const uint32_t tr_cap = kMaxFrameQuads - op_written;
-            GpuQuad* tdst = dst + op_written;
-            uint32_t tr_written = 0u;
-            for (uint32_t i = 0; i < tr_vis && tr_written < tr_cap; ++i) {
-                const SectionRecord& s = sections_[static_cast<uint32_t>(translucent_keys_[i] & 0xFFFFFFFFu)];
-                copy_buckets(s.tr_quads, s.tr_buckets, tdst, tr_written, tr_cap);
-            }
-            if (tr_written > 0u) {
-                gl::glEnable(GL_BLEND);
-                gl::glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-                gl::glDepthMask(GL_FALSE);
-                gl::glUseProgram(translucent_program_);
-                gl::glUniformMatrix4fv(tr_u_vp_loc_, 1, GL_FALSE, view_proj.m);
-                gl::glDrawArraysInstancedBaseInstance(
-                    GL_TRIANGLE_STRIP, 0, 4,
-                    static_cast<GLsizei>(tr_written),
-                    slot * kMaxFrameQuads + op_written);
-                ++out.draw_calls;
-                gl::glDepthMask(GL_TRUE);
-                gl::glDisable(GL_BLEND);
-            }
+    // HiZ-culled sky triangle at z=0.0 (avoids color fast-clear & CCS partial resolves)
+    gl::glDepthFunc(GL_EQUAL);
+    gl::glDepthMask(GL_FALSE);
+    gl::glDisable(GL_CULL_FACE);
+    gl::glUseProgram(sky_program_);
+    gl::glBindVertexArray(blit_vao_);
+    gl::glDrawArraysInstanced(GL_TRIANGLES, 0, 3, 1);
+    gl::glEnable(GL_CULL_FACE);
+    gl::glDepthMask(GL_TRUE);
+    gl::glDepthFunc(GL_GREATER);
+
+    if (tr_vis > 0u && dst && op_written < kMaxFrameQuads) {
+        const uint32_t tr_cap = kMaxFrameQuads - op_written;
+        GpuQuad* tdst = dst + op_written;
+        uint32_t tr_written = 0u;
+        for (uint32_t i = 0; i < tr_vis && tr_written < tr_cap; ++i) {
+            const SectionRecord& s = sections_[static_cast<uint32_t>(translucent_keys_[i] & 0xFFFFFFFFu)];
+            copy_buckets(s.tr_quads, s.tr_buckets, tdst, tr_written, tr_cap);
+        }
+        if (tr_written > 0u) {
+            gl::glEnable(GL_BLEND);
+            gl::glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+            gl::glDepthMask(GL_FALSE);
+            gl::glBindVertexArray(vao_);
+            gl::glUseProgram(translucent_program_);
+            gl::glUniformMatrix4fv(tr_u_vp_loc_, 1, GL_FALSE, view_proj.m);
+            gl::glDrawArraysInstancedBaseInstance(
+                GL_TRIANGLE_STRIP, 0, 4,
+                static_cast<GLsizei>(tr_written),
+                slot * kMaxFrameQuads + op_written);
+            ++out.draw_calls;
+            gl::glDepthMask(GL_TRUE);
+            gl::glDisable(GL_BLEND);
         }
     }
 
@@ -892,6 +928,7 @@ void WorldRenderer::destroy() {
     }
     if (blit_vao_) { gl::glDeleteVertexArrays(1, &blit_vao_); blit_vao_ = 0; }
     if (vao_) { gl::glDeleteVertexArrays(1, &vao_); vao_ = 0; }
+    if (sky_program_) { gl::glDeleteProgram(sky_program_); sky_program_ = 0; }
     if (blit_program_) { gl::glDeleteProgram(blit_program_); blit_program_ = 0; }
     if (translucent_program_) { gl::glDeleteProgram(translucent_program_); translucent_program_ = 0; }
     if (program_) { gl::glDeleteProgram(program_); program_ = 0; }

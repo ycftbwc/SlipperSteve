@@ -123,6 +123,7 @@ private:
     int32_t u_view_proj_loc_ = -1;
     uint32_t translucent_program_ = 0;
     int32_t tr_u_vp_loc_ = -1;
+    uint32_t sky_program_ = 0;
     uint32_t blit_program_ = 0;
     uint32_t vao_ = 0;
     uint32_t blit_vao_ = 0;
