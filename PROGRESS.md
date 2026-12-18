@@ -1,8 +1,8 @@
 # SlipperSteve — Progress & Architecture Log
 
-Last updated: 2026-12-17  
+Last updated: 2026-12-18  
 Repository: https://github.com/ycftbwc/SlipperSteve  
-Current Milestone: **All 7 Milestones + Complete 1.8.9 PvP Gameplay & Scaled FBO Fixes Verified** (`3416a7f`, CI `50123627386`)
+Current Milestone: **Maximum Legit 1.8.9 Hit-Reg & Anti-Cheat Parity Verified** (`e4dfa20`, CI `50243411192`)
 
 ---
 
@@ -144,6 +144,19 @@ Current Milestone: **All 7 Milestones + Complete 1.8.9 PvP Gameplay & Scaled FBO
   - `--auto-walk` (`25626`): `pos_moves=63`, `entity_actions=[3, 4]`, `setbacks=0`, **655.8 FPS avg**, `launch=119.21 ms`, RSS `52.85 MiB`.
 - **Live `play.pika-network.net:25565` (`--chunks=4 --render-scale=0.8 --fov=90 --hit-delay-fix --always-sprint --sens=0.8`)**: `state=3`, `entities=28`, `quads=6`, `setbacks=0`, **1780.3 FPS avg**, `p50=0.406 ms`, `51.42 MiB` RSS.
 - **M1 8-chunk regression (`--chunks 8`, 3s) & ABI/AVX audit**: **793.7 FPS avg**, `327.3` 1% low, `p50=1.248 ms`, `cpu=0.179 ms`, `launch=185.21 ms`, `48.03 MiB` RSS, `ldd` clean, `AVX_COUNT=0`.
+
+### Maximum Legit 1.8.9 Hit-Reg & Anti-Cheat Parity (`e4dfa20`, CI `50243411192`, 538,216 B)
+- **Changes**:
+  - **Linux Low-Latency TCP & Atomic Tick Batching** (`src/net/net_client.hpp/.cpp`, `src/game/session.cpp`): Added `IP_TOS=IPTOS_LOWDELAY` (`IPV6_TCLASS`), `TCP_QUICKACK` on connect and re-armed on `recv`, plus `NetClient::send_packet_batch` flushing `[C0B sprint?, C0B sneak?, C03..C06]` atomically in a single TCP segment.
+  - **GrimAC `PacketOrderI` Vanilla `runTick` Ordering & Server-Visible Aim Reconciliation** (`src/game/session.hpp/.cpp`): Enforced exact `Minecraft.runTick` separation between `isUsingItem()` (`C07(5)` release defers queued LMB cleanly to next tick without `C07(5)+C02` same-tick cancellation), queued LMB attacks (`C0A+C02` before deferred `C07(1)` dig abort), RMB/block-hit repeat, and held block-dig controller; removed unsent intermediate click `yaw`/`pitch` from reconciliation so only server-visible `(physics.yaw/pitch)` and `(last_reported_yaw/pitch)` are ever used.
+  - **Exact Vanilla `EntityRenderer.getMouseOver` in Double Precision** (`src/game/combat.hpp/.cpp`, `src/main.cpp`): Added `raycast_world_block_d`, `raycast_combat_d`, and `interpolated_eye_d`; handled `isVecInside` (`dist=0.0`), `+1.0` fireball vs `+0.1` player/mob `getCollisionBorderSize()`, and vanilla `3.0..4.5` beyond-reach entity occlusion turning blocks behind an opponent into `MISS`.
+  - **Dead Entity Exclusion, EID Reuse Reset, Vanilla `S18` Threshold & Fireball Hitbox** (`src/game/entities.hpp/.cpp`, `src/render/entity_renderer.cpp`): Ignored `dead` entities (`S1A status=3` or `S1C` health `<= 0.0f`) in both raycast and `EntityRenderer`; reset full `Entity` state on `S0C`/`S0F`/`S0E` EID reuse; matched `NetHandlerPlayClient.handleEntityTeleport` (`0.03125/0.015625/0.03125`) small-delta threshold; set exact Ghast fireball (`1.0×1.0`) and Small Fireball (`0.3125×0.3125`) dimensions.
+- **Verification**:
+  - **CI (`test-asan` + `build-release`)**: Passed all 11 test suites (including 6 new hit-reg unit checks in `tests/test_core.cpp`), `ldd` clean, `AVX_COUNT=0`.
+  - **Warm `--menu` (`--chunks=4 --render-scale=0.8 --fov=90 --hit-delay-fix --always-sprint --sens=0.8 --fullscreen --menu`)**: **1495.1 FPS avg**, `520.1` 1% low, `p50=0.634 ms`, `launch=106.14 ms`.
+  - **Mock E2E (`tools/mock_server_189.py`) at `render-scale=0.8`**: `--auto-combat` PASS (`combat_seq=[('C0A',), ('C02', 200, 1)]`, `setbacks=0`, **963.1 FPS avg**, `launch=96.88 ms`); `--auto-menu-test` PASS (`setbacks=0`, **1591.3 FPS avg**, `launch=95.28 ms`); `--auto-walk` PASS (`pos_moves=97`, `entity_actions=[3, 4, 0, 1]`, `setbacks=0`, **700.8 FPS avg**, `launch=111.03 ms`).
+  - **Live `play.pika-network.net:25565` (`--chunks=4 --render-scale=0.8 --fov=90 --hit-delay-fix --always-sprint --sens=0.8`)**: `state=3`, `entities=28`, `quads=6`, `setbacks=0`, **1290.9 FPS avg**, `p50=0.746 ms`, `launch=127.93 ms`.
+  - **M1 8-chunk benchmark (`--benchmark --chunks 8 --seconds 3.0`)**: **864.8 FPS avg**, `446.4` 1% low, `p50=1.126 ms`, `cpu=0.146 ms`, `mesh=20.03 ms`, `launch=188.75 ms`, RSS `82.97 MiB`.
 
 ---
 
