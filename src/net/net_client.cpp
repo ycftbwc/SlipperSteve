@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <dirent.h>
 #include <fcntl.h>
 #include <fstream>
 #include <netdb.h>
@@ -375,6 +376,52 @@ int connect_parallel_candidates(
     return -1;
 }
 
+void pin_thread_to_nic_irq_cpu() {
+    std::ifstream route_in("/proc/net/route");
+    if (!route_in) return;
+    std::string line, iface;
+    std::getline(route_in, line);
+    while (std::getline(route_in, line)) {
+        char ifname[64]{};
+        unsigned long dest = 1;
+        if (std::sscanf(line.c_str(), "%63s %lx", ifname, &dest) == 2 && dest == 0UL) {
+            iface = ifname;
+            break;
+        }
+    }
+    if (iface.empty()) return;
+
+    int irq_num = -1;
+    const std::string msi_dir = "/sys/class/net/" + iface + "/device/msi_irqs";
+    if (DIR* d = opendir(msi_dir.c_str())) {
+        struct dirent* ent = nullptr;
+        while ((ent = readdir(d)) != nullptr) {
+            if (ent->d_name[0] >= '0' && ent->d_name[0] <= '9') {
+                irq_num = std::atoi(ent->d_name);
+                break;
+            }
+        }
+        closedir(d);
+    }
+    if (irq_num < 0) {
+        std::ifstream irq_in("/sys/class/net/" + iface + "/device/irq");
+        if (irq_in) irq_in >> irq_num;
+    }
+    if (irq_num < 0) return;
+
+    std::ifstream aff_in("/proc/irq/" + std::to_string(irq_num) + "/effective_affinity_list");
+    if (!aff_in) {
+        aff_in.open("/proc/irq/" + std::to_string(irq_num) + "/smp_affinity_list");
+    }
+    int target_cpu = -1;
+    if (aff_in && (aff_in >> target_cpu) && target_cpu >= 0 && target_cpu < CPU_SETSIZE) {
+        cpu_set_t cpuset;
+        CPU_ZERO(&cpuset);
+        CPU_SET(target_cpu, &cpuset);
+        pthread_setaffinity_np(pthread_self(), sizeof(cpuset), &cpuset);
+    }
+}
+
 }  // namespace
 
 NetClient::~NetClient() {
@@ -734,10 +781,11 @@ void NetClient::refresh_tcp_info() {
 }
 
 void NetClient::io_loop() {
-    // Low-jitter real-time scheduling + 1ns timer slack for network I/O thread
+    // Low-jitter real-time scheduling + 1ns timer slack + NIC IRQ CPU affinity for network I/O thread
 #ifdef PR_SET_TIMERSLACK
     prctl(PR_SET_TIMERSLACK, 1L, 0L, 0L, 0L);
 #endif
+    pin_thread_to_nic_irq_cpu();
     {
         struct sched_param sp{};
         sp.sched_priority = 10;
@@ -1201,6 +1249,52 @@ void NetClient::io_loop() {
                 }
             }
         }
+    }
+}
+
+void pin_thread_to_nic_irq_cpu() {
+    std::ifstream route_in("/proc/net/route");
+    if (!route_in) return;
+    std::string line, iface;
+    std::getline(route_in, line);
+    while (std::getline(route_in, line)) {
+        char ifname[64]{};
+        unsigned long dest = 1;
+        if (std::sscanf(line.c_str(), "%63s %lx", ifname, &dest) == 2 && dest == 0UL) {
+            iface = ifname;
+            break;
+        }
+    }
+    if (iface.empty()) return;
+
+    int irq_num = -1;
+    const std::string msi_dir = "/sys/class/net/" + iface + "/device/msi_irqs";
+    if (DIR* d = opendir(msi_dir.c_str())) {
+        struct dirent* ent = nullptr;
+        while ((ent = readdir(d)) != nullptr) {
+            if (ent->d_name[0] >= '0' && ent->d_name[0] <= '9') {
+                irq_num = std::atoi(ent->d_name);
+                break;
+            }
+        }
+        closedir(d);
+    }
+    if (irq_num < 0) {
+        std::ifstream irq_in("/sys/class/net/" + iface + "/device/irq");
+        if (irq_in) irq_in >> irq_num;
+    }
+    if (irq_num < 0) return;
+
+    std::ifstream aff_in("/proc/irq/" + std::to_string(irq_num) + "/effective_affinity_list");
+    if (!aff_in) {
+        aff_in.open("/proc/irq/" + std::to_string(irq_num) + "/smp_affinity_list");
+    }
+    int target_cpu = -1;
+    if (aff_in && (aff_in >> target_cpu) && target_cpu >= 0 && target_cpu < CPU_SETSIZE) {
+        cpu_set_t cpuset;
+        CPU_ZERO(&cpuset);
+        CPU_SET(target_cpu, &cpuset);
+        pthread_setaffinity_np(pthread_self(), sizeof(cpuset), &cpuset);
     }
 }
 
