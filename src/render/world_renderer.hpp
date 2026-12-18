@@ -28,13 +28,13 @@ struct DrawArraysIndirectCommand {
 };
 static_assert(sizeof(DrawArraysIndirectCommand) == 16, "DrawArraysIndirectCommand must be 16 bytes");
 
-struct GpuQuad {
-    float wx, wy, wz;
-    uint8_t ux, uy, uz, pad0;
-    uint8_t vx, vy, vz, pad1;
-    uint8_t r, g, b, a;
+struct alignas(16) GpuQuad {
+    int32_t wx;     // ox + x + face_off_x
+    int32_t wz;     // oz + z + face_off_z
+    uint32_t meta;  // (wy + 256)[0..9] | w[10..14] | h[15..19] | u_axis_mask[20..22] | v_axis_mask[23..25]
+    uint32_t rgba;  // face-shaded RGBA8
 };
-static_assert(sizeof(GpuQuad) == 24, "GpuQuad must be 24 bytes");
+static_assert(sizeof(GpuQuad) == 16, "GpuQuad must be 16 bytes");
 
 struct RenderFrameMetrics {
     uint32_t draw_calls = 0;
@@ -143,7 +143,6 @@ private:
     uint32_t vao_ = 0;
     uint32_t blit_vao_ = 0;
     uint32_t quad_ssbo_ = 0;
-    uint32_t corner_vbo_ = 0;
 
     uint32_t indirect_buf_[kInFlight]{};
     DrawArraysIndirectCommand* indirect_ptr_[kInFlight]{};
