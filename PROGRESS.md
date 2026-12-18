@@ -2,7 +2,7 @@
 
 Last updated: 2026-12-18  
 Repository: https://github.com/ycftbwc/SlipperSteve  
-Current Milestone: **Ceiling Legit 1.8.9 Hit-Reg: Whole-Tick TCP Coalescing, `S20`/KB19 Fix, `Reach.java` Parity & Hitmarker** (`e8084e8`, CI `50246103497`)
+Current Milestone: **Deep Latency, Hitbox & Physics Parity for Best Hit-Reg** (`d1760aa`, CI `50247075306`)
 
 ---
 
@@ -170,6 +170,19 @@ Current Milestone: **Ceiling Legit 1.8.9 Hit-Reg: Whole-Tick TCP Coalescing, `S2
   - **Mock E2E (`tools/mock_server_189.py`, `render-scale=0.8`)**: `--auto-combat` PASS (`combat_seq=[('C0A',), ('C02', 200, 1)]`, `setbacks=0`, **883.0 FPS avg**, `launch=101.98 ms`); `--auto-menu-test` PASS (`menu_clicks=[(1, 11, 0, 1, 0, 355)]`, `setbacks=0`, **841.5 FPS avg**); `--auto-walk` PASS (`pos_moves=97`, `entity_actions=[3, 4, 0, 1]`, `setbacks=0`, **676.9 FPS avg**).
   - **Live `play.pika-network.net:25565` (`--chunks=4 --render-scale=0.8 --fov=90 --hit-delay-fix --always-sprint --sens=0.8`)**: `state=3`, `entities=28`, `quads=6`, `setbacks=0`, **1200.3 FPS avg**, `p50=0.770 ms`, `launch=148.93 ms`, RSS `50.41 MiB`.
   - **M1 8-chunk benchmark (`--benchmark --chunks 8 --seconds 3.0`)**: **808.7 FPS avg**, `348.5` 1% low, `p50=1.173 ms`, `cpu=0.173 ms`, `mesh=29.03 ms`, `launch=252.52 ms`, RSS `47.22 MiB`.
+
+### Deep Latency, Hitbox & Physics Parity for Best Hit-Reg (`d1760aa`, CI `50247075306`, 538,664 B)
+- **Changes**:
+  - **Pre-Poll GPU Fence Synchronization** (`src/render/world_renderer.hpp/.cpp`, `src/main.cpp`): Exposed `WorldRenderer::wait_next_frame_slot()` and moved the ring-slot `N-2` fence wait before `window.poll_events()` so raw pointer deltas, LMB clicks, and 20 TPS ticks sample fresh hardware input right before submission.
+  - **O(1) `rx_queue_` Vector Swap & `SO_PRIORITY=6`** (`src/net/net_client.hpp/.cpp`): Replaced `std::deque` per-item queue popping with `std::vector` O(1) `swap` in both `drain_incoming` and `EPOLLIN` batching, plus `SO_PRIORITY = 6` on the TCP socket alongside `TCP_NODELAY`, `TCP_QUICKACK`, and `IPTOS_LOWDELAY`.
+  - **Exact 1.0-Tall Fence/Wall/Gate Raycast Selection & Standalone Pane `+` Cross** (`src/game/combat.cpp`, `src/physics/collision.cpp`): Capped block selection boxes at `by + 1.0` in `raycast_world_block_d` while keeping `1.5`-tall movement collisions (letting you hit over fences cleanly); emitted both X-bar and Z-bar collision boxes for unconnected glass panes / iron bars.
+  - **Blindness Sprint Guard & Dynamic Mob `S1C` Hitboxes** (`src/physics/player_physics.hpp/.cpp`, `src/game/session.cpp`, `src/game/entities.cpp`): Disabled sprinting when `Potion.blindness` (`eff == 15`) is active; parsed `S1C` metadata for Baby Zombies/PigZombies (`idx=12`), Wither Skeletons (`idx=13`), and variable-size Slimes/Magma Cubes (`idx=16`).
+- **Verification**:
+  - **CI (`test-asan` + `build-release`)**: Passed all 11 test suites (including unconnected iron bar `+` cross, Blindness sprint block, 1.0-tall fence raycast over-shot, and Baby Zombie / Slime `S1C` scaling), `ldd` clean, `AVX_COUNT=0`.
+  - **Warm `--menu` (`--chunks=4 --render-scale=0.8 --fov=90 --hit-delay-fix --always-sprint --sens=0.8 --fullscreen --menu`)**: **1466.1 FPS avg**, `361.6` 1% low, `p50=0.657 ms`, `cpu=0.118 ms`, `launch=95.91 ms`, RSS `49.15 MiB`.
+  - **Mock E2E (`tools/mock_server_189.py`, `render-scale=0.8`)**: `--auto-combat` PASS (`combat_seq=[('C0A',), ('C02', 200, 1)]`, `setbacks=0`, **938.8 FPS avg**, `launch=112.78 ms`); `--auto-menu-test` PASS (`menu_clicks=[(1, 11, 0, 1, 0, 355)]`, `setbacks=0`, **1031.2 FPS avg**, `launch=99.81 ms`); `--auto-walk` PASS (`pos_moves=97`, `entity_actions=[3, 4, 0, 1]`, `setbacks=0`, **671.5 FPS avg**, `launch=122.92 ms`).
+  - **Live `play.pika-network.net:25565` (`--chunks=4 --render-scale=0.8 --fov=90 --hit-delay-fix --always-sprint --sens=0.8`)**: `state=3`, `entities=28`, `quads=6`, `setbacks=0`, **1255.5 FPS avg**, `p50=0.789 ms`, `cpu=0.160 ms`, `launch=154.20 ms`, RSS `50.68 MiB`.
+  - **M1 8-chunk benchmark (`--benchmark --chunks 8 --seconds 3.0`)**: **831.8 FPS avg**, `400.5` 1% low, `p50=1.152 ms`, `cpu=0.154 ms`, `mesh=31.78 ms`, `launch=272.09 ms`, RSS `47.30 MiB`.
 
 ---
 
