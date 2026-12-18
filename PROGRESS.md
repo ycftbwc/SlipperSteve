@@ -184,6 +184,29 @@ Current Milestone: **Deep Latency, Hitbox & Physics Parity for Best Hit-Reg** (`
   - **Live `play.pika-network.net:25565` (`--chunks=4 --render-scale=0.8 --fov=90 --hit-delay-fix --always-sprint --sens=0.8`)**: `state=3`, `entities=28`, `quads=6`, `setbacks=0`, **1255.5 FPS avg**, `p50=0.789 ms`, `cpu=0.160 ms`, `launch=154.20 ms`, RSS `50.68 MiB`.
   - **M1 8-chunk benchmark (`--benchmark --chunks 8 --seconds 3.0`)**: **831.8 FPS avg**, `400.5` 1% low, `p50=1.152 ms`, `cpu=0.154 ms`, `mesh=31.78 ms`, `launch=272.09 ms`, RSS `47.30 MiB`.
 
+### Performance Optimization Push (`d1760aa` -> `f16889f`, Rounds 1–5, CI `50253966296`, 543,048 B)
+- **Changes (Kept)**:
+  - **64-Frame GPU Query Sampling, Pre-Baked Face Shading, Tight Frustum/Face Bucketing & Flat Varyings** (`src/render/world_renderer.hpp/.cpp`, `src/render/frustum.hpp`, `src/render/hud_renderer.cpp`, `src/render/entity_renderer.cpp`): Eliminated per-frame `GL_TIME_ELAPSED` `PIPE_CONTROL` stalls, added branchless `section16_visible()` (`d_ext8`), partitioned sections into `FaceBuckets` with min/max plane visibility + adjacent visible bucket coalescing, pre-baked `kFaceShade` on CPU, disabled `GL_DITHER`, added FBO/default-FBO attachment invalidation (`glInvalidateNamedFramebufferData`), and marked constant fragment inputs `flat`.
+  - **Unified `kInFlight = 3` Ring, Wayland Fast-Path & Full-LTO Build** (`src/main.cpp`, `src/platform/wayland_window.cpp`, `.github/workflows/ci.yml`): Unified World/HUD/Entity on 3 in-flight fence slots, trimmed redundant GL binds, added `POLLIN` fast-path + deferred `wl_display_flush` in `poll_events()`, packed `HudQuad` from 40 B to 32 B (`packUnorm2x16`), and enabled `-flto=full -fno-math-errno -fno-trapping-math -Wl,--gc-sections -Wl,--icf=safe`.
+  - **Hardware Vertex Fetch (`VF`) Zero-SSBO Instanced Pipelines** (`src/render/gl_loader.hpp`, `src/render/world_renderer.hpp/.cpp`, `src/render/hud_renderer.cpp`, `src/render/entity_renderer.cpp`): Replaced EBO + SSBO vertex pulling with hardware `VF` instanced `GL_TRIANGLE_STRIP` (`count=4`, `divisor=1`) across World (`16 B` `GpuQuad`), HUD (`32 B` `HudQuad`), and Entity (`EntityBoxGPU`) renderers plus 40 B L1d-compact `cull_hot_`, eliminating every `sends.hdc1` buffer pull.
+- **Reverted During Profiling**:
+  - `OriginUBO` + 6-face MDI split & `glBlitNamedFramebuffer` (`BLORP`) tested in Round 2 (`321372f`) regressed 8-chunk/scale-0.8 by `-21.9%` to `-33.9%` (`OriginUBO` dynamic indexing compiled to `876` cyc `sends.smpl ld` and broke front-to-back HiZ order) — reverted in Round 3 (`b21d05f`).
+- **UHD 605 Shader Progression (`INTEL_DEBUG=vs,fs`)**:
+  - **World VS**: `127 inst / 432 cyc / 4 sends (2x hdc1, 2x urb)` -> **`61 inst / 254 cyc / 2 sends (0x hdc1, 2x urb)`**
+  - **World FS**: `5 inst / 30 (SIMD8), 46 (SIMD16) cyc / 4 pln` -> **`5 inst / 18 (SIMD8), 26 (SIMD16) cyc / 0 pln`** (`flat_inputs=0x1`)
+  - **HUD VS**: `44 inst / 228 cyc / 6 sends (3x hdc1)` -> **`38 inst / 150 cyc / 3 sends (0x hdc1)`**
+- **Cumulative Before (`d1760aa`) vs After (`f16889f`) Sustained 6W PL1 (`A/B/A/B`, 5s warmup, live `gt_act_freq_mhz`)**:
+  - `Scenario A (--chunks 8)`: `802.4 FPS` (`203.6 MHz`, `331.0` 1% low, `p50=1.147 ms`, `cpu=0.169 ms`, `gpu=1.213 ms`) -> **`974.1 FPS`** (`217.9 MHz`, `470.9` 1% low, `p50=0.998 ms`, `cpu=0.110 ms`, `gpu=0.998 ms`) | **+21.41% raw (+13.44% clk-norm)**
+  - `Scenario B (--chunks 8 --hud)`: `816.2 FPS` (`219.6 MHz`, `425.5` 1% low, `p50=1.174 ms`, `cpu=0.155 ms`, `gpu=1.165 ms`) -> **`897.9 FPS`** (`200.0 MHz`, `327.4` 1% low, `p50=1.073 ms`, `cpu=0.134 ms`, `gpu=1.054 ms`) | **+10.00% raw (+20.81% clk-norm)**
+  - `Scenario C (--chunks 4 --render-scale 0.8 --hud)`: `885.7 FPS` (`226.8 MHz`, `378.1` 1% low, `p50=1.078 ms`, `cpu=0.213 ms`, `gpu=1.070 ms`) -> **`938.2 FPS`** (`221.4 MHz`, `325.8` 1% low, `p50=0.972 ms`, `cpu=0.106 ms`, `gpu=1.004 ms`) | **+5.93% raw (+8.50% clk-norm)**
+  - `Scenario D (--chunks 12)`: `783.3 FPS` (`232.7 MHz`, `322.5` 1% low, `p50=1.230 ms`, `cpu=0.168 ms`, `gpu=1.237 ms`) -> **`937.1 FPS`** (`219.6 MHz`, `453.8` 1% low, `p50=1.032 ms`, `cpu=0.118 ms`, `gpu=1.054 ms`) | **+19.63% raw (+26.77% clk-norm)**
+  - `Scenario E (--chunks 0 bare ceiling)`: `1936.9 FPS` (`212.5 MHz`, `p50=0.534 ms`, `cpu=0.103 ms`, `gpu=0.482 ms`) -> **`1905.2 FPS`** (`205.4 MHz`, `p50=0.534 ms`, `cpu=0.084 ms`, `gpu=0.494 ms`) | **-1.64% raw (+1.78% clk-norm)**
+  - **Cool-turbo `--chunks 8` peak** (`max=500 MHz`, `avg=403.6 MHz`): **1259.0 FPS avg**, `p50=0.674 ms`, `cpu=0.140 ms`, `gpu=0.747 ms`, `launch=110.85 ms`, `47.60 MiB` RSS.
+- **E2E, Live & ABI Verification (`f16889f`)**:
+  - `ldd` clean, `CLEAN_AVX_COUNT=0`.
+  - Mock E2E (`tools/mock_server_189.py`): `--auto-combat` PASS (`combat_seq=[('C0A',), ('C02', 200, 1)]`, `setbacks=0`, **885.4 FPS avg**); `--auto-menu-test` PASS (`menu_clicks=[(1, 11, 0, 1, 0, 355)]`, `setbacks=0`, **959.4 FPS avg**); `--auto-walk 1.5` PASS (`pos_moves=34`, `entity_actions=[3, 4]`, `setbacks=0`, **855.4 FPS avg**).
+  - Live `play.pika-network.net:25565`: `state=3`, `entities=28`, `quads=6`, `setbacks=0`, **1753.9 FPS avg**, `launch=124.68 ms`, `48.26 MiB` RSS.
+
 ---
 
 ## 4. Verification Status
