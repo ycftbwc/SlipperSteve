@@ -1407,7 +1407,7 @@ void test_entities_and_combat() {
 
         auto write_nbt_str = [](ss::ByteWriter& w, std::string_view s) {
             w.write_u16(static_cast<uint16_t>(s.size()));
-            w.write_bytes(s.data(), s.size());
+            w.write_bytes(reinterpret_cast<const uint8_t*>(s.data()), s.size());
         };
         ss::ByteWriter eq;
         eq.write_varint(500);
