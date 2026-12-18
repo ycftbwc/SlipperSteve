@@ -1012,6 +1012,35 @@ int main(int argc, char** argv) {
             }
 
             if (online_mode && !switcher_open) {
+                auto argb_to_hud_abgr = [](uint32_t argb) -> uint32_t {
+                    const uint32_t a = (argb >> 24) & 0xFFu;
+                    const uint32_t r = (argb >> 16) & 0xFFu;
+                    const uint32_t g = (argb >> 8) & 0xFFu;
+                    const uint32_t b = argb & 0xFFu;
+                    return (a << 24) | (b << 16) | (g << 8) | r;
+                };
+                auto readable_tag_abgr = [](uint32_t argb) -> uint32_t {
+                    uint32_t r = (argb >> 16) & 0xFFu;
+                    uint32_t g = (argb >> 8) & 0xFFu;
+                    uint32_t b = argb & 0xFFu;
+                    if (r + g + b < 210u) {
+                        r = std::max(r, 90u);
+                        g = std::max(g, 90u);
+                        b = std::max(b, 90u);
+                    }
+                    return 0xFF000000u | (b << 16) | (g << 8) | r;
+                };
+                auto armor_pip_argb = [](const ss::Entity& pe, int slot) -> uint32_t {
+                    if (pe.equipment_rgba[slot] != 0) return pe.equipment_rgba[slot];
+                    const int16_t id = pe.equipment_id[slot];
+                    if (id >= 298 && id <= 301) return 0xFF945C2Eu;
+                    if (id >= 302 && id <= 305) return 0xFF6B7380u;
+                    if (id >= 306 && id <= 309) return 0xFFE6ECF2u;
+                    if (id >= 310 && id <= 313) return 0xFF38EBE0u;
+                    if (id >= 314 && id <= 317) return 0xFFFCE03Du;
+                    return ss::item_meta_for(id, pe.equipment_damage[slot]).rgba;
+                };
+
                 int nametags_drawn = 0;
                 for (const auto& [eid, ent] : session.entities.entities) {
                     if (nametags_drawn >= 48) break;
@@ -1021,10 +1050,36 @@ int main(int argc, char** argv) {
                     float y_off = ent.height + 0.35f;
                     float max_dist2 = 32.0f * 32.0f;
                     uint32_t bg_col = 0x77000000u;
+                    uint32_t tag_argb = 0;
+                    bool show_armor_pips = false;
 
                     if (ent.kind == ss::Entity::Kind::PLAYER) {
                         if (ent.invisible) continue;
-                        tag = ent.name.empty() ? ("P#" + std::to_string(eid)) : ent.name;
+                        if (ent.name.empty()) {
+                            tag = "P#" + std::to_string(eid);
+                        } else {
+                            const std::string pfx = session.hud_state.team_prefix_for(ent.name);
+                            if (!pfx.empty() && !ent.name.starts_with(pfx)) {
+                                tag = pfx + ent.name;
+                            } else {
+                                tag = ent.name;
+                            }
+                        }
+                        tag_argb = ent.team_rgba;
+                        if (tag_argb == 0) {
+                            for (int slot : {3, 4, 2, 1}) {
+                                if (ent.equipment_rgba[slot] != 0) {
+                                    tag_argb = ent.equipment_rgba[slot];
+                                    break;
+                                }
+                            }
+                        }
+                        for (int slot = 1; slot <= 4; ++slot) {
+                            if (ent.equipment_id[slot] > 0) {
+                                show_armor_pips = true;
+                                break;
+                            }
+                        }
                     } else if (ent.kind == ss::Entity::Kind::ARMOR_STAND) {
                         if (ent.name.empty()) continue;
                         tag = ent.name;
@@ -1049,11 +1104,35 @@ int main(int argc, char** argv) {
                     const float cx = (vp.m[0] * nx + vp.m[4] * ny + vp.m[8] * nz + vp.m[12]) / cw;
                     const float cy = (vp.m[1] * nx + vp.m[5] * ny + vp.m[9] * nz + vp.m[13]) / cw;
                     if (std::abs(cx) < 0.98f && std::abs(cy) < 0.98f) {
-                        const float tw = static_cast<float>(tag.size()) * 8.0f + 8.0f;
-                        const float sx = std::floor((cx * 0.5f + 0.5f) * static_cast<float>(window.width()) - tw * 0.5f);
+                        const float bar_pad = (tag_argb != 0) ? 3.0f : 0.0f;
+                        const float tw = static_cast<float>(tag.size()) * 8.0f + 8.0f + bar_pad;
+                        const float center_x = (cx * 0.5f + 0.5f) * static_cast<float>(window.width());
+                        const float sx = std::floor(center_x - tw * 0.5f);
                         const float sy = std::floor((0.5f - cy * 0.5f) * static_cast<float>(window.height()) - 12.0f);
                         hud.push_rect(sx, sy, tw, 13.0f, bg_col);
-                        hud.push_text(sx + 4.0f, sy + 3.0f, 1.0f, 0xFFFFFFFFu, tag);
+                        if (tag_argb != 0) {
+                            hud.push_rect(sx, sy, 3.0f, 13.0f, argb_to_hud_abgr(tag_argb));
+                        }
+                        const uint32_t text_abgr = (tag_argb != 0) ? readable_tag_abgr(tag_argb) : 0xFFFFFFFFu;
+                        hud.push_text(sx + 4.0f + bar_pad, sy + 3.0f, 1.0f, text_abgr, tag);
+                        if (show_armor_pips) {
+                            const float px0 = std::floor(center_x - 14.5f);
+                            const float py0 = sy + 14.0f;
+                            hud.push_rect(px0, py0, 29.0f, 6.0f, 0x88000000u);
+                            constexpr int kSlots[4] = {4, 3, 2, 1};
+                            for (int idx = 0; idx < 4; ++idx) {
+                                const int slot = kSlots[idx];
+                                const float px = px0 + 1.0f + static_cast<float>(idx) * 7.0f;
+                                if (ent.equipment_id[slot] > 0) {
+                                    hud.push_rect(px, py0 + 1.0f, 6.0f, 4.0f, argb_to_hud_abgr(armor_pip_argb(ent, slot)));
+                                    if ((ent.equipment_enchant_mask & static_cast<uint8_t>(1u << slot)) != 0u) {
+                                        hud.push_rect(px, py0 + 1.0f, 6.0f, 1.0f, 0xFFFF66CCu);
+                                    }
+                                } else {
+                                    hud.push_rect(px, py0 + 1.0f, 6.0f, 4.0f, 0x66282828u);
+                                }
+                            }
+                        }
                         ++nametags_drawn;
                     }
                 }

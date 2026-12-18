@@ -66,6 +66,9 @@ struct Entity {
     bool custom_name_visible = false;
 
     int16_t equipment_id[5]{-1, -1, -1, -1, -1};  // 0=held, 1=boots..4=helmet
+    int16_t equipment_damage[5]{0, 0, 0, 0, 0};
+    uint32_t equipment_rgba[5]{0, 0, 0, 0, 0};  // 0xAARRGGBB dyed leather color if non-zero
+    uint8_t equipment_enchant_mask = 0;          // bit `slot` set if item in slot 0..4 is enchanted
     uint32_t team_rgba = 0;
 
     Vec3 interpolated_pos(double alpha) const {

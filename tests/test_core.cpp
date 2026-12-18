@@ -1400,6 +1400,50 @@ void test_entities_and_combat() {
         SS_CHECK(hit_ec.kind == ss::RaycastResult::Kind::ENTITY && hit_ec.entity_id == 403);
     }
 
+    // 11. S04 EntityEquipment dyed leather color + enchant mask + empty slot clear
+    {
+        mgr.clear();
+        spawn_player_at(500, 16, 64 * 32, 64);
+
+        auto write_nbt_str = [](ss::ByteWriter& w, std::string_view s) {
+            w.write_u16(static_cast<uint16_t>(s.size()));
+            w.write_bytes(s.data(), s.size());
+        };
+        ss::ByteWriter eq;
+        eq.write_varint(500);
+        eq.write_i16(3);   // chestplate slot
+        eq.write_i16(299); // Leather Chestplate
+        eq.write_i8(1);
+        eq.write_i16(0);
+        eq.write_u8(10); write_nbt_str(eq, "");
+        eq.write_u8(10); write_nbt_str(eq, "display");
+        eq.write_u8(3);  write_nbt_str(eq, "color");
+        eq.write_i32(0xE53935);
+        eq.write_u8(0);
+        eq.write_u8(9);  write_nbt_str(eq, "ench");
+        eq.write_u8(10);
+        eq.write_i32(1);
+        eq.write_u8(2); write_nbt_str(eq, "id"); eq.write_i16(0);
+        eq.write_u8(2); write_nbt_str(eq, "lvl"); eq.write_i16(4);
+        eq.write_u8(0);
+        eq.write_u8(0);
+        SS_CHECK(mgr.handle_packet(0x04, eq.buf.data(), eq.buf.size()));
+
+        const ss::Entity* pe = mgr.find(500);
+        SS_CHECK(pe && pe->equipment_id[3] == 299 &&
+                 pe->equipment_rgba[3] == 0xFFE53935u &&
+                 (pe->equipment_enchant_mask & (1u << 3)) != 0u);
+
+        ss::ByteWriter eq_clr;
+        eq_clr.write_varint(500);
+        eq_clr.write_i16(3);
+        eq_clr.write_i16(-1);
+        SS_CHECK(mgr.handle_packet(0x04, eq_clr.buf.data(), eq_clr.buf.size()));
+        SS_CHECK(pe->equipment_id[3] == -1 &&
+                 pe->equipment_rgba[3] == 0u &&
+                 (pe->equipment_enchant_mask & (1u << 3)) == 0u);
+    }
+
     std::printf("[PASS] test_entities_and_combat\n");
 }
 
@@ -1484,6 +1528,70 @@ void test_hud_state_and_audio() {
     SS_CHECK(hs.title_text == "FIGHT!" && hs.title_until_ns > 1000);
     hs.set_actionbar("Ready", 1000);
     SS_CHECK(hs.actionbar_text == "Ready" && hs.actionbar_until_ns > 1000);
+
+    // 3b. S38 ADD + REMOVE preserves cached UUID->name, S3E prefix/color precedence, on_respawn(), JSON color
+    {
+        uint8_t u3[16]{};
+        u3[15] = 3;
+        ss::ByteWriter tab_add3;
+        tab_add3.write_varint(0);
+        tab_add3.write_varint(1);
+        tab_add3.write_bytes(u3, 16);
+        tab_add3.write_string("SunPlayer");
+        tab_add3.write_varint(0);
+        tab_add3.write_varint(0);
+        tab_add3.write_varint(21);
+        tab_add3.write_bool(true);
+        tab_add3.write_string("{\"color\":\"yellow\",\"text\":\"SunPlayer\"}");
+        SS_CHECK(hs.handle_packet(0x38, tab_add3.buf.data(), tab_add3.buf.size(), 2000));
+        SS_CHECK(hs.player_display_color(u3) == ss::mc_color_rgba(14));
+
+        ss::ByteWriter tab_rm;
+        tab_rm.write_varint(4);
+        tab_rm.write_varint(1);
+        tab_rm.write_bytes(u2, 16);
+        SS_CHECK(hs.handle_packet(0x38, tab_rm.buf.data(), tab_rm.buf.size(), 2000));
+        SS_CHECK(hs.tab_players.size() == 2u);
+        SS_CHECK(hs.lookup_player_name(u2) == "BotPvP");
+
+        ss::ByteWriter tm_pfx;
+        tm_pfx.write_string("red_pfx");
+        tm_pfx.write_i8(0);
+        tm_pfx.write_string("RedPfx");
+        tm_pfx.write_string("\xC2\xA7" "7[\xC2\xA7" "cR\xC2\xA7" "7] \xC2\xA7" "c");
+        tm_pfx.write_string("");
+        tm_pfx.write_i8(1);
+        tm_pfx.write_string("always");
+        tm_pfx.write_i8(15);  // Spigot default white, must lose to last prefix code (§c = 12)
+        tm_pfx.write_varint(1);
+        tm_pfx.write_string("RedPlayer");
+        SS_CHECK(hs.handle_packet(0x3E, tm_pfx.buf.data(), tm_pfx.buf.size(), 2000));
+        SS_CHECK(hs.team_color_for("RedPlayer") == ss::mc_color_rgba(12));
+        SS_CHECK(hs.team_prefix_for("RedPlayer") == "[R] ");
+
+        ss::ByteWriter tm_via;
+        tm_via.write_string("blue_via");
+        tm_via.write_i8(0);
+        tm_via.write_string("BlueVia");
+        tm_via.write_string("");
+        tm_via.write_string("");
+        tm_via.write_i8(1);
+        tm_via.write_string("always");
+        tm_via.write_i8(9);
+        tm_via.write_varint(1);
+        tm_via.write_string("BluePlayer");
+        SS_CHECK(hs.handle_packet(0x3E, tm_via.buf.data(), tm_via.buf.size(), 2000));
+        SS_CHECK(hs.team_color_for("BluePlayer") == ss::mc_color_rgba(9));
+
+        hs.on_respawn();
+        SS_CHECK(hs.title_text.empty() && hs.actionbar_text.empty());
+        SS_CHECK(hs.lookup_player_name(u2) == "BotPvP");
+        SS_CHECK(hs.team_color_for("RedPlayer") == ss::mc_color_rgba(12));
+
+        hs.clear();
+        SS_CHECK(hs.lookup_player_name(u2).empty());
+        SS_CHECK(hs.team_color_for("RedPlayer") == 0u);
+    }
 
     // 4. Q3 PCM cue synthesis validation
     for (ss::SoundCue c : {ss::SoundCue::Hit, ss::SoundCue::Crit, ss::SoundCue::Hurt, ss::SoundCue::Block}) {

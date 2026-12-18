@@ -87,14 +87,16 @@ void GameSession::sync_entity_hud_meta() {
     for (auto& [eid, ent] : entities.entities) {
         (void)eid;
         if (ent.kind != Entity::Kind::PLAYER) continue;
-        if (ent.name.empty()) {
-            ent.name = hud_state.lookup_player_name(ent.uuid);
+        const std::string resolved = hud_state.lookup_player_name(ent.uuid);
+        if (!resolved.empty()) {
+            ent.name = resolved;
         }
         ent.spectator = hud_state.is_player_spectator(ent.uuid);
-        if (!ent.name.empty()) {
-            const uint32_t col = hud_state.team_color_for(ent.name);
-            if (col != 0) ent.team_rgba = col;
+        uint32_t col = ent.name.empty() ? 0u : hud_state.team_color_for(ent.name);
+        if (col == 0u) {
+            col = hud_state.player_display_color(ent.uuid);
         }
+        ent.team_rgba = col;
     }
 }
 
@@ -672,7 +674,7 @@ void GameSession::handle_packet(int32_t pkt_id, const uint8_t* payload, size_t p
             inv.reset_all();
             entities.clear();
             combat.clear();
-            hud_state.clear();
+            hud_state.on_respawn();
             pending_hurt_cue = false;
             pending_block_cue = false;
             pending_hit_cue = false;
@@ -715,7 +717,7 @@ void GameSession::handle_packet(int32_t pkt_id, const uint8_t* payload, size_t p
             inv.reset_all();
             entities.clear();
             combat.clear();
-            hud_state.clear();
+            hud_state.on_respawn();
             pending_hurt_cue = false;
             pending_block_cue = false;
             pending_hit_cue = false;

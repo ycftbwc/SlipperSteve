@@ -431,7 +431,21 @@ bool EntityManager::handle_packet(int32_t id, const uint8_t* data, size_t size) 
             if (r.read_varint(eid) && r.read_i16(slot) && ItemStack::read_wire(r, item)) {
                 if (slot >= 0 && slot < 5) {
                     if (auto it = entities.find(eid); it != entities.end()) {
-                        it->second.equipment_id[slot] = item.empty() ? -1 : item.id;
+                        if (item.empty()) {
+                            it->second.equipment_id[slot] = -1;
+                            it->second.equipment_damage[slot] = 0;
+                            it->second.equipment_rgba[slot] = 0;
+                            it->second.equipment_enchant_mask &= static_cast<uint8_t>(~(1u << slot));
+                        } else {
+                            it->second.equipment_id[slot] = item.id;
+                            it->second.equipment_damage[slot] = item.damage;
+                            it->second.equipment_rgba[slot] = item.leather_color;
+                            if (item.enchanted) {
+                                it->second.equipment_enchant_mask |= static_cast<uint8_t>(1u << slot);
+                            } else {
+                                it->second.equipment_enchant_mask &= static_cast<uint8_t>(~(1u << slot));
+                            }
+                        }
                     }
                 }
             }

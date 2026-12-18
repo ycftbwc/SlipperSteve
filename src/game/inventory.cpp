@@ -262,7 +262,8 @@ constexpr RawItemEntry kKnownItems[] = {
     {425, "Banner", "BNR", 0xFFEEEEEEu, 16},
 };
 
-void parse_display_compound(ByteReader& r, std::string& out_name, std::vector<std::string>& out_lore) {
+void parse_display_compound(ByteReader& r, std::string& out_name, std::vector<std::string>& out_lore,
+                            uint32_t& out_leather_color) {
     for (;;) {
         uint8_t ct = 0;
         if (!r.read_u8(ct) || ct == 0) break;
@@ -272,6 +273,10 @@ void parse_display_compound(ByteReader& r, std::string& out_name, std::vector<st
             std::string raw;
             if (!r.read_nbt_string(raw)) break;
             out_name = strip_mc_formatting(raw);
+        } else if (ct == 3 && key == "color") {
+            int32_t rgb = 0;
+            if (!r.read_i32(rgb)) break;
+            out_leather_color = 0xFF000000u | (static_cast<uint32_t>(rgb) & 0x00FFFFFFu);
         } else if (ct == 9 && key == "Lore") {
             uint8_t elem = 0;
             int32_t cnt = 0;
@@ -294,10 +299,12 @@ void parse_display_compound(ByteReader& r, std::string& out_name, std::vector<st
     }
 }
 
-void parse_ench_list(ByteReader& r, uint8_t& out_eff_lvl, bool& out_infinity, bool& out_knockback) {
+void parse_ench_list(ByteReader& r, uint8_t& out_eff_lvl, bool& out_infinity, bool& out_knockback,
+                     bool& out_enchanted) {
     uint8_t elem = 0;
     int32_t cnt = 0;
     if (!r.read_u8(elem) || !r.read_i32(cnt) || cnt < 0 || cnt > 4096) return;
+    if (cnt > 0) out_enchanted = true;
     for (int32_t i = 0; i < cnt; ++i) {
         if (elem == 10u) {
             int32_t eid = -1;
@@ -337,12 +344,15 @@ void parse_ench_list(ByteReader& r, uint8_t& out_eff_lvl, bool& out_infinity, bo
 
 void extract_item_nbt_meta(const uint8_t* nbt_data, size_t nbt_len,
                            std::string& out_name, std::vector<std::string>& out_lore,
-                           uint8_t& out_eff_lvl, bool& out_infinity, bool& out_knockback) {
+                           uint8_t& out_eff_lvl, bool& out_infinity, bool& out_knockback,
+                           uint32_t& out_leather_color, bool& out_enchanted) {
     out_name.clear();
     out_lore.clear();
     out_eff_lvl = 0;
     out_infinity = false;
     out_knockback = false;
+    out_leather_color = 0;
+    out_enchanted = false;
     if (!nbt_data || nbt_len <= 1u) return;
     ByteReader r(nbt_data, nbt_len);
     uint8_t root_type = 0;
@@ -356,9 +366,9 @@ void extract_item_nbt_meta(const uint8_t* nbt_data, size_t nbt_len,
         std::string key;
         if (!r.read_nbt_string(key)) break;
         if (ct == 10 && key == "display") {
-            parse_display_compound(r, out_name, out_lore);
+            parse_display_compound(r, out_name, out_lore, out_leather_color);
         } else if (ct == 9 && key == "ench") {
-            parse_ench_list(r, out_eff_lvl, out_infinity, out_knockback);
+            parse_ench_list(r, out_eff_lvl, out_infinity, out_knockback, out_enchanted);
         } else {
             if (!r.skip_nbt_payload(ct, 1)) break;
         }
@@ -500,7 +510,8 @@ bool ItemStack::read_wire(ByteReader& r, ItemStack& out) {
     out.raw_nbt.assign(nbt_ptr, nbt_ptr + nbt_len);
     extract_item_nbt_meta(out.raw_nbt.data(), out.raw_nbt.size(),
                           out.display_name, out.lore, out.efficiency_level,
-                          out.has_infinity_enchant, out.has_knockback_enchant);
+                          out.has_infinity_enchant, out.has_knockback_enchant,
+                          out.leather_color, out.enchanted);
     return true;
 }
 

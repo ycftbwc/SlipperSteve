@@ -110,6 +110,60 @@ inline uint8_t to_u8(float v) {
     return static_cast<uint8_t>(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f);
 }
 
+inline void apply_enchant_glint(float& r, float& g, float& b) {
+    r = r * 0.82f + 0.68f * 0.18f;
+    g = g * 0.82f + 0.35f * 0.18f;
+    b = b * 0.82f + 1.00f * 0.18f;
+}
+
+void armor_slot_rgb(const Entity& e, int slot, float& r, float& g, float& b) {
+    const int16_t id = e.equipment_id[slot];
+    if (e.equipment_rgba[slot] != 0) {
+        float a = 1.0f;
+        unpack_rgba_f(e.equipment_rgba[slot], r, g, b, a);
+    } else if (id >= 298 && id <= 301) {
+        r = 0.58f; g = 0.36f; b = 0.18f;  // Leather (warm brown)
+    } else if (id >= 302 && id <= 305) {
+        r = 0.42f; g = 0.45f; b = 0.50f;  // Chainmail (dark gunmetal)
+    } else if (id >= 306 && id <= 309) {
+        r = 0.90f; g = 0.92f; b = 0.95f;  // Iron (bright polished silver)
+    } else if (id >= 310 && id <= 313) {
+        r = 0.22f; g = 0.92f; b = 0.88f;  // Diamond (vibrant cyan)
+    } else if (id >= 314 && id <= 317) {
+        r = 0.99f; g = 0.88f; b = 0.24f;  // Gold (bright gold)
+    } else {
+        float a = 1.0f;
+        unpack_rgba_f(item_meta_for(id, e.equipment_damage[slot]).rgba, r, g, b, a);
+    }
+    if ((e.equipment_enchant_mask & static_cast<uint8_t>(1u << slot)) != 0u) {
+        apply_enchant_glint(r, g, b);
+    }
+}
+
+void held_item_dimensions(int16_t id, float& sx, float& sy, float& sz) {
+    switch (id) {
+        case 267: case 268: case 272: case 276: case 283:  // Swords
+            sx = 0.08f; sy = 0.12f; sz = 0.64f; break;
+        case 258: case 271: case 275: case 279: case 286:  // Axes
+            sx = 0.12f; sy = 0.24f; sz = 0.48f; break;
+        case 261:  // Bow
+            sx = 0.08f; sy = 0.56f; sz = 0.18f; break;
+        case 346:  // Fishing Rod
+            sx = 0.05f; sy = 0.05f; sz = 0.72f; break;
+        case 373:  // Potion
+            sx = 0.16f; sy = 0.20f; sz = 0.16f; break;
+        case 322:  // Golden Apple
+            sx = 0.18f; sy = 0.18f; sz = 0.18f; break;
+        default:
+            if (id > 0 && id < 256) {
+                sx = 0.22f; sy = 0.22f; sz = 0.22f;
+            } else {
+                sx = 0.10f; sy = 0.10f; sz = 0.44f;
+            }
+            break;
+    }
+}
+
 inline EntityBoxGPU make_box(
     float px, float py, float pz, float yaw,
     float sx, float sy, float sz, bool smooth,
@@ -213,7 +267,7 @@ void EntityRenderer::render(
         if (eid == self_eid) continue;
         if (e.dead || e.spectator || e.armor_stand_marker) continue;
         if (e.invisible && (e.kind != Entity::Kind::PLAYER || e.equipment_id[0] <= 0)) continue;
-        if (count + 4u >= kMaxBoxes) break;
+        if (count + 8u >= kMaxBoxes) break;
 
         const Vec3 p = e.interpolated_pos(alpha);
         const float pad = std::max(e.half_width, 0.5f) + 0.4f;
@@ -227,40 +281,98 @@ void EntityRenderer::render(
         const float head_rad = e.interpolated_head_yaw(alpha) * kDegToRad;
 
         if (e.kind == Entity::Kind::PLAYER) {
+            const float sneak_mul = e.sneaking ? 0.78f : 1.0f;
             if (!e.invisible) {
                 float br = 0.28f, bg = 0.62f, bb = 0.88f, ba = 1.0f;
                 if (e.team_rgba != 0) {
                     unpack_rgba_f(e.team_rgba, br, bg, bb, ba);
-                } else if (e.equipment_id[3] > 0) {
-                    unpack_rgba_f(item_meta_for(e.equipment_id[3], 0).rgba, br, bg, bb, ba);
                 }
-                if (e.sneaking) {
-                    br *= 0.78f;
-                    bg *= 0.78f;
-                    bb *= 0.78f;
+
+                // Boots zone (y = 0.00..0.30)
+                if (e.equipment_id[1] > 0) {
+                    float ar = br, ag = bg, ab = bb;
+                    armor_slot_rgb(e, 1, ar, ag, ab);
+                    out[count++] = make_box(p.x, p.y + 0.15f, p.z, 0.0f,
+                                            0.62f, 0.30f, 0.62f, blobbies,
+                                            ar * sneak_mul, ag * sneak_mul, ab * sneak_mul, hurt);
+                } else {
+                    out[count++] = make_box(p.x, p.y + 0.15f, p.z, 0.0f,
+                                            0.58f, 0.30f, 0.58f, blobbies,
+                                            br * 0.82f * sneak_mul, bg * 0.82f * sneak_mul, bb * 0.82f * sneak_mul, hurt);
                 }
-                // Exact 0.60 x 1.80 x 0.60 axis-aligned 1.8.9 hitbox (never shrinks on sneak)
-                out[count++] = make_box(p.x, p.y + 0.675f, p.z, 0.0f,
-                                        0.60f, 1.35f, 0.60f, blobbies, br, bg, bb, hurt);
+
+                // Leggings zone (y = 0.30..0.72)
+                if (e.equipment_id[2] > 0) {
+                    float ar = br, ag = bg, ab = bb;
+                    armor_slot_rgb(e, 2, ar, ag, ab);
+                    out[count++] = make_box(p.x, p.y + 0.51f, p.z, 0.0f,
+                                            0.61f, 0.42f, 0.61f, blobbies,
+                                            ar * sneak_mul, ag * sneak_mul, ab * sneak_mul, hurt);
+                } else {
+                    out[count++] = make_box(p.x, p.y + 0.51f, p.z, 0.0f,
+                                            0.58f, 0.42f, 0.58f, blobbies,
+                                            br * 0.88f * sneak_mul, bg * 0.88f * sneak_mul, bb * 0.88f * sneak_mul, hurt);
+                }
+
+                // Chestplate / torso zone (y = 0.72..1.35)
+                if (e.equipment_id[3] > 0) {
+                    float ar = br, ag = bg, ab = bb;
+                    armor_slot_rgb(e, 3, ar, ag, ab);
+                    out[count++] = make_box(p.x, p.y + 1.035f, p.z, 0.0f,
+                                            0.62f, 0.63f, 0.62f, blobbies,
+                                            ar * sneak_mul, ag * sneak_mul, ab * sneak_mul, hurt);
+                } else {
+                    out[count++] = make_box(p.x, p.y + 1.035f, p.z, 0.0f,
+                                            0.60f, 0.63f, 0.60f, blobbies,
+                                            br * sneak_mul, bg * sneak_mul, bb * sneak_mul, hurt);
+                }
+
+                // Team waist sash when wearing non-dyed armor so team color remains visible
+                if (e.team_rgba != 0 && e.equipment_id[3] > 0 && e.equipment_rgba[3] == 0) {
+                    out[count++] = make_box(p.x, p.y + 0.74f, p.z, 0.0f,
+                                            0.64f, 0.10f, 0.64f, false,
+                                            br * sneak_mul, bg * sneak_mul, bb * sneak_mul, hurt);
+                }
+
+                // Exact 0.60 x 1.80 x 0.60 head top at y = 1.35..1.80
                 out[count++] = make_box(p.x, p.y + 1.575f, p.z, 0.0f,
                                         0.60f, 0.45f, 0.60f, blobbies, 0.94f, 0.80f, 0.68f, hurt);
+
+                // Helmet cap (slot 4)
+                if (e.equipment_id[4] > 0) {
+                    float hr = br, hg = bg, hb = bb;
+                    armor_slot_rgb(e, 4, hr, hg, hb);
+                    out[count++] = make_box(p.x, p.y + 1.70f, p.z, 0.0f,
+                                            0.64f, 0.24f, 0.64f, blobbies,
+                                            hr * sneak_mul, hg * sneak_mul, hb * sneak_mul, hurt);
+                }
+
                 // Directional eye/visor bar at exact 1.8.9 eye height (1.54 sneaking, 1.62 standing)
                 const float eye_y = p.y + (e.sneaking ? 1.54f : 1.62f);
-                const float vx = p.x - std::sin(head_rad) * 0.305f;
-                const float vz = p.z + std::cos(head_rad) * 0.305f;
+                const float vx = p.x - std::sin(head_rad) * 0.315f;
+                const float vz = p.z + std::cos(head_rad) * 0.315f;
                 out[count++] = make_box(vx, eye_y, vz, head_rad,
                                         0.36f, 0.08f, 0.04f, false, 0.12f, 0.14f, 0.18f, hurt);
             }
             // Held weapon/block box with attack swing pitch (still visible when invisible)
             if (e.equipment_id[0] > 0) {
-                const ItemMeta im = item_meta_for(e.equipment_id[0], 0);
                 float ir = 1.0f, ig = 1.0f, ib = 1.0f, ia = 1.0f;
-                unpack_rgba_f(im.rgba, ir, ig, ib, ia);
+                if (e.equipment_rgba[0] != 0) {
+                    unpack_rgba_f(e.equipment_rgba[0], ir, ig, ib, ia);
+                } else {
+                    const ItemMeta im = item_meta_for(e.equipment_id[0], e.equipment_damage[0]);
+                    unpack_rgba_f(im.rgba, ir, ig, ib, ia);
+                }
+                if ((e.equipment_enchant_mask & 1u) != 0u) {
+                    apply_enchant_glint(ir, ig, ib);
+                }
+                float wx = 0.10f, wy = 0.10f, wz = 0.44f;
+                held_item_dimensions(e.equipment_id[0], wx, wy, wz);
                 const float swing = (e.swing_ticks > 0) ? (0.35f * static_cast<float>(e.swing_ticks) / 6.0f) : 0.0f;
                 const float hx = p.x - std::cos(yaw_rad) * 0.35f - std::sin(yaw_rad) * (0.24f + swing);
                 const float hz = p.z - std::sin(yaw_rad) * 0.35f + std::cos(yaw_rad) * (0.24f + swing);
                 out[count++] = make_box(hx, p.y + 0.90f - swing * 0.35f, hz, yaw_rad,
-                                        0.10f, 0.10f, 0.44f, false, ir, ig, ib, hurt);
+                                        wx, wy, wz, false, ir, ig, ib, hurt);
             }
         } else if (e.kind == Entity::Kind::MOB) {
             float mr = 0.42f, mg = 0.72f, mb = 0.36f;

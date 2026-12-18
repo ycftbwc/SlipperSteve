@@ -49,6 +49,8 @@ struct ItemStack {
     uint8_t efficiency_level = 0;
     bool has_infinity_enchant = false;
     bool has_knockback_enchant = false;
+    uint32_t leather_color = 0;  // 0xAARRGGBB dyed leather armor color, 0 if undyed
+    bool enchanted = false;
     std::vector<uint8_t> raw_nbt;
     std::string display_name;
     std::vector<std::string> lore;
@@ -62,6 +64,8 @@ struct ItemStack {
         efficiency_level = 0;
         has_infinity_enchant = false;
         has_knockback_enchant = false;
+        leather_color = 0;
+        enchanted = false;
         raw_nbt.clear();
         display_name.clear();
         lore.clear();

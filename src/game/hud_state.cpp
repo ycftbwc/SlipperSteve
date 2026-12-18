@@ -30,7 +30,16 @@ constexpr uint32_t kMcPalette[16] = {
     0xFFFFFFFFu,  // f white
 };
 
-int parse_first_mc_color_code(std::string_view raw) {
+int mc_hex_to_color_code(char h) {
+    if (h >= '0' && h <= '9') return h - '0';
+    if (h >= 'a' && h <= 'f') return 10 + (h - 'a');
+    if (h >= 'A' && h <= 'F') return 10 + (h - 'A');
+    return -1;
+}
+
+int parse_mc_color_code(std::string_view raw) {
+    int last_active = -1;
+    int last_seen = -1;
     for (size_t i = 0; i < raw.size(); ++i) {
         const unsigned char c = static_cast<unsigned char>(raw[i]);
         size_t code_pos = std::string::npos;
@@ -38,15 +47,70 @@ int parse_first_mc_color_code(std::string_view raw) {
             code_pos = i + 2;
         } else if (c == 0xA7u && i + 1 < raw.size()) {
             code_pos = i + 1;
+        } else if (c == '\\' && i + 6 < raw.size() && raw[i + 1] == 'u' &&
+                   raw[i + 2] == '0' && raw[i + 3] == '0' &&
+                   (raw[i + 4] == 'a' || raw[i + 4] == 'A') && raw[i + 5] == '7') {
+            code_pos = i + 6;
         }
         if (code_pos != std::string::npos) {
             const char h = raw[code_pos];
-            if (h >= '0' && h <= '9') return h - '0';
-            if (h >= 'a' && h <= 'f') return 10 + (h - 'a');
-            if (h >= 'A' && h <= 'F') return 10 + (h - 'A');
+            const int code = mc_hex_to_color_code(h);
+            if (code >= 0) {
+                last_active = code;
+                last_seen = code;
+            } else if (h == 'r' || h == 'R') {
+                last_active = -1;
+            }
+            i = code_pos;
         }
     }
+    return (last_active >= 0) ? last_active : last_seen;
+}
+
+int mc_json_color_name_to_code(std::string_view name) {
+    if (name == "black") return 0;
+    if (name == "dark_blue") return 1;
+    if (name == "dark_green") return 2;
+    if (name == "dark_aqua") return 3;
+    if (name == "dark_red") return 4;
+    if (name == "dark_purple") return 5;
+    if (name == "gold") return 6;
+    if (name == "gray") return 7;
+    if (name == "dark_gray") return 8;
+    if (name == "blue") return 9;
+    if (name == "green") return 10;
+    if (name == "aqua") return 11;
+    if (name == "red") return 12;
+    if (name == "light_purple") return 13;
+    if (name == "yellow") return 14;
+    if (name == "white") return 15;
     return -1;
+}
+
+int extract_chat_color_code(std::string_view raw) {
+    const int sec = parse_mc_color_code(raw);
+    if (sec >= 0) return sec;
+    if (raw.empty() || (raw.front() != '{' && raw.front() != '[')) return -1;
+
+    int best = -1;
+    size_t pos = 0;
+    while ((pos = raw.find("\"color\"", pos)) != std::string::npos) {
+        pos += 7;
+        while (pos < raw.size() && (raw[pos] == ' ' || raw[pos] == '\t' || raw[pos] == '\r' || raw[pos] == '\n')) ++pos;
+        if (pos >= raw.size() || raw[pos] != ':') continue;
+        ++pos;
+        while (pos < raw.size() && (raw[pos] == ' ' || raw[pos] == '\t' || raw[pos] == '\r' || raw[pos] == '\n')) ++pos;
+        if (pos >= raw.size() || raw[pos] != '"') continue;
+        ++pos;
+        const size_t qend = raw.find('"', pos);
+        if (qend == std::string::npos) break;
+        const int c = mc_json_color_name_to_code(raw.substr(pos, qend - pos));
+        if (c >= 0) {
+            if (c != 15 || best < 0) best = c;
+        }
+        pos = qend + 1;
+    }
+    return best;
 }
 
 std::string decode_chat_or_plain(const std::string& raw) {
@@ -65,12 +129,22 @@ uint32_t mc_color_rgba(int code) {
 
 void HudState::clear() {
     tab_players.clear();
+    uuid_cache.clear();
     tab_header.clear();
     tab_footer.clear();
     objectives.clear();
     teams.clear();
     member_to_team.clear();
     sidebar_objective.clear();
+    actionbar_text.clear();
+    actionbar_until_ns = 0;
+    title_text.clear();
+    subtitle_text.clear();
+    title_until_ns = 0;
+    title_stay_ticks = 70;
+}
+
+void HudState::on_respawn() {
     actionbar_text.clear();
     actionbar_until_ns = 0;
     title_text.clear();
@@ -122,10 +196,21 @@ bool HudState::handle_packet(int32_t id, const uint8_t* data, size_t size, uint6
                     auto it = find_or_end();
                     TabPlayer* dst = (it == tab_players.end()) ? &tab_players.emplace_back() : &(*it);
                     dst->uuid = uuid;
-                    dst->name = strip_mc_formatting(uname);
+                    std::string clean_name = strip_mc_formatting(uname);
+                    std::string clean_disp = has_disp ? decode_chat_or_plain(disp_json) : clean_name;
+                    if (clean_name.empty()) clean_name = clean_disp;
+                    int8_t dcol = has_disp ? static_cast<int8_t>(extract_chat_color_code(disp_json)) : -1;
+                    if (dcol < 0) dcol = static_cast<int8_t>(parse_mc_color_code(uname));
+                    dst->name = std::move(clean_name);
                     dst->gamemode = gm;
                     dst->ping_ms = ping;
-                    dst->display_name = has_disp ? decode_chat_or_plain(disp_json) : dst->name;
+                    dst->display_name = std::move(clean_disp);
+                    dst->display_color = dcol;
+                    if (!dst->name.empty() || dcol >= 0) {
+                        auto& cached = uuid_cache[uuid];
+                        if (!dst->name.empty()) cached.name = dst->name;
+                        if (dcol >= 0) cached.display_color = dcol;
+                    }
                 } else if (action == 1) {
                     int32_t gm = 0;
                     if (!r.read_varint(gm)) return true;
@@ -139,8 +224,13 @@ bool HudState::handle_packet(int32_t id, const uint8_t* data, size_t size, uint6
                     std::string disp_json;
                     if (!r.read_bool(has_disp)) return true;
                     if (has_disp && !r.read_string(disp_json)) return true;
+                    const int8_t dcol = has_disp ? static_cast<int8_t>(extract_chat_color_code(disp_json)) : -1;
                     if (auto it = find_or_end(); it != tab_players.end()) {
                         it->display_name = has_disp ? decode_chat_or_plain(disp_json) : it->name;
+                        it->display_color = dcol;
+                    }
+                    if (auto cit = uuid_cache.find(uuid); cit != uuid_cache.end()) {
+                        cit->second.display_color = dcol;
                     }
                 } else if (action == 4) {
                     if (auto it = find_or_end(); it != tab_players.end()) tab_players.erase(it);
@@ -231,7 +321,14 @@ bool HudState::handle_packet(int32_t id, const uint8_t* data, size_t size, uint6
                 }
                 tm.prefix = prefix;
                 tm.suffix = suffix;
-                tm.color = (col >= 0 && col < 16) ? col : static_cast<int8_t>(parse_first_mc_color_code(prefix));
+                const int pcol = parse_mc_color_code(prefix);
+                if (pcol >= 0) {
+                    tm.color = static_cast<int8_t>(pcol);
+                } else if (col >= 0 && col < 16) {
+                    tm.color = col;
+                } else {
+                    tm.color = -1;
+                }
             }
             if (mode == 0 || mode == 3 || mode == 4) {
                 int32_t cnt = 0;
@@ -245,6 +342,11 @@ bool HudState::handle_packet(int32_t id, const uint8_t* data, size_t size, uint6
                             member_to_team.erase(mit);
                         }
                     } else {
+                        if (auto mit = member_to_team.find(m); mit != member_to_team.end() && mit->second != tname) {
+                            if (auto old_it = teams.find(mit->second); old_it != teams.end()) {
+                                std::erase(old_it->second.members, m);
+                            }
+                        }
                         if (std::find(tm.members.begin(), tm.members.end(), m) == tm.members.end()) {
                             tm.members.push_back(m);
                         }
@@ -287,9 +389,14 @@ bool HudState::handle_packet(int32_t id, const uint8_t* data, size_t size, uint6
 
 std::string HudState::lookup_player_name(const uint8_t uuid[16]) const {
     for (const auto& tp : tab_players) {
-        if (std::memcmp(tp.uuid.data(), uuid, 16u) == 0) {
+        if (std::memcmp(tp.uuid.data(), uuid, 16u) == 0 && !tp.name.empty()) {
             return tp.name;
         }
+    }
+    std::array<uint8_t, 16> key{};
+    std::memcpy(key.data(), uuid, 16u);
+    if (auto it = uuid_cache.find(key); it != uuid_cache.end()) {
+        return it->second.name;
     }
     return {};
 }
@@ -312,6 +419,20 @@ int32_t HudState::lookup_self_ping(std::string_view self_name) const {
     return -1;
 }
 
+uint32_t HudState::player_display_color(const uint8_t uuid[16]) const {
+    for (const auto& tp : tab_players) {
+        if (std::memcmp(tp.uuid.data(), uuid, 16u) == 0 && tp.display_color >= 0) {
+            return mc_color_rgba(tp.display_color);
+        }
+    }
+    std::array<uint8_t, 16> key{};
+    std::memcpy(key.data(), uuid, 16u);
+    if (auto it = uuid_cache.find(key); it != uuid_cache.end() && it->second.display_color >= 0) {
+        return mc_color_rgba(it->second.display_color);
+    }
+    return 0;
+}
+
 uint32_t HudState::team_color_for(std::string_view player_name) const {
     if (player_name.empty()) return 0;
     auto mit = member_to_team.find(std::string(player_name));
@@ -319,6 +440,22 @@ uint32_t HudState::team_color_for(std::string_view player_name) const {
     auto tit = teams.find(mit->second);
     if (tit == teams.end()) return 0;
     return mc_color_rgba(tit->second.color);
+}
+
+std::string HudState::team_prefix_for(std::string_view player_name) const {
+    if (player_name.empty()) return {};
+    auto mit = member_to_team.find(std::string(player_name));
+    if (mit == member_to_team.end()) return {};
+    auto tit = teams.find(mit->second);
+    if (tit == teams.end()) return {};
+    std::string clean = strip_mc_formatting(tit->second.prefix);
+    bool any_non_space = false;
+    for (char c : clean) {
+        if (c != ' ') { any_non_space = true; break; }
+    }
+    if (!any_non_space) return {};
+    if (clean.size() > 16u) clean.resize(16u);
+    return clean;
 }
 
 void HudState::build_sidebar(std::string& out_title, std::vector<SidebarLine>& out_lines) const {
