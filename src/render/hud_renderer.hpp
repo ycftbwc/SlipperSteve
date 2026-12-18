@@ -2,18 +2,16 @@
 
 #include <cstdint>
 #include <string_view>
-#include <vector>
 
 namespace ss {
 
-struct alignas(16) HudQuad {
+struct HudQuad {
     float x, y, w, h;
     uint32_t uv0;   // packUnorm2x16(u0, v0)
     uint32_t uv1;   // packUnorm2x16(u1, v1)
-    uint32_t rgba;
-    uint32_t mode;  // 0 = solid color rect, 1 = font glyph alpha, 2 = item atlas RGBA
+    uint8_t r, g, b, a;
 };
-static_assert(sizeof(HudQuad) == 32, "HudQuad must be 32 bytes");
+static_assert(sizeof(HudQuad) == 28, "HudQuad must be 28 bytes");
 
 class HudRenderer {
 public:
@@ -26,7 +24,7 @@ public:
     bool init();
     void destroy();
 
-    void begin_frame();
+    void begin_frame(uint32_t frame_slot);
     void upload_item_atlas(const uint8_t* rgba512x256);
     void push_rect(float x, float y, float w, float h, uint32_t rgba);
     void push_textured_rect(float x, float y, float w, float h,
@@ -35,21 +33,34 @@ public:
     void push_crosshair(uint32_t win_w, uint32_t win_h, uint32_t rgba = 0xE6FFFFFFu);
     void push_hitmarker(uint32_t win_w, uint32_t win_h, uint32_t rgba = 0xFF33EEFFu);
     void push_cursor(float x, float y);
-    void end_and_draw(uint32_t win_w, uint32_t win_h, uint32_t frame_slot);
+    void end_and_draw(uint32_t win_w, uint32_t win_h, bool already_2d_state = false);
 
 private:
+    struct GlyphUV {
+        uint32_t uv0;
+        uint32_t uv1;
+    };
+
     static constexpr uint32_t kInFlight = 3;
     static constexpr uint32_t kMaxQuads = 8192;
 
     uint32_t program_ = 0;
     int32_t u_screen_loc_ = -1;
     uint32_t vao_ = 0;
-    uint32_t font_tex_ = 0;
-    uint32_t item_tex_ = 0;
-    uint32_t ssbo_[kInFlight]{};
-    HudQuad* ssbo_ptr_[kInFlight]{};
+    uint32_t atlas_tex_ = 0;
+    uint32_t corner_vbo_ = 0;
+    uint32_t ring_vbo_ = 0;
+    HudQuad* ring_ptr_ = nullptr;
+    HudQuad* write_ptr_ = nullptr;
+    uint32_t active_slot_ = 0;
+    uint32_t quad_count_ = 0;
+    uint32_t last_win_w_ = 0;
+    uint32_t last_win_h_ = 0;
 
-    std::vector<HudQuad> quads_;
+    uint32_t white_uv_ = 0;
+    uint32_t cursor_uv0_ = 0;
+    uint32_t cursor_uv1_ = 0;
+    GlyphUV glyph_uv_[95]{};
 };
 
 }  // namespace ss

@@ -8,6 +8,7 @@
 #include "game/session.hpp"
 #include "platform/wayland_window.hpp"
 #include "render/entity_renderer.hpp"
+#include "render/frustum.hpp"
 #include "render/gl_loader.hpp"
 #include "render/hud_renderer.hpp"
 #include "render/item_atlas.hpp"
@@ -20,7 +21,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <vector>
 
 namespace {
@@ -408,6 +411,20 @@ int main(int argc, char** argv) {
     uint64_t t_last_report = t_loop_start;
     uint64_t report_frames = 0;
     double live_fps = 0.0;
+
+    char cached_info_line[256]{};
+    float cached_info_w = 0.0f;
+    int cached_fps_i = -1;
+    int cached_gpu_c = -1;
+    uint32_t cached_vis = UINT32_MAX;
+    int32_t cached_ping = -999999;
+    int cached_lmb_cps = -1;
+    int cached_rmb_cps = -1;
+    size_t cached_chunks = static_cast<size_t>(-1);
+    uint64_t cached_quads = UINT64_MAX;
+    bool cached_online = false;
+    bool cached_pvp_hud = false;
+    std::string cached_status_text;
     double live_gpu_ms = 0.0;
     uint32_t last_draw_calls = 0;
     std::vector<ss::KeyEvent> key_events;
@@ -877,9 +894,11 @@ int main(int argc, char** argv) {
 
         const double frame_alpha = online_mode ? session.tick_alpha() : 0.0;
         if (online_mode) {
-            entity_renderer.render(vp, session.entities, frame_alpha, cfg.blobbies, session.entity_id, renderer.current_slot());
+            const ss::Frustum entity_frustum = ss::Frustum::from_view_proj(vp);
+            entity_renderer.render(vp, entity_frustum, session.entities, frame_alpha, cfg.blobbies, session.entity_id, renderer.current_slot());
         }
-        renderer.end_world_pass(rm, world_pass_t0);
+        const bool draw_hud = (!offline_bench || cfg.show_hud_in_bench || online_mode || switcher_open);
+        const bool hud_2d_state = renderer.end_world_pass(rm, world_pass_t0, draw_hud);
 
         ss::RaycastResult hover_hit{};
         if (online_mode && session.has_spawned && !switcher_open && !session.inv.any_window_open()) {
@@ -891,9 +910,8 @@ int main(int argc, char** argv) {
                 hx, hy, hz, yaw_deg, pitch_deg, hb, he, session.entity_id, world, session.entities, frame_alpha);
         }
 
-        const bool draw_hud = (!offline_bench || cfg.show_hud_in_bench || online_mode || switcher_open);
         if (draw_hud) {
-            hud.begin_frame();
+            hud.begin_frame(renderer.current_slot());
             if (online_mode && t_frame_start < hurt_flash_until_ns) {
                 const float fw = static_cast<float>(window.width());
                 const float fh = static_cast<float>(window.height());
@@ -965,51 +983,82 @@ int main(int argc, char** argv) {
                 }
             }
 
-            char line[256];
             const ss::NetStats ns = online_mode ? session.net_stats() : ss::NetStats{};
             int32_t self_ping = online_mode ? session.hud_state.lookup_self_ping(cfg.username) : 0;
             if (online_mode && self_ping < 0) self_ping = ns.tcp_rtt_ms;
-            if (online_mode && cfg.show_pvp_hud) {
-                if (cfg.show_coords) {
-                    std::snprintf(line, sizeof(line),
-                                  "FPS %.0f | %dms | XYZ %.1f %.1f %.1f (%s) | CPS %d|%d",
-                                  live_fps, self_ping,
-                                  eye.x, eye.y - 1.62f, eye.z, mc_cardinal_dir(yaw_deg),
-                                  session.combat.lmb_cps(t_frame_start), session.combat.rmb_cps(t_frame_start));
+            const int fps_i = static_cast<int>(std::llround(live_fps));
+            const int gpu_c = static_cast<int>(std::llround(live_gpu_ms * 100.0));
+            const int lmb_cps = online_mode ? session.combat.lmb_cps(t_frame_start) : 0;
+            const int rmb_cps = online_mode ? session.combat.rmb_cps(t_frame_start) : 0;
+            const size_t cur_chunks = online_mode ? world.chunk_count() : 0u;
+            const uint64_t cur_quads = online_mode ? renderer.total_quads() : 0u;
+            const bool need_reformat =
+                cfg.show_coords ||
+                fps_i != cached_fps_i ||
+                gpu_c != cached_gpu_c ||
+                rm.visible_sections != cached_vis ||
+                self_ping != cached_ping ||
+                lmb_cps != cached_lmb_cps ||
+                rmb_cps != cached_rmb_cps ||
+                cur_chunks != cached_chunks ||
+                cur_quads != cached_quads ||
+                online_mode != cached_online ||
+                cfg.show_pvp_hud != cached_pvp_hud ||
+                (online_mode && !cfg.show_pvp_hud && ns.status_text != cached_status_text);
+            if (need_reformat) {
+                cached_fps_i = fps_i;
+                cached_gpu_c = gpu_c;
+                cached_vis = rm.visible_sections;
+                cached_ping = self_ping;
+                cached_lmb_cps = lmb_cps;
+                cached_rmb_cps = rmb_cps;
+                cached_chunks = cur_chunks;
+                cached_quads = cur_quads;
+                cached_online = online_mode;
+                cached_pvp_hud = cfg.show_pvp_hud;
+                if (online_mode && !cfg.show_pvp_hud) cached_status_text = ns.status_text;
+
+                if (online_mode && cfg.show_pvp_hud) {
+                    if (cfg.show_coords) {
+                        std::snprintf(cached_info_line, sizeof(cached_info_line),
+                                      "FPS %.0f | %dms | XYZ %.1f %.1f %.1f (%s) | CPS %d|%d",
+                                      live_fps, self_ping,
+                                      eye.x, eye.y - 1.62f, eye.z, mc_cardinal_dir(yaw_deg),
+                                      lmb_cps, rmb_cps);
+                    } else {
+                        std::snprintf(cached_info_line, sizeof(cached_info_line),
+                                      "FPS %.0f | %dms | CPS %d|%d",
+                                      live_fps, self_ping, lmb_cps, rmb_cps);
+                    }
+                } else if (online_mode) {
+                    if (cfg.show_coords) {
+                        std::snprintf(cached_info_line, sizeof(cached_info_line),
+                                      "FPS %.0f | %s | C:%zu Q:%llu V:%u | XYZ %.1f %.1f %.1f",
+                                      live_fps, ns.status_text.c_str(), cur_chunks,
+                                      static_cast<unsigned long long>(cur_quads),
+                                      rm.visible_sections, eye.x, eye.y - 1.62f, eye.z);
+                    } else {
+                        std::snprintf(cached_info_line, sizeof(cached_info_line),
+                                      "FPS %.0f | %s | C:%zu Q:%llu V:%u",
+                                      live_fps, ns.status_text.c_str(), cur_chunks,
+                                      static_cast<unsigned long long>(cur_quads),
+                                      rm.visible_sections);
+                    }
                 } else {
-                    std::snprintf(line, sizeof(line),
-                                  "FPS %.0f | %dms | CPS %d|%d",
-                                  live_fps, self_ping,
-                                  session.combat.lmb_cps(t_frame_start), session.combat.rmb_cps(t_frame_start));
+                    if (cfg.show_coords) {
+                        std::snprintf(cached_info_line, sizeof(cached_info_line),
+                                      "FPS %.0f | gpu %.2f ms | vis %u | XYZ %.1f %.1f %.1f",
+                                      live_fps, live_gpu_ms, rm.visible_sections, eye.x, eye.y, eye.z);
+                    } else {
+                        std::snprintf(cached_info_line, sizeof(cached_info_line),
+                                      "FPS %.0f | gpu %.2f ms | vis %u",
+                                      live_fps, live_gpu_ms, rm.visible_sections);
+                    }
                 }
-            } else if (online_mode) {
-                if (cfg.show_coords) {
-                    std::snprintf(line, sizeof(line),
-                                  "FPS %.0f | %s | C:%zu Q:%llu V:%u | XYZ %.1f %.1f %.1f",
-                                  live_fps, ns.status_text.c_str(),
-                                  world.chunk_count(),
-                                  static_cast<unsigned long long>(renderer.total_quads()),
-                                  rm.visible_sections,
-                                  eye.x, eye.y - 1.62f, eye.z);
-                } else {
-                    std::snprintf(line, sizeof(line),
-                                  "FPS %.0f | %s | C:%zu Q:%llu V:%u",
-                                  live_fps, ns.status_text.c_str(),
-                                  world.chunk_count(),
-                                  static_cast<unsigned long long>(renderer.total_quads()),
-                                  rm.visible_sections);
-                }
-            } else {
-                if (cfg.show_coords) {
-                    std::snprintf(line, sizeof(line), "FPS %.0f | gpu %.2f ms | vis %u | XYZ %.1f %.1f %.1f",
-                                  live_fps, live_gpu_ms, rm.visible_sections, eye.x, eye.y, eye.z);
-                } else {
-                    std::snprintf(line, sizeof(line), "FPS %.0f | gpu %.2f ms | vis %u",
-                                  live_fps, live_gpu_ms, rm.visible_sections);
-                }
+                cached_info_w = static_cast<float>(std::strlen(cached_info_line)) * 8.0f + 12.0f;
             }
-            hud.push_rect(8.0f, 8.0f, static_cast<float>(std::strlen(line)) * 8.0f + 12.0f, 16.0f, 0x88000000u);
-            hud.push_text(14.0f, 12.0f, 1.0f, 0xFFFFFFFFu, line);
+            hud.push_rect(8.0f, 8.0f, cached_info_w, 16.0f, 0x88000000u);
+            hud.push_text(14.0f, 12.0f, 1.0f, 0xFFFFFFFFu, cached_info_line);
 
             if (online_mode) {
                 constexpr float kHbSlot = 36.0f;
@@ -1262,7 +1311,7 @@ int main(int argc, char** argv) {
             if (!offline_bench && !window.is_pointer_locked()) {
                 hud.push_cursor(window.cursor_x(), window.cursor_y());
             }
-            hud.end_and_draw(window.width(), window.height(), renderer.current_slot());
+            hud.end_and_draw(window.width(), window.height(), hud_2d_state);
         }
         renderer.mark_frame_complete();
 

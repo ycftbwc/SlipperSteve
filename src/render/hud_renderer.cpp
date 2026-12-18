@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <vector>
 
 namespace ss {
 
@@ -118,42 +119,57 @@ constexpr uint8_t kFont8x8[95][8] = {
 
 const char* kHudVS = R"GLSL(#version 460 core
 layout(location = 0) in vec4 aRect;
-layout(location = 1) in uvec4 aData;
+layout(location = 1) in uvec2 aUV;
+layout(location = 2) in vec4 aColor;
+layout(location = 3) in vec2 aCorner;
 uniform vec2 uScreen;
 layout(location = 0) flat out vec4 vColor;
 layout(location = 1) out vec2 vUV;
-layout(location = 2) flat out uint vMode;
 
 void main() {
-    uint vid = uint(gl_VertexID);
-    vec2 c = vec2(float(vid & 1u), float((vid >> 1u) & 1u));
-    vec2 px = aRect.xy + c * aRect.zw;
-    vec2 ndc = px * uScreen + vec2(-1.0, 1.0);
-    gl_Position = vec4(ndc, 0.0, 1.0);
-    vUV = mix(unpackUnorm2x16(aData.x), unpackUnorm2x16(aData.y), c);
-    vColor = unpackUnorm4x8(aData.z);
-    vMode = aData.w;
+    vec2 px = aRect.xy + aCorner * aRect.zw;
+    gl_Position = vec4(px * uScreen + vec2(-1.0, 1.0), 0.0, 1.0);
+    vUV = mix(unpackUnorm2x16(aUV.x), unpackUnorm2x16(aUV.y), aCorner);
+    vColor = aColor;
 }
 )GLSL";
 
 const char* kHudFS = R"GLSL(#version 460 core
-layout(binding = 0) uniform sampler2D uFontTex;
-layout(binding = 1) uniform sampler2D uItemTex;
+layout(binding = 1) uniform sampler2D uHudAtlas;
 layout(location = 0) flat in vec4 vColor;
 layout(location = 1) in vec2 vUV;
-layout(location = 2) flat in uint vMode;
 layout(location = 0) out vec4 outColor;
 
 void main() {
-    if (vMode == 2u) {
-        outColor = textureLod(uItemTex, vUV, 0.0) * vColor;
-    } else if (vMode == 1u) {
-        outColor = vec4(vColor.rgb, vColor.a * textureLod(uFontTex, vUV, 0.0).r);
-    } else {
-        outColor = vColor;
-    }
+    outColor = textureLod(uHudAtlas, vUV, 0.0) * vColor;
 }
 )GLSL";
+
+inline uint32_t pack_unorm2x16(float a, float b) {
+    const uint32_t ua = static_cast<uint32_t>(std::clamp(a, 0.0f, 1.0f) * 65535.0f + 0.5f);
+    const uint32_t ub = static_cast<uint32_t>(std::clamp(b, 0.0f, 1.0f) * 65535.0f + 0.5f);
+    return (ua & 0xFFFFu) | ((ub & 0xFFFFu) << 16u);
+}
+
+constexpr const char* kCursorBmp[17] = {
+    "#           ",
+    "##          ",
+    "#.#         ",
+    "#..#        ",
+    "#...#       ",
+    "#....#      ",
+    "#.....#     ",
+    "#......#    ",
+    "#.......#   ",
+    "#........#  ",
+    "#.....##### ",
+    "#..#..#     ",
+    "#.# #..#    ",
+    "##  #..#    ",
+    "#    #..#   ",
+    "     #..#   ",
+    "      ##    ",
+};
 
 }  // namespace
 
@@ -166,70 +182,114 @@ bool HudRenderer::init() {
     if (!program_) return false;
     u_screen_loc_ = gl::glGetUniformLocation(program_, "uScreen");
 
+    const GLbitfield flags = GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT | GL_MAP_COHERENT_BIT;
+    const GLsizeiptr bytes = static_cast<GLsizeiptr>(kInFlight * kMaxQuads * sizeof(HudQuad));
+    gl::glCreateBuffers(1, &ring_vbo_);
+    gl::glNamedBufferStorage(ring_vbo_, bytes, nullptr, flags);
+    ring_ptr_ = static_cast<HudQuad*>(gl::glMapNamedBufferRange(ring_vbo_, 0, bytes, flags));
+    if (!ring_ptr_) return false;
+
+    constexpr float kCorners[8] = {0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f};
+    gl::glCreateBuffers(1, &corner_vbo_);
+    gl::glNamedBufferStorage(corner_vbo_, sizeof(kCorners), kCorners, 0);
+
     gl::glCreateVertexArrays(1, &vao_);
+    gl::glVertexArrayVertexBuffer(vao_, 0, ring_vbo_, 0, static_cast<GLsizei>(sizeof(HudQuad)));
     gl::glEnableVertexArrayAttrib(vao_, 0);
     gl::glVertexArrayAttribFormat(vao_, 0, 4, GL_FLOAT, GL_FALSE, 0);
     gl::glVertexArrayAttribBinding(vao_, 0, 0);
     gl::glEnableVertexArrayAttrib(vao_, 1);
-    gl::glVertexArrayAttribIFormat(vao_, 1, 4, GL_UNSIGNED_INT, 16);
+    gl::glVertexArrayAttribIFormat(vao_, 1, 2, GL_UNSIGNED_INT, 16);
     gl::glVertexArrayAttribBinding(vao_, 1, 0);
+    gl::glEnableVertexArrayAttrib(vao_, 2);
+    gl::glVertexArrayAttribFormat(vao_, 2, 4, GL_UNSIGNED_BYTE, GL_TRUE, 24);
+    gl::glVertexArrayAttribBinding(vao_, 2, 0);
     gl::glVertexArrayBindingDivisor(vao_, 0, 1);
 
-    const GLbitfield flags = GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT | GL_MAP_COHERENT_BIT;
-    const GLsizeiptr bytes = static_cast<GLsizeiptr>(kMaxQuads * sizeof(HudQuad));
-    for (uint32_t i = 0; i < kInFlight; ++i) {
-        gl::glCreateBuffers(1, &ssbo_[i]);
-        gl::glNamedBufferStorage(ssbo_[i], bytes, nullptr, flags);
-        ssbo_ptr_[i] = static_cast<HudQuad*>(gl::glMapNamedBufferRange(ssbo_[i], 0, bytes, flags));
-        if (!ssbo_ptr_[i]) return false;
-    }
+    gl::glVertexArrayVertexBuffer(vao_, 1, corner_vbo_, 0, 8);
+    gl::glEnableVertexArrayAttrib(vao_, 3);
+    gl::glVertexArrayAttribFormat(vao_, 3, 2, GL_FLOAT, GL_FALSE, 0);
+    gl::glVertexArrayAttribBinding(vao_, 3, 1);
+    gl::glVertexArrayBindingDivisor(vao_, 1, 0);
 
-    // Build 128x64 GL_R8 glyph atlas (16 columns x 6 rows of 8x8 glyphs)
-    uint8_t atlas[128 * 64]{};
+    // Unified 512x320 RGBA8 atlas: y=0..255 item icons, y=256..319 font + solid white + cursor
+    std::vector<uint8_t> atlas_bot(512u * 64u * 4u, 0u);
     for (int g = 0; g < 95; ++g) {
         const int gx = (g % 16) * 8;
         const int gy = (g / 16) * 8;
         for (int row = 0; row < 8; ++row) {
             const uint8_t bits = kFont8x8[g][row];
             for (int col = 0; col < 8; ++col) {
-                atlas[(gy + row) * 128 + (gx + col)] = ((bits >> col) & 1u) ? 255u : 0u;
+                const size_t idx = (static_cast<size_t>(gy + row) * 512u + static_cast<size_t>(gx + col)) * 4u;
+                atlas_bot[idx + 0] = 255u;
+                atlas_bot[idx + 1] = 255u;
+                atlas_bot[idx + 2] = 255u;
+                atlas_bot[idx + 3] = ((bits >> col) & 1u) ? 255u : 0u;
             }
         }
+        const float u0 = static_cast<float>(gx) / 512.0f;
+        const float v0 = (256.0f + static_cast<float>(gy)) / 320.0f;
+        const float u1 = static_cast<float>(gx + 8) / 512.0f;
+        const float v1 = (256.0f + static_cast<float>(gy + 8)) / 320.0f;
+        glyph_uv_[g] = {pack_unorm2x16(u0, v0), pack_unorm2x16(u1, v1)};
     }
-    gl::glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-    gl::glCreateTextures(GL_TEXTURE_2D, 1, &font_tex_);
-    gl::glTextureStorage2D(font_tex_, 1, GL_R8, 128, 64);
-    gl::glTextureSubImage2D(font_tex_, 0, 0, 0, 128, 64, GL_RED, GL_UNSIGNED_BYTE, atlas);
-    gl::glTextureParameteri(font_tex_, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-    gl::glTextureParameteri(font_tex_, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
 
-    gl::glCreateTextures(GL_TEXTURE_2D, 1, &item_tex_);
-    gl::glTextureStorage2D(item_tex_, 1, GL_RGBA8, 512, 256);
-    gl::glTextureParameteri(item_tex_, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-    gl::glTextureParameteri(item_tex_, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-    gl::glTextureParameteri(item_tex_, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    gl::glTextureParameteri(item_tex_, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    // Pixel (128, 256): solid white texel for colored solid rectangles
+    {
+        const size_t widx = 128u * 4u;
+        atlas_bot[widx + 0] = 255u;
+        atlas_bot[widx + 1] = 255u;
+        atlas_bot[widx + 2] = 255u;
+        atlas_bot[widx + 3] = 255u;
+        white_uv_ = pack_unorm2x16(128.5f / 512.0f, 256.5f / 320.0f);
+    }
 
-    quads_.reserve(kMaxQuads);
+    // Rect (144, 256, 12, 17): pixel-art arrow cursor
+    for (int r = 0; r < 17; ++r) {
+        for (int c = 0; c < 12; ++c) {
+            const char ch = kCursorBmp[r][c];
+            if (ch == ' ') continue;
+            const size_t cidx = (static_cast<size_t>(r) * 512u + static_cast<size_t>(144 + c)) * 4u;
+            const uint8_t v = (ch == '#') ? 0u : 255u;
+            atlas_bot[cidx + 0] = v;
+            atlas_bot[cidx + 1] = v;
+            atlas_bot[cidx + 2] = v;
+            atlas_bot[cidx + 3] = 255u;
+        }
+    }
+    cursor_uv0_ = pack_unorm2x16(144.0f / 512.0f, 256.0f / 320.0f);
+    cursor_uv1_ = pack_unorm2x16(156.0f / 512.0f, 273.0f / 320.0f);
+
+    gl::glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    gl::glCreateTextures(GL_TEXTURE_2D, 1, &atlas_tex_);
+    gl::glTextureStorage2D(atlas_tex_, 1, GL_RGBA8, 512, 320);
+    gl::glTextureSubImage2D(atlas_tex_, 0, 0, 256, 512, 64, GL_RGBA, GL_UNSIGNED_BYTE, atlas_bot.data());
+    gl::glTextureParameteri(atlas_tex_, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    gl::glTextureParameteri(atlas_tex_, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    gl::glTextureParameteri(atlas_tex_, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    gl::glTextureParameteri(atlas_tex_, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    gl::glBindTextureUnit(1, atlas_tex_);
+    gl::glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+
+    write_ptr_ = ring_ptr_;
     return true;
 }
 
 void HudRenderer::destroy() {
-    for (uint32_t i = 0; i < kInFlight; ++i) {
-        if (ssbo_[i]) {
-            if (ssbo_ptr_[i]) gl::glUnmapNamedBuffer(ssbo_[i]);
-            gl::glDeleteBuffers(1, &ssbo_[i]);
-            ssbo_[i] = 0;
-            ssbo_ptr_[i] = nullptr;
-        }
+    if (ring_vbo_) {
+        if (ring_ptr_) gl::glUnmapNamedBuffer(ring_vbo_);
+        gl::glDeleteBuffers(1, &ring_vbo_);
+        ring_vbo_ = 0;
+        ring_ptr_ = nullptr;
+        write_ptr_ = nullptr;
     }
-    if (font_tex_) {
-        gl::glDeleteTextures(1, &font_tex_);
-        font_tex_ = 0;
+    if (corner_vbo_) {
+        gl::glDeleteBuffers(1, &corner_vbo_);
+        corner_vbo_ = 0;
     }
-    if (item_tex_) {
-        gl::glDeleteTextures(1, &item_tex_);
-        item_tex_ = 0;
+    if (atlas_tex_) {
+        gl::glDeleteTextures(1, &atlas_tex_);
+        atlas_tex_ = 0;
     }
     if (vao_) {
         gl::glDeleteVertexArrays(1, &vao_);
@@ -241,39 +301,55 @@ void HudRenderer::destroy() {
     }
 }
 
-void HudRenderer::begin_frame() {
-    quads_.clear();
+void HudRenderer::begin_frame(uint32_t frame_slot) {
+    active_slot_ = frame_slot % kInFlight;
+    write_ptr_ = ring_ptr_ + static_cast<size_t>(active_slot_) * kMaxQuads;
+    quad_count_ = 0;
 }
 
 void HudRenderer::upload_item_atlas(const uint8_t* rgba512x256) {
-    if (!item_tex_ || !rgba512x256) return;
+    if (!atlas_tex_ || !rgba512x256) return;
     gl::glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-    gl::glTextureSubImage2D(item_tex_, 0, 0, 0, 512, 256, GL_RGBA, GL_UNSIGNED_BYTE, rgba512x256);
-}
-
-inline uint32_t pack_unorm2x16(float a, float b) {
-    const uint32_t ua = static_cast<uint32_t>(std::clamp(a, 0.0f, 1.0f) * 65535.0f + 0.5f);
-    const uint32_t ub = static_cast<uint32_t>(std::clamp(b, 0.0f, 1.0f) * 65535.0f + 0.5f);
-    return (ua & 0xFFFFu) | ((ub & 0xFFFFu) << 16u);
+    gl::glTextureSubImage2D(atlas_tex_, 0, 0, 0, 512, 256, GL_RGBA, GL_UNSIGNED_BYTE, rgba512x256);
 }
 
 void HudRenderer::push_rect(float x, float y, float w, float h, uint32_t rgba) {
-    if (quads_.size() >= kMaxQuads) return;
-    quads_.push_back({x, y, w, h, 0u, 0u, rgba, 0u});
+    if (!write_ptr_ || quad_count_ >= kMaxQuads) return;
+    write_ptr_[quad_count_++] = {
+        x, y, w, h, white_uv_, white_uv_,
+        static_cast<uint8_t>(rgba & 0xFFu),
+        static_cast<uint8_t>((rgba >> 8u) & 0xFFu),
+        static_cast<uint8_t>((rgba >> 16u) & 0xFFu),
+        static_cast<uint8_t>((rgba >> 24u) & 0xFFu)
+    };
 }
 
 void HudRenderer::push_textured_rect(
     float x, float y, float w, float h,
     float u0, float v0, float u1, float v1, uint32_t rgba) {
-    if (quads_.size() >= kMaxQuads) return;
-    quads_.push_back({x, y, w, h, pack_unorm2x16(u0, v0), pack_unorm2x16(u1, v1), rgba, 2u});
+    if (!write_ptr_ || quad_count_ >= kMaxQuads) return;
+    constexpr float kItemVScale = 256.0f / 320.0f;
+    write_ptr_[quad_count_++] = {
+        x, y, w, h,
+        pack_unorm2x16(u0, v0 * kItemVScale),
+        pack_unorm2x16(u1, v1 * kItemVScale),
+        static_cast<uint8_t>(rgba & 0xFFu),
+        static_cast<uint8_t>((rgba >> 8u) & 0xFFu),
+        static_cast<uint8_t>((rgba >> 16u) & 0xFFu),
+        static_cast<uint8_t>((rgba >> 24u) & 0xFFu)
+    };
 }
 
 void HudRenderer::push_text(float x, float y, float scale, uint32_t rgba, std::string_view text) {
+    if (!write_ptr_) return;
     const float adv = 8.0f * scale;
+    const uint8_t cr = static_cast<uint8_t>(rgba & 0xFFu);
+    const uint8_t cg = static_cast<uint8_t>((rgba >> 8u) & 0xFFu);
+    const uint8_t cb = static_cast<uint8_t>((rgba >> 16u) & 0xFFu);
+    const uint8_t ca = static_cast<uint8_t>((rgba >> 24u) & 0xFFu);
     float cx = x;
     for (unsigned char ch : text) {
-        if (quads_.size() >= kMaxQuads) break;
+        if (quad_count_ >= kMaxQuads) break;
         if (ch == '\n') {
             cx = x;
             y += adv + 2.0f;
@@ -281,14 +357,8 @@ void HudRenderer::push_text(float x, float y, float scale, uint32_t rgba, std::s
         }
         if (ch < 0x20u || ch > 0x7Eu) ch = '?';
         if (ch != ' ') {
-            const int idx = static_cast<int>(ch - 0x20u);
-            const float col = static_cast<float>(idx % 16);
-            const float row = static_cast<float>(idx / 16);
-            const float u0 = (col * 8.0f) / 128.0f;
-            const float v0 = (row * 8.0f) / 64.0f;
-            const float u1 = u0 + (8.0f / 128.0f);
-            const float v1 = v0 + (8.0f / 64.0f);
-            quads_.push_back({cx, y, adv, adv, pack_unorm2x16(u0, v0), pack_unorm2x16(u1, v1), rgba, 1u});
+            const GlyphUV& guv = glyph_uv_[ch - 0x20u];
+            write_ptr_[quad_count_++] = {cx, y, adv, adv, guv.uv0, guv.uv1, cr, cg, cb, ca};
         }
         cx += adv;
     }
@@ -316,66 +386,39 @@ void HudRenderer::push_hitmarker(uint32_t win_w, uint32_t win_h, uint32_t rgba) 
 }
 
 void HudRenderer::push_cursor(float x, float y) {
-    static constexpr int kW = 12;
-    static constexpr int kH = 17;
-    static constexpr const char* kBmp[kH] = {
-        "#           ",
-        "##          ",
-        "#.#         ",
-        "#..#        ",
-        "#...#       ",
-        "#....#      ",
-        "#.....#     ",
-        "#......#    ",
-        "#.......#   ",
-        "#........#  ",
-        "#.....##### ",
-        "#..#..#     ",
-        "#.# #..#    ",
-        "##  #..#    ",
-        "#    #..#   ",
-        "     #..#   ",
-        "      ##    ",
+    if (!write_ptr_ || quad_count_ >= kMaxQuads) return;
+    write_ptr_[quad_count_++] = {
+        std::floor(x), std::floor(y), 12.0f, 17.0f,
+        cursor_uv0_, cursor_uv1_, 255u, 255u, 255u, 255u
     };
-    const float bx = std::floor(x);
-    const float by = std::floor(y);
-    for (int r = 0; r < kH; ++r) {
-        int c = 0;
-        while (c < kW) {
-            const char ch = kBmp[r][c];
-            if (ch == ' ') {
-                ++c;
-                continue;
-            }
-            int c1 = c + 1;
-            while (c1 < kW && kBmp[r][c1] == ch) ++c1;
-            const uint32_t col = (ch == '#') ? 0xFF000000u : 0xFFFFFFFFu;
-            push_rect(bx + static_cast<float>(c), by + static_cast<float>(r),
-                      static_cast<float>(c1 - c), 1.0f, col);
-            c = c1;
-        }
-    }
 }
 
-void HudRenderer::end_and_draw(uint32_t win_w, uint32_t win_h, uint32_t frame_slot) {
-    if (quads_.empty()) return;
+void HudRenderer::end_and_draw(uint32_t win_w, uint32_t win_h, bool already_2d_state) {
+    if (quad_count_ == 0u) {
+        if (already_2d_state) {
+            gl::glEnable(GL_CULL_FACE);
+            gl::glEnable(GL_DEPTH_TEST);
+        }
+        return;
+    }
 
-    const uint32_t slot = frame_slot % kInFlight;
-    const uint32_t count = std::min<uint32_t>(static_cast<uint32_t>(quads_.size()), kMaxQuads);
-    std::memcpy(ssbo_ptr_[slot], quads_.data(), count * sizeof(HudQuad));
-
-    gl::glDisable(GL_DEPTH_TEST);
-    gl::glDisable(GL_CULL_FACE);
+    if (!already_2d_state) {
+        gl::glDisable(GL_DEPTH_TEST);
+        gl::glDisable(GL_CULL_FACE);
+    }
     gl::glEnable(GL_BLEND);
-    gl::glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 
     gl::glUseProgram(program_);
-    gl::glUniform2f(u_screen_loc_, 2.0f / static_cast<float>(win_w), -2.0f / static_cast<float>(win_h));
+    if (win_w != last_win_w_ || win_h != last_win_h_) {
+        last_win_w_ = win_w;
+        last_win_h_ = win_h;
+        gl::glUniform2f(u_screen_loc_, 2.0f / static_cast<float>(win_w), -2.0f / static_cast<float>(win_h));
+    }
     gl::glBindVertexArray(vao_);
-    gl::glVertexArrayVertexBuffer(vao_, 0, ssbo_[slot], 0, static_cast<GLsizei>(sizeof(HudQuad)));
-    gl::glBindTextureUnit(0, font_tex_);
-    gl::glBindTextureUnit(1, item_tex_);
-    gl::glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, static_cast<GLsizei>(count));
+    gl::glDrawArraysInstancedBaseInstance(
+        GL_TRIANGLE_STRIP, 0, 4,
+        static_cast<GLsizei>(quad_count_),
+        active_slot_ * kMaxQuads);
 
     gl::glDisable(GL_BLEND);
     gl::glEnable(GL_CULL_FACE);

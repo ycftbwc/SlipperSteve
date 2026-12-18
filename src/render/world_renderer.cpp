@@ -899,7 +899,8 @@ RenderFrameMetrics WorldRenderer::begin_world_pass(const Vec3& eye, const Mat4& 
     return out;
 }
 
-void WorldRenderer::end_world_pass(RenderFrameMetrics& metrics, uint64_t t_start) {
+bool WorldRenderer::end_world_pass(RenderFrameMetrics& metrics, uint64_t t_start, bool keep_2d_state) {
+    bool left_2d_state = false;
     if (fbo_ != 0 && color_tex_ != 0 && blit_program_ != 0) {
         const GLenum depth_att = GL_DEPTH_ATTACHMENT;
         gl::glInvalidateNamedFramebufferData(fbo_, 1, &depth_att);
@@ -913,8 +914,12 @@ void WorldRenderer::end_world_pass(RenderFrameMetrics& metrics, uint64_t t_start
         gl::glDrawArraysInstanced(GL_TRIANGLES, 0, 3, 1);
         const GLenum color_att = GL_COLOR_ATTACHMENT0;
         gl::glInvalidateNamedFramebufferData(fbo_, 1, &color_att);
-        gl::glEnable(GL_CULL_FACE);
-        gl::glEnable(GL_DEPTH_TEST);
+        if (keep_2d_state) {
+            left_2d_state = true;
+        } else {
+            gl::glEnable(GL_CULL_FACE);
+            gl::glEnable(GL_DEPTH_TEST);
+        }
     } else {
         const GLenum def_depth = GL_DEPTH;
         gl::glInvalidateNamedFramebufferData(0, 1, &def_depth);
@@ -926,6 +931,7 @@ void WorldRenderer::end_world_pass(RenderFrameMetrics& metrics, uint64_t t_start
     }
 
     metrics.cpu_submit_ns = now_ns() - t_start;
+    return left_2d_state;
 }
 
 void WorldRenderer::mark_frame_complete() {

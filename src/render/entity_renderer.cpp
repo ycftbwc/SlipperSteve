@@ -17,49 +17,17 @@ constexpr float kDegToRad = 3.14159265358979323846f / 180.0f;
 const char* kEntityVS = R"GLSL(
 #version 460 core
 layout(location = 0) in vec4 aPosYaw;
-layout(location = 1) in vec4 aScaleShape;
-layout(location = 2) in vec4 aRgba;
-layout(location = 3) in vec4 aFx;
+layout(location = 1) in vec3 aScale;
+layout(location = 2) in vec4 aColorShape;
+layout(location = 3) in vec3 aVertPos;
+layout(location = 4) in vec3 aVertNorm;
 uniform mat4 uViewProj;
 
 layout(location = 0) out vec3 vLocalPos;
-layout(location = 1) flat out vec4 vColor;
-layout(location = 2) flat out float vHurt;
-layout(location = 3) flat out float vShape;
-
-const vec3 kCubePos[36] = vec3[36](
-    // +Z
-    vec3(-0.5,-0.5, 0.5), vec3( 0.5,-0.5, 0.5), vec3( 0.5, 0.5, 0.5),
-    vec3(-0.5,-0.5, 0.5), vec3( 0.5, 0.5, 0.5), vec3(-0.5, 0.5, 0.5),
-    // -Z
-    vec3( 0.5,-0.5,-0.5), vec3(-0.5,-0.5,-0.5), vec3(-0.5, 0.5,-0.5),
-    vec3( 0.5,-0.5,-0.5), vec3(-0.5, 0.5,-0.5), vec3( 0.5, 0.5,-0.5),
-    // +X
-    vec3( 0.5,-0.5, 0.5), vec3( 0.5,-0.5,-0.5), vec3( 0.5, 0.5,-0.5),
-    vec3( 0.5,-0.5, 0.5), vec3( 0.5, 0.5,-0.5), vec3( 0.5, 0.5, 0.5),
-    // -X
-    vec3(-0.5,-0.5,-0.5), vec3(-0.5,-0.5, 0.5), vec3(-0.5, 0.5, 0.5),
-    vec3(-0.5,-0.5,-0.5), vec3(-0.5, 0.5, 0.5), vec3(-0.5, 0.5,-0.5),
-    // +Y
-    vec3(-0.5, 0.5, 0.5), vec3( 0.5, 0.5, 0.5), vec3( 0.5, 0.5,-0.5),
-    vec3(-0.5, 0.5, 0.5), vec3( 0.5, 0.5,-0.5), vec3(-0.5, 0.5,-0.5),
-    // -Y
-    vec3(-0.5,-0.5,-0.5), vec3( 0.5,-0.5,-0.5), vec3( 0.5,-0.5, 0.5),
-    vec3(-0.5,-0.5,-0.5), vec3( 0.5,-0.5, 0.5), vec3(-0.5,-0.5, 0.5)
-);
-
-const vec3 kCubeNorm[6] = vec3[6](
-    vec3( 0, 0, 1), vec3( 0, 0,-1),
-    vec3( 1, 0, 0), vec3(-1, 0, 0),
-    vec3( 0, 1, 0), vec3( 0,-1, 0)
-);
+layout(location = 1) flat out vec4 vColorShape;
 
 void main() {
-    int vid = gl_VertexID;
-    vec3 lp = kCubePos[vid];
-    vec3 ln = kCubeNorm[vid / 6];
-
-    vec3 scaled = lp * aScaleShape.xyz;
+    vec3 scaled = aVertPos * aScale;
     float c = cos(aPosYaw.w);
     float s = sin(aPosYaw.w);
     vec3 wp = vec3(
@@ -69,13 +37,11 @@ void main() {
     ) + aPosYaw.xyz;
 
     const vec3 kLightDir = vec3(0.35777088, 0.89442719, 0.26832816);
-    vec3 wn = vec3(ln.x * c - ln.z * s, ln.y, ln.x * s + ln.z * c);
+    vec3 wn = vec3(aVertNorm.x * c - aVertNorm.z * s, aVertNorm.y, aVertNorm.x * s + aVertNorm.z * c);
     float dir_light = 0.72 + 0.28 * max(dot(wn, kLightDir), 0.0);
 
-    vLocalPos = lp;
-    vColor = vec4(aRgba.rgb * dir_light, aRgba.a);
-    vHurt = aFx.x;
-    vShape = aScaleShape.w;
+    vLocalPos = aVertPos;
+    vColorShape = vec4(aColorShape.rgb * dir_light, aColorShape.a);
     gl_Position = uViewProj * vec4(wp, 1.0);
 }
 )GLSL";
@@ -83,29 +49,80 @@ void main() {
 const char* kEntityFS = R"GLSL(
 #version 460 core
 layout(location = 0) in vec3 vLocalPos;
-layout(location = 1) flat in vec4 vColor;
-layout(location = 2) flat in float vHurt;
-layout(location = 3) flat in float vShape;
+layout(location = 1) flat in vec4 vColorShape;
 out vec4 fragColor;
 
 void main() {
-    vec3 col = vColor.rgb;
-    if (vShape > 0.5) {
+    vec3 col = vColorShape.rgb;
+    if (vColorShape.a > 0.5) {
         // Minimalist Blobbies capsule bevel & soft edge contour
         float edge = max(max(abs(vLocalPos.x), abs(vLocalPos.y)), abs(vLocalPos.z));
         float pill = 1.0 - smoothstep(0.32, 0.50, edge) * 0.20;
         col *= pill;
     }
-    col = mix(col, vec3(1.0, 0.16, 0.16), clamp(vHurt, 0.0, 1.0) * 0.70);
-    fragColor = vec4(col, vColor.a);
+    fragColor = vec4(col, 1.0);
 }
 )GLSL";
+
+struct CubeVert {
+    float px, py, pz;
+    float nx, ny, nz;
+};
+
+constexpr CubeVert kCubeVerts[24] = {
+    // +Z
+    {-0.5f,-0.5f, 0.5f,  0, 0, 1}, { 0.5f,-0.5f, 0.5f,  0, 0, 1},
+    { 0.5f, 0.5f, 0.5f,  0, 0, 1}, {-0.5f, 0.5f, 0.5f,  0, 0, 1},
+    // -Z
+    { 0.5f,-0.5f,-0.5f,  0, 0,-1}, {-0.5f,-0.5f,-0.5f,  0, 0,-1},
+    {-0.5f, 0.5f,-0.5f,  0, 0,-1}, { 0.5f, 0.5f,-0.5f,  0, 0,-1},
+    // +X
+    { 0.5f,-0.5f, 0.5f,  1, 0, 0}, { 0.5f,-0.5f,-0.5f,  1, 0, 0},
+    { 0.5f, 0.5f,-0.5f,  1, 0, 0}, { 0.5f, 0.5f, 0.5f,  1, 0, 0},
+    // -X
+    {-0.5f,-0.5f,-0.5f, -1, 0, 0}, {-0.5f,-0.5f, 0.5f, -1, 0, 0},
+    {-0.5f, 0.5f, 0.5f, -1, 0, 0}, {-0.5f, 0.5f,-0.5f, -1, 0, 0},
+    // +Y
+    {-0.5f, 0.5f, 0.5f,  0, 1, 0}, { 0.5f, 0.5f, 0.5f,  0, 1, 0},
+    { 0.5f, 0.5f,-0.5f,  0, 1, 0}, {-0.5f, 0.5f,-0.5f,  0, 1, 0},
+    // -Y
+    {-0.5f,-0.5f,-0.5f,  0,-1, 0}, { 0.5f,-0.5f,-0.5f,  0,-1, 0},
+    { 0.5f,-0.5f, 0.5f,  0,-1, 0}, {-0.5f,-0.5f, 0.5f,  0,-1, 0},
+};
+
+constexpr uint8_t kCubeIndices[36] = {
+     0, 1, 2,   0, 2, 3,
+     4, 5, 6,   4, 6, 7,
+     8, 9,10,   8,10,11,
+    12,13,14,  12,14,15,
+    16,17,18,  16,18,19,
+    20,21,22,  20,22,23
+};
 
 void unpack_rgba_f(uint32_t rgba, float& r, float& g, float& b, float& a) {
     r = static_cast<float>((rgba >> 16) & 0xFFu) / 255.0f;
     g = static_cast<float>((rgba >> 8) & 0xFFu) / 255.0f;
     b = static_cast<float>(rgba & 0xFFu) / 255.0f;
     a = static_cast<float>((rgba >> 24) & 0xFFu) / 255.0f;
+}
+
+inline uint8_t to_u8(float v) {
+    return static_cast<uint8_t>(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f);
+}
+
+inline EntityBoxGPU make_box(
+    float px, float py, float pz, float yaw,
+    float sx, float sy, float sz, bool smooth,
+    float r, float g, float b, float hurt) {
+    const float hf = std::clamp(hurt, 0.0f, 1.0f) * 0.70f;
+    const float inv = 1.0f - hf;
+    return {
+        px, py, pz, yaw, sx, sy, sz,
+        to_u8(r * inv + 1.00f * hf),
+        to_u8(g * inv + 0.16f * hf),
+        to_u8(b * inv + 0.16f * hf),
+        smooth ? 255u : 0u
+    };
 }
 
 }  // namespace
@@ -118,34 +135,59 @@ bool EntityRenderer::init() {
     program_ = gl::build_or_load_cached_program("entity", kEntityVS, kEntityFS);
     if (!program_) return false;
     u_view_proj_loc_ = gl::glGetUniformLocation(program_, "uViewProj");
-    gl::glCreateVertexArrays(1, &vao_);
-    for (uint32_t a = 0; a < 4u; ++a) {
-        gl::glEnableVertexArrayAttrib(vao_, a);
-        gl::glVertexArrayAttribFormat(vao_, a, 4, GL_FLOAT, GL_FALSE, a * 16u);
-        gl::glVertexArrayAttribBinding(vao_, a, 0);
-    }
-    gl::glVertexArrayBindingDivisor(vao_, 0, 1);
 
     const GLbitfield flags = GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT | GL_MAP_COHERENT_BIT;
-    const GLsizeiptr bytes = static_cast<GLsizeiptr>(kMaxBoxes * sizeof(EntityBoxGPU));
-    for (uint32_t i = 0; i < kInFlight; ++i) {
-        gl::glCreateBuffers(1, &ssbo_[i]);
-        gl::glNamedBufferStorage(ssbo_[i], bytes, nullptr, flags);
-        ssbo_ptr_[i] = static_cast<EntityBoxGPU*>(gl::glMapNamedBufferRange(ssbo_[i], 0, bytes, flags));
-        if (!ssbo_ptr_[i]) return false;
-    }
-    boxes_.reserve(256);
+    const GLsizeiptr bytes = static_cast<GLsizeiptr>(kInFlight * kMaxBoxes * sizeof(EntityBoxGPU));
+    gl::glCreateBuffers(1, &ring_vbo_);
+    gl::glNamedBufferStorage(ring_vbo_, bytes, nullptr, flags);
+    ring_ptr_ = static_cast<EntityBoxGPU*>(gl::glMapNamedBufferRange(ring_vbo_, 0, bytes, flags));
+    if (!ring_ptr_) return false;
+
+    gl::glCreateBuffers(1, &cube_vbo_);
+    gl::glNamedBufferStorage(cube_vbo_, sizeof(kCubeVerts), kCubeVerts, 0);
+    gl::glCreateBuffers(1, &cube_ebo_);
+    gl::glNamedBufferStorage(cube_ebo_, sizeof(kCubeIndices), kCubeIndices, 0);
+
+    gl::glCreateVertexArrays(1, &vao_);
+    gl::glVertexArrayElementBuffer(vao_, cube_ebo_);
+    gl::glVertexArrayVertexBuffer(vao_, 0, ring_vbo_, 0, static_cast<GLsizei>(sizeof(EntityBoxGPU)));
+    gl::glEnableVertexArrayAttrib(vao_, 0);
+    gl::glVertexArrayAttribFormat(vao_, 0, 4, GL_FLOAT, GL_FALSE, 0);
+    gl::glVertexArrayAttribBinding(vao_, 0, 0);
+    gl::glEnableVertexArrayAttrib(vao_, 1);
+    gl::glVertexArrayAttribFormat(vao_, 1, 3, GL_FLOAT, GL_FALSE, 16);
+    gl::glVertexArrayAttribBinding(vao_, 1, 0);
+    gl::glEnableVertexArrayAttrib(vao_, 2);
+    gl::glVertexArrayAttribFormat(vao_, 2, 4, GL_UNSIGNED_BYTE, GL_TRUE, 28);
+    gl::glVertexArrayAttribBinding(vao_, 2, 0);
+    gl::glVertexArrayBindingDivisor(vao_, 0, 1);
+
+    gl::glVertexArrayVertexBuffer(vao_, 1, cube_vbo_, 0, static_cast<GLsizei>(sizeof(CubeVert)));
+    gl::glEnableVertexArrayAttrib(vao_, 3);
+    gl::glVertexArrayAttribFormat(vao_, 3, 3, GL_FLOAT, GL_FALSE, 0);
+    gl::glVertexArrayAttribBinding(vao_, 3, 1);
+    gl::glEnableVertexArrayAttrib(vao_, 4);
+    gl::glVertexArrayAttribFormat(vao_, 4, 3, GL_FLOAT, GL_FALSE, 12);
+    gl::glVertexArrayAttribBinding(vao_, 4, 1);
+    gl::glVertexArrayBindingDivisor(vao_, 1, 0);
+
     return true;
 }
 
 void EntityRenderer::destroy() {
-    for (uint32_t i = 0; i < kInFlight; ++i) {
-        if (ssbo_[i]) {
-            if (ssbo_ptr_[i]) gl::glUnmapNamedBuffer(ssbo_[i]);
-            gl::glDeleteBuffers(1, &ssbo_[i]);
-            ssbo_[i] = 0;
-            ssbo_ptr_[i] = nullptr;
-        }
+    if (ring_vbo_) {
+        if (ring_ptr_) gl::glUnmapNamedBuffer(ring_vbo_);
+        gl::glDeleteBuffers(1, &ring_vbo_);
+        ring_vbo_ = 0;
+        ring_ptr_ = nullptr;
+    }
+    if (cube_ebo_) {
+        gl::glDeleteBuffers(1, &cube_ebo_);
+        cube_ebo_ = 0;
+    }
+    if (cube_vbo_) {
+        gl::glDeleteBuffers(1, &cube_vbo_);
+        cube_vbo_ = 0;
     }
     if (vao_) {
         gl::glDeleteVertexArrays(1, &vao_);
@@ -158,20 +200,28 @@ void EntityRenderer::destroy() {
 }
 
 void EntityRenderer::render(
-    const Mat4& view_proj, const EntityManager& entities,
+    const Mat4& view_proj, const Frustum& frustum, const EntityManager& entities,
     double alpha, bool blobbies, int32_t self_eid, uint32_t frame_slot) {
-    boxes_.clear();
     last_box_count_ = 0;
+    if (!ring_ptr_) return;
 
-    const float shape_v = blobbies ? 1.0f : 0.0f;
+    const uint32_t slot = frame_slot % kInFlight;
+    EntityBoxGPU* out = ring_ptr_ + static_cast<size_t>(slot) * kMaxBoxes;
+    uint32_t count = 0;
 
     for (const auto& [eid, e] : entities.entities) {
         if (eid == self_eid) continue;
         if (e.dead || e.spectator) continue;
         if (e.invisible && (e.kind != Entity::Kind::PLAYER || e.equipment_id[0] <= 0)) continue;
-        if (boxes_.size() + 6u >= kMaxBoxes) break;
+        if (count + 4u >= kMaxBoxes) break;
 
         const Vec3 p = e.interpolated_pos(alpha);
+        const float pad = std::max(e.half_width, 0.5f) + 0.4f;
+        if (!frustum.aabb_visible(p.x - pad, p.y - 0.1f, p.z - pad,
+                                  p.x + pad, p.y + e.height + 0.2f, p.z + pad)) {
+            continue;
+        }
+
         const float hurt = std::clamp(static_cast<float>(e.hurt_ticks) / 10.0f, 0.0f, 1.0f);
         const float yaw_rad = e.interpolated_yaw(alpha) * kDegToRad;
         const float head_rad = e.interpolated_head_yaw(alpha) * kDegToRad;
@@ -190,19 +240,16 @@ void EntityRenderer::render(
                     bb *= 0.78f;
                 }
                 // Exact 0.60 x 1.80 x 0.60 axis-aligned 1.8.9 hitbox (never shrinks on sneak)
-                boxes_.push_back({p.x, p.y + 0.675f, p.z, 0.0f,
-                                  0.60f, 1.35f, 0.60f, shape_v,
-                                  br, bg, bb, 1.0f, hurt, 0, 0, 0});
-                boxes_.push_back({p.x, p.y + 1.575f, p.z, 0.0f,
-                                  0.60f, 0.45f, 0.60f, shape_v,
-                                  0.94f, 0.80f, 0.68f, 1.0f, hurt, 0, 0, 0});
+                out[count++] = make_box(p.x, p.y + 0.675f, p.z, 0.0f,
+                                        0.60f, 1.35f, 0.60f, blobbies, br, bg, bb, hurt);
+                out[count++] = make_box(p.x, p.y + 1.575f, p.z, 0.0f,
+                                        0.60f, 0.45f, 0.60f, blobbies, 0.94f, 0.80f, 0.68f, hurt);
                 // Directional eye/visor bar at exact 1.8.9 eye height (1.54 sneaking, 1.62 standing)
                 const float eye_y = p.y + (e.sneaking ? 1.54f : 1.62f);
                 const float vx = p.x - std::sin(head_rad) * 0.305f;
                 const float vz = p.z + std::cos(head_rad) * 0.305f;
-                boxes_.push_back({vx, eye_y, vz, head_rad,
-                                  0.36f, 0.08f, 0.04f, 0.0f,
-                                  0.12f, 0.14f, 0.18f, 1.0f, hurt, 0, 0, 0});
+                out[count++] = make_box(vx, eye_y, vz, head_rad,
+                                        0.36f, 0.08f, 0.04f, false, 0.12f, 0.14f, 0.18f, hurt);
             }
             // Held weapon/block box with attack swing pitch (still visible when invisible)
             if (e.equipment_id[0] > 0) {
@@ -212,9 +259,8 @@ void EntityRenderer::render(
                 const float swing = (e.swing_ticks > 0) ? (0.35f * static_cast<float>(e.swing_ticks) / 6.0f) : 0.0f;
                 const float hx = p.x - std::cos(yaw_rad) * 0.35f - std::sin(yaw_rad) * (0.24f + swing);
                 const float hz = p.z - std::sin(yaw_rad) * 0.35f + std::cos(yaw_rad) * (0.24f + swing);
-                boxes_.push_back({hx, p.y + 0.90f - swing * 0.35f, hz, yaw_rad,
-                                  0.10f, 0.10f, 0.44f, 0.0f,
-                                  ir, ig, ib, 1.0f, hurt, 0, 0, 0});
+                out[count++] = make_box(hx, p.y + 0.90f - swing * 0.35f, hz, yaw_rad,
+                                        0.10f, 0.10f, 0.44f, false, ir, ig, ib, hurt);
             }
         } else if (e.kind == Entity::Kind::MOB) {
             float mr = 0.42f, mg = 0.72f, mb = 0.36f;
@@ -222,30 +268,27 @@ void EntityRenderer::render(
             else if (e.mob_type == 51) { mr = 0.82f; mg = 0.82f; mb = 0.82f; }  // Skeleton
             else if (e.mob_type == 58) { mr = 0.14f; mg = 0.10f; mb = 0.18f; }  // Enderman
             else if (e.mob_type == 120) { mr = 0.65f; mg = 0.46f; mb = 0.32f; } // Villager
-            boxes_.push_back({p.x, p.y + e.height * 0.5f, p.z, 0.0f,
-                              e.half_width * 2.0f, e.height, e.half_width * 2.0f, shape_v,
-                              mr, mg, mb, 1.0f, hurt, 0, 0, 0});
+            out[count++] = make_box(p.x, p.y + e.height * 0.5f, p.z, 0.0f,
+                                    e.half_width * 2.0f, e.height, e.half_width * 2.0f,
+                                    blobbies, mr, mg, mb, hurt);
         } else if (e.kind == Entity::Kind::ITEM || e.kind == Entity::Kind::PROJECTILE) {
             const bool is_proj = (e.kind == Entity::Kind::PROJECTILE);
-            boxes_.push_back({p.x, p.y + e.height * 0.5f, p.z, 0.0f,
-                              e.half_width * 2.0f, e.height, e.half_width * 2.0f, 0.0f,
-                              is_proj ? 0.30f : 1.00f, is_proj ? 0.90f : 0.82f, is_proj ? 1.00f : 0.24f, 1.0f,
-                              0.0f, 0, 0, 0});
+            out[count++] = make_box(p.x, p.y + e.height * 0.5f, p.z, 0.0f,
+                                    e.half_width * 2.0f, e.height, e.half_width * 2.0f, false,
+                                    is_proj ? 0.30f : 1.00f, is_proj ? 0.90f : 0.82f, is_proj ? 1.00f : 0.24f, 0.0f);
         }
     }
 
-    if (boxes_.empty()) return;
-
-    const uint32_t slot = frame_slot % kInFlight;
-    const uint32_t count = static_cast<uint32_t>(boxes_.size());
+    if (count == 0u) return;
     last_box_count_ = count;
-    std::memcpy(ssbo_ptr_[slot], boxes_.data(), count * sizeof(EntityBoxGPU));
 
     gl::glUseProgram(program_);
     gl::glUniformMatrix4fv(u_view_proj_loc_, 1, GL_FALSE, view_proj.m);
     gl::glBindVertexArray(vao_);
-    gl::glVertexArrayVertexBuffer(vao_, 0, ssbo_[slot], 0, static_cast<GLsizei>(sizeof(EntityBoxGPU)));
-    gl::glDrawArraysInstanced(GL_TRIANGLES, 0, 36, static_cast<GLsizei>(count));
+    gl::glDrawElementsInstancedBaseInstance(
+        GL_TRIANGLES, 36, GL_UNSIGNED_BYTE, nullptr,
+        static_cast<GLsizei>(count),
+        slot * kMaxBoxes);
 }
 
 }  // namespace ss
