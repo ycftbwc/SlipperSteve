@@ -6,13 +6,14 @@
 
 namespace ss {
 
-struct alignas(4) HudQuad {
+struct alignas(16) HudQuad {
     float x, y, w, h;
-    float u0, v0, u1, v1;
+    uint32_t uv0;   // packUnorm2x16(u0, v0)
+    uint32_t uv1;   // packUnorm2x16(u1, v1)
     uint32_t rgba;
     uint32_t mode;  // 0 = solid color rect, 1 = font glyph alpha, 2 = item atlas RGBA
 };
-static_assert(sizeof(HudQuad) == 40, "HudQuad must be 40 bytes");
+static_assert(sizeof(HudQuad) == 32, "HudQuad must be 32 bytes");
 
 class HudRenderer {
 public:

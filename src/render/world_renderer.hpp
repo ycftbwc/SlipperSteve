@@ -32,7 +32,7 @@ struct SectionOriginGPU {
     float x;
     float y;
     float z;
-    uint32_t axis_mask;
+    uint32_t axis_shifts;
 };
 
 struct RenderFrameMetrics {
@@ -126,13 +126,12 @@ private:
 
     static constexpr uint32_t kInFlight = 3;
     static constexpr uint32_t kMaxQuadsPerSection = 16384;
-    static constexpr uint32_t kMaxUboOrigins = 4096;
-    static constexpr uint32_t kUboAlignVec4 = 16;
 
-    uint32_t face_programs_[6]{};
-    int32_t face_u_vp_loc_[6]{-1, -1, -1, -1, -1, -1};
+    uint32_t program_ = 0;
+    int32_t u_view_proj_loc_ = -1;
     uint32_t translucent_program_ = 0;
     int32_t tr_u_vp_loc_ = -1;
+    uint32_t blit_program_ = 0;
     uint32_t vao_ = 0;
     uint32_t ebo_ = 0;
     uint32_t quad_ssbo_ = 0;
@@ -178,7 +177,6 @@ private:
 
     std::vector<uint64_t> visible_keys_;
     std::vector<uint64_t> translucent_keys_;
-    std::vector<uint8_t> sec_face_masks_;
     std::vector<uint8_t> bfs_visited_;
     std::vector<BfsNode> bfs_queue_;
 };

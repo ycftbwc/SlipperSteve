@@ -16,12 +16,16 @@ namespace ss {
 
 namespace {
 
-const char* kFaceVSTemplate = R"GLSL(#version 460 core
+const char* kOpaqueVSSrc = R"GLSL(#version 460 core
 layout(std430, binding = 0) readonly buffer QuadBuffer {
     uvec2 quads[];
 };
-layout(std140, binding = 1) uniform OriginUBO {
-    vec4 origins[4096];
+struct SectionOrigin {
+    float ox, oy, oz;
+    uint shifts;
+};
+layout(std430, binding = 1) readonly buffer OriginBuffer {
+    SectionOrigin origins[];
 };
 
 uniform mat4 uViewProj;
@@ -35,18 +39,20 @@ void main() {
 
     uvec2 q = quads[quadIdx];
     uint w0 = q.x;
-    uint lx = w0 & 15u;
-    uint ly = (w0 >> 4u) & 15u;
-    uint lz = (w0 >> 8u) & 15u;
-    uint w = ((w0 >> 12u) & 15u) + 1u;
-    uint h = ((w0 >> 16u) & 15u) + 1u;
+    uint w = (w0 >> 15u) & 31u;
+    uint h = (w0 >> 20u) & 31u;
 
     uint cu = (((corner + 1u) & 2u) != 0u) ? w : 0u;
     uint cv = ((corner & 2u) != 0u) ? h : 0u;
-    %s
 
-    vec3 o = origins[gl_DrawID].xyz;
-    gl_Position = uViewProj * vec4(o.x + float(lx), o.y + float(ly), o.z + float(lz), 1.0);
+    SectionOrigin o = origins[gl_DrawID];
+    uint p = (w0 & 0x7FFFu) + (cu << (o.shifts & 15u)) + (cv << (o.shifts >> 8u));
+
+    vec3 wp = vec3(
+        o.ox + float(p & 31u),
+        o.oy + float((p >> 5u) & 31u),
+        o.oz + float(p >> 10u));
+    gl_Position = uViewProj * vec4(wp, 1.0);
     vColor = unpackUnorm4x8(q.y).rgb;
 }
 )GLSL";
@@ -64,8 +70,12 @@ const char* kTranslucentVSSrc = R"GLSL(#version 460 core
 layout(std430, binding = 0) readonly buffer QuadBuffer {
     uvec2 quads[];
 };
-layout(std140, binding = 1) uniform OriginUBO {
-    uvec4 origins[4096];
+struct SectionOrigin {
+    float ox, oy, oz;
+    uint shifts;
+};
+layout(std430, binding = 1) readonly buffer OriginBuffer {
+    SectionOrigin origins[];
 };
 
 uniform mat4 uViewProj;
@@ -79,23 +89,19 @@ void main() {
 
     uvec2 q = quads[quadIdx];
     uint w0 = q.x;
-    uint lx = w0 & 15u;
-    uint ly = (w0 >> 4u) & 15u;
-    uint lz = (w0 >> 8u) & 15u;
-    uint w = ((w0 >> 12u) & 15u) + 1u;
-    uint h = ((w0 >> 16u) & 15u) + 1u;
+    uint w = (w0 >> 15u) & 31u;
+    uint h = (w0 >> 20u) & 31u;
 
     uint cu = (((corner + 1u) & 2u) != 0u) ? w : 0u;
     uint cv = ((corner & 2u) != 0u) ? h : 0u;
 
-    uvec4 o = origins[gl_DrawID];
-    uint m = o.w;
-    lx += ((m & 1u) != 0u ? cu : 0u) + ((m & 8u) != 0u ? cv : 0u);
-    ly += ((m & 2u) != 0u ? cu : 0u) + ((m & 16u) != 0u ? cv : 0u);
-    lz += ((m & 4u) != 0u ? cu : 0u) + ((m & 32u) != 0u ? cv : 0u);
+    SectionOrigin o = origins[gl_DrawID];
+    uint p = (w0 & 0x7FFFu) + (cu << (o.shifts & 15u)) + (cv << (o.shifts >> 8u));
 
-    vec3 orig = uintBitsToFloat(o.xyz);
-    vec3 wp = vec3(orig.x + float(lx), orig.y + float(ly), orig.z + float(lz));
+    vec3 wp = vec3(
+        o.ox + float(p & 31u),
+        o.oy + float((p >> 5u) & 31u),
+        o.oz + float(p >> 10u));
     gl_Position = uViewProj * vec4(wp, 1.0);
     vColor = unpackUnorm4x8(q.y);
 }
@@ -110,14 +116,24 @@ void main() {
 }
 )GLSL";
 
-constexpr const char* kFaceAxisAdd[6] = {
-    "ly += cu; lz += cv;",  // +X
-    "lz += cu; ly += cv;",  // -X
-    "lz += cu; lx += cv;",  // +Y
-    "lx += cu; lz += cv;",  // -Y
-    "lx += cu; ly += cv;",  // +Z
-    "ly += cu; lx += cv;"   // -Z
-};
+const char* kBlitVertexShaderSrc = R"GLSL(#version 460 core
+layout(location = 0) out vec2 vUV;
+void main() {
+    vec2 p = vec2((gl_VertexID == 1) ? 3.0 : -1.0,
+                  (gl_VertexID == 2) ? 3.0 : -1.0);
+    vUV = p * 0.5 + 0.5;
+    gl_Position = vec4(p, 0.0, 1.0);
+}
+)GLSL";
+
+const char* kBlitFragmentShaderSrc = R"GLSL(#version 460 core
+layout(binding = 0) uniform sampler2D uSceneTex;
+layout(location = 0) in vec2 vUV;
+layout(location = 0) out vec4 outColor;
+void main() {
+    outColor = vec4(textureLod(uSceneTex, vUV, 0.0).rgb, 1.0);
+}
+)GLSL";
 
 constexpr int kDirDx[6] = {1, -1, 0, 0, 0, 0};
 constexpr int kDirDy[6] = {0, 0, 1, -1, 0, 0};
@@ -127,13 +143,13 @@ constexpr float kFaceShade[6] = {0.68f, 0.68f, 1.00f, 0.50f, 0.82f, 0.82f};
 constexpr float kFaceOffX[6] = {1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
 constexpr float kFaceOffY[6] = {0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f};
 constexpr float kFaceOffZ[6] = {0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f};
-constexpr uint32_t kFaceAxisMask[6] = {
-    0x22u,  // +X: u=+Y(2), v=+Z(32)
-    0x14u,  // -X: u=+Z(4), v=+Y(16)
-    0x0Cu,  // +Y: u=+Z(4), v=+X(8)
-    0x21u,  // -Y: u=+X(1), v=+Z(32)
-    0x11u,  // +Z: u=+X(1), v=+Y(16)
-    0x0Au   // -Z: u=+Y(2), v=+X(8)
+constexpr uint32_t kFaceAxisShifts[6] = {
+    5u  | (10u << 8u),  // +X: u=+Y(5),  v=+Z(10)
+    10u | (5u  << 8u),  // -X: u=+Z(10), v=+Y(5)
+    10u | (0u  << 8u),  // +Y: u=+Z(10), v=+X(0)
+    0u  | (10u << 8u),  // -Y: u=+X(0),  v=+Z(10)
+    0u  | (5u  << 8u),  // +Z: u=+X(0),  v=+Y(5)
+    5u  | (0u  << 8u)   // -Z: u=+Y(5),  v=+X(0)
 };
 
 inline uint32_t bake_face_shade(uint32_t rgba, uint32_t face) {
@@ -186,13 +202,20 @@ inline void build_face_buckets(
     for (uint32_t i = 0; i < count; ++i) {
         const PackedQuad q = src[i];
         const uint32_t f = std::min(quad_face(q), 5u);
-        dst[write_idx[f]++] = {q.word0, bake_face_shade(q.word1, f)};
 
-        const int32_t x = static_cast<int32_t>(quad_x(q));
-        const int32_t y = static_cast<int32_t>(quad_y(q));
-        const int32_t z = static_cast<int32_t>(quad_z(q));
-        const int32_t w = static_cast<int32_t>(quad_w(q));
-        const int32_t h = static_cast<int32_t>(quad_h(q));
+        const uint32_t ux = quad_x(q);
+        const uint32_t uy = quad_y(q);
+        const uint32_t uz = quad_z(q);
+        const uint32_t uw = quad_w(q);
+        const uint32_t uh = quad_h(q);
+        const uint32_t gpu_w0 = ux | (uy << 5u) | (uz << 10u) | (uw << 15u) | (uh << 20u);
+        dst[write_idx[f]++] = {gpu_w0, bake_face_shade(q.word1, f)};
+
+        const int32_t x = static_cast<int32_t>(ux);
+        const int32_t y = static_cast<int32_t>(uy);
+        const int32_t z = static_cast<int32_t>(uz);
+        const int32_t w = static_cast<int32_t>(uw);
+        const int32_t h = static_cast<int32_t>(uh);
 
         int32_t x0 = x, x1 = x, y0 = y, y1 = y, z0 = z, z1 = z;
         switch (f) {
@@ -243,19 +266,26 @@ WorldRenderer::~WorldRenderer() {
 }
 
 bool WorldRenderer::create_shaders() {
-    for (uint32_t f = 0; f < 6u; ++f) {
-        char prog_name[16];
-        char vs_buf[1024];
-        std::snprintf(prog_name, sizeof(prog_name), "world_f%u", f);
-        std::snprintf(vs_buf, sizeof(vs_buf), kFaceVSTemplate, kFaceAxisAdd[f]);
-        face_programs_[f] = gl::build_or_load_cached_program(prog_name, vs_buf, kOpaqueFSSrc);
-        if (!face_programs_[f]) return false;
-        face_u_vp_loc_[f] = gl::glGetUniformLocation(face_programs_[f], "uViewProj");
-    }
+    program_ = gl::build_or_load_cached_program("world_op", kOpaqueVSSrc, kOpaqueFSSrc);
+    if (!program_) return false;
+    u_view_proj_loc_ = gl::glGetUniformLocation(program_, "uViewProj");
 
     translucent_program_ = gl::build_or_load_cached_program("world_tr", kTranslucentVSSrc, kTranslucentFSSrc);
-    if (!translucent_program_) return false;
+    if (!translucent_program_) {
+        gl::glDeleteProgram(program_);
+        program_ = 0;
+        return false;
+    }
     tr_u_vp_loc_ = gl::glGetUniformLocation(translucent_program_, "uViewProj");
+
+    blit_program_ = gl::build_or_load_cached_program("blit", kBlitVertexShaderSrc, kBlitFragmentShaderSrc);
+    if (!blit_program_) {
+        gl::glDeleteProgram(translucent_program_);
+        gl::glDeleteProgram(program_);
+        translucent_program_ = 0;
+        program_ = 0;
+        return false;
+    }
     return true;
 }
 
@@ -321,12 +351,12 @@ bool WorldRenderer::init(uint32_t win_w, uint32_t win_h, float render_scale, uin
     gl::glNamedBufferStorage(ebo_, static_cast<GLsizeiptr>(indices.size() * sizeof(uint16_t)), indices.data(), 0);
     gl::glVertexArrayElementBuffer(vao_, ebo_);
 
-    // Up to 3 front-facing face buckets per visible section in 6 face-specialized MDI calls
+    // Up to 3 front-facing face buckets per visible section in 1 MDI call
     max_draws_ = std::min<uint32_t>(max_sections_ * 3u + 64u, 32768u);
-    max_tr_draws_ = std::min<uint32_t>(max_sections_ * 2u + 64u, kMaxUboOrigins);
+    max_tr_draws_ = std::min<uint32_t>(max_sections_ * 2u + 64u, 16384u);
     const GLbitfield map_flags = GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT | GL_MAP_COHERENT_BIT;
     const GLsizeiptr indirect_bytes = static_cast<GLsizeiptr>(max_draws_) * sizeof(DrawElementsIndirectCommand);
-    const GLsizeiptr origin_bytes = static_cast<GLsizeiptr>(max_draws_ + 6u * kUboAlignVec4) * sizeof(SectionOriginGPU);
+    const GLsizeiptr origin_bytes = static_cast<GLsizeiptr>(max_draws_) * sizeof(SectionOriginGPU);
 
     for (uint32_t i = 0; i < kInFlight; ++i) {
         gl::glCreateBuffers(1, &indirect_buf_[i]);
@@ -371,6 +401,7 @@ bool WorldRenderer::init(uint32_t win_w, uint32_t win_h, float render_scale, uin
             static_cast<GLsizeiptr>(quad_pool_.capacity()) * sizeof(PackedQuad),
             nullptr,
             GL_DYNAMIC_STORAGE_BIT);
+        gl::glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, quad_ssbo_);
     }
 
     gl::glGenQueries(1, &gpu_query_);
@@ -444,6 +475,7 @@ void WorldRenderer::upload_static_world(const std::vector<PackedQuad>& quads, co
     const size_t bytes = std::max<size_t>(1, gpu_quads.size()) * sizeof(PackedQuad);
     const void* data = gpu_quads.empty() ? nullptr : static_cast<const void*>(gpu_quads.data());
     gl::glNamedBufferStorage(quad_ssbo_, static_cast<GLsizeiptr>(bytes), data, 0);
+    gl::glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, quad_ssbo_);
 }
 
 void WorldRenderer::link_neighbors(uint32_t slot) {
@@ -796,115 +828,55 @@ RenderFrameMetrics WorldRenderer::begin_world_pass(const Vec3& eye, const Mat4& 
         }
     }
 
-    const uint32_t op_vis = std::min<uint32_t>(
-        static_cast<uint32_t>(visible_keys_.size()),
-        std::min<uint32_t>(max_sections_, kMaxUboOrigins));
+    const uint32_t op_vis = std::min<uint32_t>(static_cast<uint32_t>(visible_keys_.size()), max_sections_);
     const uint32_t tr_vis = streaming_pool_
         ? std::min<uint32_t>(static_cast<uint32_t>(translucent_keys_.size()), max_sections_)
         : 0u;
 
+    auto emit_buckets = [&](const SectionRecord& s, const FaceBuckets& b,
+                            DrawElementsIndirectCommand* cmds, SectionOriginGPU* origs,
+                            uint32_t& draw_count, uint32_t draw_cap) -> bool {
+        if (draw_count + 6u > draw_cap) return false;
+        const float ox = static_cast<float>(s.origin_x);
+        const float oy = static_cast<float>(s.origin_y);
+        const float oz = static_cast<float>(s.origin_z);
+        const bool face_vis[6] = {
+            eye.x > static_cast<float>(b.plane[0]),
+            eye.x < static_cast<float>(b.plane[1]),
+            eye.y > static_cast<float>(b.plane[2]),
+            eye.y < static_cast<float>(b.plane[3]),
+            eye.z > static_cast<float>(b.plane[4]),
+            eye.z < static_cast<float>(b.plane[5])
+        };
+        for (uint32_t f = 0; f < 6u; ++f) {
+            const uint32_t cnt = b.count[f];
+            if (cnt == 0u || !face_vis[f]) continue;
+            cmds[draw_count] = {cnt * 6u, 1u, 0u, 0, b.first[f]};
+            origs[draw_count] = {ox + kFaceOffX[f], oy + kFaceOffY[f], oz + kFaceOffZ[f], kFaceAxisShifts[f]};
+            ++draw_count;
+        }
+        return true;
+    };
+
     if (op_vis > 0u || tr_vis > 0u) {
         gl::glBindVertexArray(vao_);
-        gl::glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, quad_ssbo_);
 
         if (op_vis > 0u) {
-            sec_face_masks_.assign(op_vis, 0u);
-            uint32_t face_counts[6]{};
-            uint32_t cmd_total = 0u;
+            DrawElementsIndirectCommand* cmds = indirect_ptr_[slot];
+            SectionOriginGPU* origs = origin_ptr_[slot];
+            uint32_t op_draw_count = 0u;
             for (uint32_t i = 0; i < op_vis; ++i) {
                 const SectionRecord& s = sections_[static_cast<uint32_t>(visible_keys_[i] & 0xFFFFFFFFu)];
-                const FaceBuckets& b = s.op_buckets;
-                const bool face_vis[6] = {
-                    eye.x > static_cast<float>(b.plane[0]),
-                    eye.x < static_cast<float>(b.plane[1]),
-                    eye.y > static_cast<float>(b.plane[2]),
-                    eye.y < static_cast<float>(b.plane[3]),
-                    eye.z > static_cast<float>(b.plane[4]),
-                    eye.z < static_cast<float>(b.plane[5])
-                };
-                uint8_t mask = 0u;
-                for (uint32_t f = 0; f < 6u; ++f) {
-                    if (b.count[f] > 0u && face_vis[f] && cmd_total < max_draws_) {
-                        mask |= static_cast<uint8_t>(1u << f);
-                        ++face_counts[f];
-                        ++cmd_total;
-                    }
-                }
-                sec_face_masks_[i] = mask;
+                if (!emit_buckets(s, s.op_buckets, cmds, origs, op_draw_count, max_draws_)) break;
             }
-
-            if (cmd_total > 0u) {
-                uint32_t cmd_base[6]{};
-                uint32_t cmd_write[6]{};
-                uint32_t orig_base[6]{};
-                uint32_t orig_write[6]{};
-                uint32_t cur_cmd = 0u;
-                uint32_t cur_orig = 0u;
-                for (uint32_t f = 0; f < 6u; ++f) {
-                    cmd_base[f] = cur_cmd;
-                    cmd_write[f] = cur_cmd;
-                    cur_cmd += face_counts[f];
-                    if (face_counts[f] > 0u) {
-                        cur_orig = (cur_orig + kUboAlignVec4 - 1u) & ~(kUboAlignVec4 - 1u);
-                        orig_base[f] = cur_orig;
-                        orig_write[f] = cur_orig;
-                        cur_orig += face_counts[f];
-                    }
-                }
-
-                DrawElementsIndirectCommand* cmds = indirect_ptr_[slot];
-                SectionOriginGPU* origs = origin_ptr_[slot];
-                for (uint32_t i = 0; i < op_vis; ++i) {
-                    const uint8_t mask = sec_face_masks_[i];
-                    if (mask == 0u) continue;
-                    const SectionRecord& s = sections_[static_cast<uint32_t>(visible_keys_[i] & 0xFFFFFFFFu)];
-                    const FaceBuckets& b = s.op_buckets;
-                    const float ox = static_cast<float>(s.origin_x);
-                    const float oy = static_cast<float>(s.origin_y);
-                    const float oz = static_cast<float>(s.origin_z);
-                    for (uint32_t f = 0; f < 6u; ++f) {
-                        if ((mask & (1u << f)) == 0u) continue;
-                        const uint32_t ci = cmd_write[f]++;
-                        const uint32_t oi = orig_write[f]++;
-                        cmds[ci] = {b.count[f] * 6u, 1u, 0u, 0, b.first[f]};
-                        origs[oi] = {ox, oy, oz, 0u};
-                    }
-                }
-
-                const float fwd_x = view_proj.m[3];
-                const float fwd_y = view_proj.m[7];
-                const float fwd_z = view_proj.m[11];
-                const float face_score[6] = {-fwd_x, fwd_x, -fwd_y, fwd_y, -fwd_z, fwd_z};
-                uint32_t face_order[6] = {0u, 1u, 2u, 3u, 4u, 5u};
-                std::sort(face_order, face_order + 6, [&](uint32_t a, uint32_t b) {
-                    return face_score[a] > face_score[b];
-                });
-
+            if (op_draw_count > 0u) {
+                gl::glUseProgram(program_);
+                gl::glUniformMatrix4fv(u_view_proj_loc_, 1, GL_FALSE, view_proj.m);
+                gl::glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, origin_buf_[slot]);
                 gl::glBindBuffer(GL_DRAW_INDIRECT_BUFFER, indirect_buf_[slot]);
-                for (uint32_t k = 0; k < 6u; ++k) {
-                    const uint32_t f = face_order[k];
-                    const uint32_t fcnt = face_counts[f];
-                    if (fcnt == 0u) continue;
-                    Mat4 vp_f = view_proj;
-                    if (f == 0u) {
-                        for (int r = 0; r < 4; ++r) vp_f.m[12 + r] += vp_f.m[0 + r];
-                    } else if (f == 2u) {
-                        for (int r = 0; r < 4; ++r) vp_f.m[12 + r] += vp_f.m[4 + r];
-                    } else if (f == 4u) {
-                        for (int r = 0; r < 4; ++r) vp_f.m[12 + r] += vp_f.m[8 + r];
-                    }
-                    gl::glUseProgram(face_programs_[f]);
-                    gl::glUniformMatrix4fv(face_u_vp_loc_[f], 1, GL_FALSE, vp_f.m);
-                    gl::glBindBufferRange(
-                        GL_UNIFORM_BUFFER, 1, origin_buf_[slot],
-                        static_cast<GLintptr>(orig_base[f]) * static_cast<GLintptr>(sizeof(SectionOriginGPU)),
-                        static_cast<GLsizeiptr>(fcnt) * static_cast<GLsizeiptr>(sizeof(SectionOriginGPU)));
-                    gl::glMultiDrawElementsIndirect(
-                        GL_TRIANGLES, GL_UNSIGNED_SHORT,
-                        reinterpret_cast<const void*>(static_cast<uintptr_t>(cmd_base[f]) * sizeof(DrawElementsIndirectCommand)),
-                        static_cast<GLsizei>(fcnt), 0);
-                    ++out.draw_calls;
-                }
+                gl::glMultiDrawElementsIndirect(GL_TRIANGLES, GL_UNSIGNED_SHORT, nullptr,
+                                                 static_cast<GLsizei>(op_draw_count), 0);
+                ++out.draw_calls;
             }
         }
 
@@ -913,27 +885,8 @@ RenderFrameMetrics WorldRenderer::begin_world_pass(const Vec3& eye, const Mat4& 
             SectionOriginGPU* torigs = tr_origin_ptr_[slot];
             uint32_t tr_draw_count = 0u;
             for (uint32_t i = 0; i < tr_vis; ++i) {
-                if (tr_draw_count + 6u > max_tr_draws_) break;
                 const SectionRecord& s = sections_[static_cast<uint32_t>(translucent_keys_[i] & 0xFFFFFFFFu)];
-                const FaceBuckets& b = s.tr_buckets;
-                const float ox = static_cast<float>(s.origin_x);
-                const float oy = static_cast<float>(s.origin_y);
-                const float oz = static_cast<float>(s.origin_z);
-                const bool face_vis[6] = {
-                    eye.x > static_cast<float>(b.plane[0]),
-                    eye.x < static_cast<float>(b.plane[1]),
-                    eye.y > static_cast<float>(b.plane[2]),
-                    eye.y < static_cast<float>(b.plane[3]),
-                    eye.z > static_cast<float>(b.plane[4]),
-                    eye.z < static_cast<float>(b.plane[5])
-                };
-                for (uint32_t f = 0; f < 6u; ++f) {
-                    const uint32_t cnt = b.count[f];
-                    if (cnt == 0u || !face_vis[f]) continue;
-                    tcmds[tr_draw_count] = {cnt * 6u, 1u, 0u, 0, b.first[f]};
-                    torigs[tr_draw_count] = {ox + kFaceOffX[f], oy + kFaceOffY[f], oz + kFaceOffZ[f], kFaceAxisMask[f]};
-                    ++tr_draw_count;
-                }
+                if (!emit_buckets(s, s.tr_buckets, tcmds, torigs, tr_draw_count, max_tr_draws_)) break;
             }
             if (tr_draw_count > 0u) {
                 gl::glEnable(GL_BLEND);
@@ -941,9 +894,7 @@ RenderFrameMetrics WorldRenderer::begin_world_pass(const Vec3& eye, const Mat4& 
                 gl::glDepthMask(GL_FALSE);
                 gl::glUseProgram(translucent_program_);
                 gl::glUniformMatrix4fv(tr_u_vp_loc_, 1, GL_FALSE, view_proj.m);
-                gl::glBindBufferRange(
-                    GL_UNIFORM_BUFFER, 1, tr_origin_buf_[slot], 0,
-                    static_cast<GLsizeiptr>(tr_draw_count) * static_cast<GLsizeiptr>(sizeof(SectionOriginGPU)));
+                gl::glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, tr_origin_buf_[slot]);
                 gl::glBindBuffer(GL_DRAW_INDIRECT_BUFFER, tr_indirect_buf_[slot]);
                 gl::glMultiDrawElementsIndirect(GL_TRIANGLES, GL_UNSIGNED_SHORT, nullptr,
                                                  static_cast<GLsizei>(tr_draw_count), 0);
@@ -959,18 +910,21 @@ RenderFrameMetrics WorldRenderer::begin_world_pass(const Vec3& eye, const Mat4& 
 }
 
 void WorldRenderer::end_world_pass(RenderFrameMetrics& metrics, uint64_t t_start) {
-    if (fbo_ != 0) {
+    if (fbo_ != 0 && color_tex_ != 0 && blit_program_ != 0) {
         const GLenum depth_att = GL_DEPTH_ATTACHMENT;
         gl::glInvalidateNamedFramebufferData(fbo_, 1, &depth_att);
-        gl::glBlitNamedFramebuffer(
-            fbo_, 0,
-            0, 0, static_cast<GLint>(fbo_w_), static_cast<GLint>(fbo_h_),
-            0, 0, static_cast<GLint>(win_w_), static_cast<GLint>(win_h_),
-            GL_COLOR_BUFFER_BIT, GL_NEAREST);
-        const GLenum color_att = GL_COLOR_ATTACHMENT0;
-        gl::glInvalidateNamedFramebufferData(fbo_, 1, &color_att);
         gl::glBindFramebuffer(GL_FRAMEBUFFER, 0);
         gl::glViewport(0, 0, static_cast<GLsizei>(win_w_), static_cast<GLsizei>(win_h_));
+        gl::glDisable(GL_DEPTH_TEST);
+        gl::glDisable(GL_CULL_FACE);
+        gl::glUseProgram(blit_program_);
+        gl::glBindVertexArray(vao_);
+        gl::glBindTextureUnit(0, color_tex_);
+        gl::glDrawArraysInstanced(GL_TRIANGLES, 0, 3, 1);
+        const GLenum color_att = GL_COLOR_ATTACHMENT0;
+        gl::glInvalidateNamedFramebufferData(fbo_, 1, &color_att);
+        gl::glEnable(GL_CULL_FACE);
+        gl::glEnable(GL_DEPTH_TEST);
     } else {
         const GLenum def_depth = GL_DEPTH;
         gl::glInvalidateNamedFramebufferData(0, 1, &def_depth);
@@ -1040,10 +994,9 @@ void WorldRenderer::destroy() {
     if (quad_ssbo_) { gl::glDeleteBuffers(1, &quad_ssbo_); quad_ssbo_ = 0; }
     if (ebo_) { gl::glDeleteBuffers(1, &ebo_); ebo_ = 0; }
     if (vao_) { gl::glDeleteVertexArrays(1, &vao_); vao_ = 0; }
+    if (blit_program_) { gl::glDeleteProgram(blit_program_); blit_program_ = 0; }
     if (translucent_program_) { gl::glDeleteProgram(translucent_program_); translucent_program_ = 0; }
-    for (uint32_t f = 0; f < 6u; ++f) {
-        if (face_programs_[f]) { gl::glDeleteProgram(face_programs_[f]); face_programs_[f] = 0; }
-    }
+    if (program_) { gl::glDeleteProgram(program_); program_ = 0; }
 }
 
 }  // namespace ss

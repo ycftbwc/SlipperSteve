@@ -48,9 +48,9 @@ jobs:
             -DCMAKE_C_COMPILER=clang \
             -DCMAKE_CXX_COMPILER=clang++ \
             -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_C_FLAGS_RELEASE="-O3 -march=goldmont-plus -mtune=goldmont-plus -flto=thin -fno-plt -fomit-frame-pointer -DNDEBUG" \
-            -DCMAKE_CXX_FLAGS_RELEASE="-O3 -march=goldmont-plus -mtune=goldmont-plus -flto=thin -fno-plt -fomit-frame-pointer -DNDEBUG" \
-            -DCMAKE_EXE_LINKER_FLAGS="-fuse-ld=lld -flto=thin -Wl,--as-needed -Wl,--strip-all"
+            -DCMAKE_C_FLAGS_RELEASE="-O3 -march=goldmont-plus -mtune=goldmont-plus -flto=full -fno-plt -fomit-frame-pointer -fno-math-errno -fno-trapping-math -ffunction-sections -fdata-sections -DNDEBUG" \
+            -DCMAKE_CXX_FLAGS_RELEASE="-O3 -march=goldmont-plus -mtune=goldmont-plus -flto=full -fno-plt -fomit-frame-pointer -fno-math-errno -fno-trapping-math -ffunction-sections -fdata-sections -DNDEBUG" \
+            -DCMAKE_EXE_LINKER_FLAGS="-fuse-ld=lld -flto=full -Wl,--gc-sections -Wl,--icf=safe -Wl,--as-needed -Wl,--strip-all"
           cmake --build build
           ./build/slippersteve_tests
 

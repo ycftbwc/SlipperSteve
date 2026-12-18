@@ -118,10 +118,8 @@ constexpr uint8_t kFont8x8[95][8] = {
 
 const char* kHudVS = R"GLSL(#version 460 core
 struct HudQuad {
-    float x, y, w, h;
-    float u0, v0, u1, v1;
-    uint rgba;
-    uint mode;
+    vec4 rect;
+    uvec4 data;
 };
 layout(std430, binding = 2) readonly buffer HudBuffer {
     HudQuad quads[];
@@ -139,12 +137,12 @@ const vec2 kCorners[6] = vec2[6](
 void main() {
     HudQuad q = quads[gl_InstanceID];
     vec2 c = kCorners[gl_VertexID];
-    vec2 px = vec2(q.x + c.x * q.w, q.y + c.y * q.h);
+    vec2 px = q.rect.xy + c * q.rect.zw;
     vec2 ndc = px * uScreen + vec2(-1.0, 1.0);
     gl_Position = vec4(ndc, 0.0, 1.0);
-    vUV = mix(vec2(q.u0, q.v0), vec2(q.u1, q.v1), c);
-    vColor = unpackUnorm4x8(q.rgba);
-    vMode = q.mode;
+    vUV = mix(unpackUnorm2x16(q.data.x), unpackUnorm2x16(q.data.y), c);
+    vColor = unpackUnorm4x8(q.data.z);
+    vMode = q.data.w;
 }
 )GLSL";
 
@@ -256,16 +254,22 @@ void HudRenderer::upload_item_atlas(const uint8_t* rgba512x256) {
     gl::glTextureSubImage2D(item_tex_, 0, 0, 0, 512, 256, GL_RGBA, GL_UNSIGNED_BYTE, rgba512x256);
 }
 
+inline uint32_t pack_unorm2x16(float a, float b) {
+    const uint32_t ua = static_cast<uint32_t>(std::clamp(a, 0.0f, 1.0f) * 65535.0f + 0.5f);
+    const uint32_t ub = static_cast<uint32_t>(std::clamp(b, 0.0f, 1.0f) * 65535.0f + 0.5f);
+    return (ua & 0xFFFFu) | ((ub & 0xFFFFu) << 16u);
+}
+
 void HudRenderer::push_rect(float x, float y, float w, float h, uint32_t rgba) {
     if (quads_.size() >= kMaxQuads) return;
-    quads_.push_back({x, y, w, h, 0.0f, 0.0f, 1.0f, 1.0f, rgba, 0u});
+    quads_.push_back({x, y, w, h, 0u, 0u, rgba, 0u});
 }
 
 void HudRenderer::push_textured_rect(
     float x, float y, float w, float h,
     float u0, float v0, float u1, float v1, uint32_t rgba) {
     if (quads_.size() >= kMaxQuads) return;
-    quads_.push_back({x, y, w, h, u0, v0, u1, v1, rgba, 2u});
+    quads_.push_back({x, y, w, h, pack_unorm2x16(u0, v0), pack_unorm2x16(u1, v1), rgba, 2u});
 }
 
 void HudRenderer::push_text(float x, float y, float scale, uint32_t rgba, std::string_view text) {
@@ -287,7 +291,7 @@ void HudRenderer::push_text(float x, float y, float scale, uint32_t rgba, std::s
             const float v0 = (row * 8.0f) / 64.0f;
             const float u1 = u0 + (8.0f / 128.0f);
             const float v1 = v0 + (8.0f / 64.0f);
-            quads_.push_back({cx, y, adv, adv, u0, v0, u1, v1, rgba, 1u});
+            quads_.push_back({cx, y, adv, adv, pack_unorm2x16(u0, v0), pack_unorm2x16(u1, v1), rgba, 1u});
         }
         cx += adv;
     }
