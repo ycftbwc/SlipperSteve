@@ -550,7 +550,7 @@ RaycastResult GameSession::perform_right_click(
         const double reach = (gamemode == 1) ? 5.0 : 4.5;
         RaycastResult bhit{};
         if (held.id == 325) {
-            if (raycast_world_block(eye, dir, reach, world, bhit, true)) {
+            if (raycast_world_block_d(ex, ey, ez, dir.x, dir.y, dir.z, reach, world, bhit, true)) {
                 const uint16_t st = world.get_block_state(bhit.bx, bhit.by, bhit.bz);
                 const uint16_t lbid = st >> 4;
                 if ((lbid == 8 || lbid == 9 || lbid == 10 || lbid == 11) && (st & 0xFu) == 0u) {
@@ -566,7 +566,7 @@ RaycastResult GameSession::perform_right_click(
                 }
             }
         } else if (held.id == 326 || held.id == 327) {
-            if (raycast_world_block(eye, dir, reach, world, bhit, false)) {
+            if (raycast_world_block_d(ex, ey, ez, dir.x, dir.y, dir.z, reach, world, bhit, false)) {
                 int tx = bhit.bx, ty = bhit.by, tz = bhit.bz;
                 compute_placement_target(bhit, world, tx, ty, tz);
                 if (ty >= 0 && ty < 256 && is_replaceable_block(world.get_block_state(tx, ty, tz))) {

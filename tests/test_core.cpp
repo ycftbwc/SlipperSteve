@@ -1031,6 +1031,7 @@ void test_entities_and_combat() {
 
     // 1. Entity at 3.1..4.5 blocks turns block behind it into MISS (no digging wall behind opponent)
     mgr.clear();
+    SS_CHECK(pillar_w.set_block_state(0, 65, 2, 0));
     SS_CHECK(pillar_w.set_block_state(0, 65, 4, 1 << 4));
     auto spawn_player_at = [&](int32_t peid, int32_t sx, int32_t sy, int32_t sz) {
         ss::ByteWriter sp2;
