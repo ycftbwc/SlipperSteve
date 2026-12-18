@@ -16,6 +16,7 @@
 #include "xdg-shell-client-protocol.h"
 
 #include <algorithm>
+#include <climits>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -468,6 +469,12 @@ bool WaylandWindow::create(const Config& cfg) {
         }
     }
 
+    if (wl_region* opaque = wl_compositor_create_region(compositor_)) {
+        wl_region_add(opaque, 0, 0, INT32_MAX, INT32_MAX);
+        wl_surface_set_opaque_region(surface_, opaque);
+        wl_region_destroy(opaque);
+    }
+
     wl_surface_commit(surface_);
     while (!configured_ && !should_close_) {
         if (wl_display_dispatch(display_) < 0) {
@@ -511,12 +518,34 @@ bool WaylandWindow::create(const Config& cfg) {
         EGL_DEPTH_SIZE, 24,
         EGL_NONE
     };
-    EGLConfig egl_cfg = nullptr;
+    EGLConfig cfgs[128]{};
     EGLint num_cfgs = 0;
-    if (!eglChooseConfig(egl_display_, cfg_attrs, &egl_cfg, 1, &num_cfgs) || num_cfgs < 1) {
+    if (!eglChooseConfig(egl_display_, cfg_attrs, cfgs, 128, &num_cfgs) || num_cfgs < 1) {
         std::fprintf(stderr, "eglChooseConfig failed\n");
         return false;
     }
+    EGLConfig egl_cfg = nullptr;
+    EGLConfig fallback_cfg = nullptr;
+    for (EGLint i = 0; i < num_cfgs; ++i) {
+        EGLint r = 0, g = 0, b = 0, a = 0, d = 0, s = 0, samples = 0;
+        eglGetConfigAttrib(egl_display_, cfgs[i], EGL_RED_SIZE, &r);
+        eglGetConfigAttrib(egl_display_, cfgs[i], EGL_GREEN_SIZE, &g);
+        eglGetConfigAttrib(egl_display_, cfgs[i], EGL_BLUE_SIZE, &b);
+        eglGetConfigAttrib(egl_display_, cfgs[i], EGL_ALPHA_SIZE, &a);
+        eglGetConfigAttrib(egl_display_, cfgs[i], EGL_DEPTH_SIZE, &d);
+        eglGetConfigAttrib(egl_display_, cfgs[i], EGL_STENCIL_SIZE, &s);
+        eglGetConfigAttrib(egl_display_, cfgs[i], EGL_SAMPLES, &samples);
+        if (r == 8 && g == 8 && b == 8 && a == 0 && samples == 0) {
+            if (d == 24 && s == 0) {
+                egl_cfg = cfgs[i];
+                break;
+            }
+            if (d >= 24 && !fallback_cfg) {
+                fallback_cfg = cfgs[i];
+            }
+        }
+    }
+    if (!egl_cfg) egl_cfg = fallback_cfg ? fallback_cfg : cfgs[0];
 
     const char* egl_exts = eglQueryString(egl_display_, EGL_EXTENSIONS);
     auto try_create_ctx = [&](bool want_prio, bool want_noerr) -> EGLContext {
@@ -545,6 +574,7 @@ bool WaylandWindow::create(const Config& cfg) {
     };
 
     egl_context_ = try_create_ctx(true, true);
+    if (!egl_context_) egl_context_ = try_create_ctx(false, true);
     if (!egl_context_) egl_context_ = try_create_ctx(true, false);
     if (!egl_context_) egl_context_ = try_create_ctx(false, false);
     if (!egl_context_) {
@@ -558,6 +588,7 @@ bool WaylandWindow::create(const Config& cfg) {
         std::fprintf(stderr, "eglCreateWindowSurface failed: 0x%x\n", eglGetError());
         return false;
     }
+    eglSurfaceAttrib(egl_display_, egl_surface_, EGL_SWAP_BEHAVIOR, EGL_BUFFER_DESTROYED);
 
     if (!eglMakeCurrent(egl_display_, egl_surface_, egl_surface_, egl_context_)) {
         std::fprintf(stderr, "eglMakeCurrent failed: 0x%x\n", eglGetError());
