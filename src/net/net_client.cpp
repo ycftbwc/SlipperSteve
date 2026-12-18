@@ -177,11 +177,11 @@ void configure_low_latency_socket(int fd, int family) {
     setsockopt(fd, SOL_SOCKET, SO_PRIORITY, &prio, sizeof(prio));
 #endif
 #ifdef SO_BUSY_POLL
-    int busy_us = 50;
+    int busy_us = 200;
     setsockopt(fd, SOL_SOCKET, SO_BUSY_POLL, &busy_us, sizeof(busy_us));
 #endif
 #ifdef TCP_NOTSENT_LOWAT
-    int lowat = 16384;
+    int lowat = 4096;
     setsockopt(fd, IPPROTO_TCP, TCP_NOTSENT_LOWAT, &lowat, sizeof(lowat));
 #endif
 #ifdef TCP_THIN_LINEAR_TIMEOUTS

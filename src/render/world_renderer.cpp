@@ -584,6 +584,22 @@ void WorldRenderer::wait_next_frame_slot() {
     }
 }
 
+void WorldRenderer::wait_next_frame_slot(void (*on_wait_slice)(void*), void* ctx) {
+    const uint32_t slot = frame_index_ % kInFlight;
+    if (!fences_[slot]) return;
+    if (!on_wait_slice) {
+        wait_next_frame_slot();
+        return;
+    }
+    GLenum res = gl::glClientWaitSync(fences_[slot], GL_SYNC_FLUSH_COMMANDS_BIT, 200000ULL);
+    for (int i = 0; i < 5000 && res == GL_TIMEOUT_EXPIRED; ++i) {
+        on_wait_slice(ctx);
+        res = gl::glClientWaitSync(fences_[slot], 0u, 200000ULL);
+    }
+    gl::glDeleteSync(fences_[slot]);
+    fences_[slot] = nullptr;
+}
+
 RenderFrameMetrics WorldRenderer::begin_world_pass(const Vec3& eye, const Mat4& view_proj, bool occlusion_culling, uint64_t* out_t_start) {
     const uint64_t t_start = now_ns();
     if (out_t_start) *out_t_start = t_start;

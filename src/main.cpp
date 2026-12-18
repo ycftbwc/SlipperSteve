@@ -485,7 +485,22 @@ int main(int argc, char** argv) {
         t_prev = t_frame_start;
 
         // Wait on ring-slot N-2 BEFORE polling input so input->packet->photon is freshest
-        renderer.wait_next_frame_slot();
+        if (online_mode) {
+            struct WaitSliceCtx {
+                ss::GameSession* session;
+                const ss::Config* cfg;
+            } wctx{&session, &cfg};
+            renderer.wait_next_frame_slot(
+                [](void* p) {
+                    auto* c = static_cast<WaitSliceCtx*>(p);
+                    if (c->session->has_incoming()) {
+                        c->session->drain_rx_only(ss::now_ns(), *c->cfg);
+                    }
+                },
+                &wctx);
+        } else {
+            renderer.wait_next_frame_slot();
+        }
         window.poll_events();
         const uint64_t t_input_now = ss::now_ns();
         renderer.resize(window.width(), window.height());

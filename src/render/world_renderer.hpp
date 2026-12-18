@@ -61,6 +61,7 @@ public:
     void clear_sections();
 
     void wait_next_frame_slot();
+    void wait_next_frame_slot(void (*on_wait_slice)(void*), void* ctx);
     uint32_t current_slot() const { return frame_index_ % kInFlight; }
     RenderFrameMetrics begin_world_pass(const Vec3& eye, const Mat4& view_proj, bool occlusion_culling = true, uint64_t* out_t_start = nullptr);
     bool end_world_pass(RenderFrameMetrics& metrics, uint64_t t_start, bool keep_2d_state = false);
