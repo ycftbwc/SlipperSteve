@@ -121,7 +121,7 @@ inline EntityBoxGPU make_box(
         to_u8(r * inv + 1.00f * hf),
         to_u8(g * inv + 0.16f * hf),
         to_u8(b * inv + 0.16f * hf),
-        smooth ? 255u : 0u
+        static_cast<uint8_t>(smooth ? 255u : 0u)
     };
 }
 
