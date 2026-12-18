@@ -2,7 +2,7 @@
 
 Last updated: 2026-12-18  
 Repository: https://github.com/ycftbwc/SlipperSteve  
-Current Milestone: **Deep Latency, Hitbox & Physics Parity for Best Hit-Reg** (`d1760aa`, CI `50247075306`)
+Current Milestone: **Ultra-Low Network Latency Push** (`f945504`, CI `50279348413`)
 
 ---
 
@@ -263,6 +263,37 @@ Current Milestone: **Deep Latency, Hitbox & Physics Parity for Best Hit-Reg** (`
   - Mock E2E (`tools/mock_server_189.py`): `--auto-combat` PASS (**1512.4 FPS avg**, `457.8` 1% low, `p50=0.638 ms`, `gpu=0.540 ms`, `setbacks=0`); `--auto-menu-test` PASS (**1201.0 FPS avg**, `p50=0.830 ms`, `gpu=0.388 ms`, `setbacks=0`); `--auto-walk 1.5` PASS (**1144.3 FPS avg**, `p50=0.864 ms`, `gpu=0.570 ms`, `setbacks=0`).
   - Live `play.pika-network.net:25565`: `state=3`, `entities=28`, `setbacks=0`, **1838.6 FPS avg**, `p50=0.496 ms`, `gpu=0.018 ms`, `launch=97.22 ms`, `48.05 MiB` RSS.
   - Menu check (`--chunks=4 --render-scale=0.8 --fov=90 --hit-delay-fix --always-sprint --sens=0.8 --fullscreen --menu`): `rc=0`, **1027.4 FPS avg**, `launch=111.75 ms`, `46.43 MiB` RSS.
+
+### Ultra-Low Network Latency Push (`46aa535` -> `f945504`, Net Rounds 1–3, CI `50279348413`, 568,544 B)
+- **Changes (Kept)**:
+  - **Net Round 1 (`e77d054`/`dead948`)**: Direct zero-hop TX from main thread, `SCHED_FIFO` prio 10 + `PR_SET_TIMERSLACK=1` `io_thread`, persistent zlib `InflateCtx`/`DeflateCtx` (`Z_BEST_SPEED`), flat-arena `RxBatch` (`rx_queue_`) eliminating per-packet heap allocations, `SmallBytes`/`SmallByteWriter` (64 B SBO) in `protocol47.hpp`, causal `S32` fast-echo on `io_thread`, persistent DNS cache (`~/.cache/slippersteve/dns_cache.txt`) + Happy Eyeballs parallel IP race (`connect_parallel_candidates`), `IP_TOS=0xB8` (DSCP EF for `sch_cake` Voice tin), `SO_BUSY_POLL`, `TCP_NOTSENT_LOWAT`, `TCP_THIN_LINEAR_TIMEOUTS`/`TCP_THIN_DUPACK`, `TCP_USER_TIMEOUT=15000`, `TCP_INFO` `rtt_us`/`min_rtt_us`.
+  - **Net Round 2 (`55eb91b`)**: Zero-`memset` uninitialized slab `PacketFramer` (`make_unique_for_overwrite` replacing 64 KiB/recv vector zero-fill) + stack `encode_small_uncompressed` + direct stack `send()` fast path (`send_small_or_enqueue_locked`); ignored Play packet early drop (`is_handled_play_packet`) and causal-aware `S32` bypass (`is_causal_play_packet`, allowing fast-echo past sound/particle/time/scoreboard/chat/animation packets while keeping physics/entity/block/health/inventory/spectator causality strict); lock-free `tx_pending_` + lock-free `net_state()`/`net_tcp_rtt_ms()`; `flush_tx_batch_now()` HoL flush before `S21`/`S26` chunk parsing & `on_world_reset_`; `AI_ADDRCONFIG` + best-effort `TCP_CONGESTION="bbr"`; smart `TCP_QUICKACK` re-arming + skipping redundant `recv()->EAGAIN`; early parallel `session.start(cfg)` in `main.cpp` before asset/GL init; post-swap RX drain; lowered `ChunkMesherPool` worker priority (`nice +10`, `SCHED_BATCH`).
+  - **Net Round 3A (`e9cefe0`) & 3B1 (`09a7e01`)**: Single-IP `TCP_FASTOPEN_CONNECT` (with `EINPROGRESS` TX handling + stale cached DNS eviction on Login failure); stack-allocated `ItemStack::encode_wire_into`; immediate `flush_tx_batch_now()` after `C06` in `kS_PlayerPosLook`; `main_thread` `PR_SET_TIMERSLACK=1` + `nice -5`; `--menu` async `NetClient::prewarm_dns`; `SO_BUSY_POLL=200` + `TCP_NOTSENT_LOWAT=4096`; `200 µs` GPU fence-wait RX slicing (`WorldRenderer::wait_next_frame_slot(on_wait_slice, ctx)`).
+- **Reverted During Profiling**:
+  - **Probe 3B2 (`7529e03`, reverted `f945504`)**: Pinning `io_thread` (`SCHED_FIFO` prio 10) to the NIC IRQ CPU (CPU 0) contended with `enp1s0` IRQ 130 / `ksoftirqd/0` and degraded VSync `S00` p99 (`159.8 -> 233.9 µs`), `S32` p99 (`141.4 -> 227.2 µs`), and Uncapped `tick_jitter` (`179.4/2502.6 -> 281.1/8509.2 µs`).
+- **Measured 3-Round Interleaved Latency (`base_46aa535` -> `net1_dead948` -> `final_f945504`, `CLOCK_MONOTONIC_RAW`, zlib `thr=256`, median `p50 / p99` µs)**:
+  - **Uncapped (default PvP mode)**:
+    - `S00 -> C00` KeepAlive: `101.8 / 222.3` -> **`97.0 / 184.8 µs`** (`-16.9%` p99)
+    - `S32 -> C0F` Standalone: `545.4 / 843.2` -> **`91.9 / 178.1 µs`** (**5.93× faster p50, 4.73× faster p99**)
+    - `S32_nc -> C0F` (after `[S29, S2A, S03, S3C]` burst): `551.4 / 818.7` (`net1`: `496.6 / 1567.5`) -> **`93.7 / 274.5 µs`** (**5.88× faster p50 vs base, 5.30× vs net1**)
+    - `S32_c -> C0F` (after causal `S15`): `550.9 / 1352.7` -> **`540.3 / 1010.1 µs`** (`-25.3%` p99)
+    - `S08 -> C06` PosLook: `458.1` -> **`338.0 µs`** (`-26.2%` p50)
+    - `S08+S26 -> C06` (bundled w/ 8 chunk sections): `684.5 / 1157.3` -> **`553.1 / 1112.6 µs`** (`-19.2%` p50)
+  - **`--vsync` (`76.94 Hz`)**:
+    - `Startup-to-Play`: `85.40 ms` -> **`76.12 ms`** (`-10.9%`)
+    - `S00 -> C00` KeepAlive: `67.7` -> **`60.0 µs`** (`-11.4%`)
+    - `S32 -> C0F` Standalone: `8969.7 / 9229.4` -> **`56.7 / 152.5 µs`** (**158.2× faster p50!**)
+    - `S32_nc -> C0F` (after `[S29, S2A, S03, S3C]` burst): `8975.0 / 9120.4` (`net1`: `8967.2 / 9280.7`) -> **`60.3 / 170.1 µs`** (**148.8× faster p50!**)
+    - `tick_jitter p99`: `19460.2` -> **`10884.3 µs`** (`-44.1%`)
+- **Final Verification (`f945504`, `568,544` B)**:
+  - **CI (`test-asan` + `build-release`)**: All 11 test suites passed (including `encode_small_uncompressed`, `prepare_rx` >128 KiB growth, and `ItemStack::encode_wire_into` parity); `ldd` clean (`BAD_SONAME=0`); `AVX_COUNT=0`.
+  - **Mock E2E**: `--auto-combat` PASS (`1525.9 FPS`, `setbacks=0`); `--auto-menu-test` PASS (`2174.4 FPS`, `setbacks=0`); `--auto-walk 1.5` PASS (`1614.6 FPS`, `setbacks=0`).
+  - **Live Servers**:
+    - `play.pika-network.net:25565`: `state=3`, `rtt=24313us min=22502us`, `entities=28`, `setbacks=0`, **2808.3 FPS avg**, `launch=82.62 ms`, `50.71 MiB` RSS.
+    - `play.jartexnetwork.com:25565`: `state=3`, `rtt=29922us min=21700us`, `entities=28`, `setbacks=0`, **1869.7 FPS avg**, `launch=99.12 ms`, `51.87 MiB` RSS.
+    - `mc.universocraft.com:25565`: `state=3`, `rtt=172742us min=140301us`, `chunks=49 quads=1451`, **1396.9 FPS avg**, `launch=101.76 ms`, `52.22 MiB` RSS.
+    - `--menu` DNS prewarm: cached all 6 `servers.dat` hosts in `~/.cache/slippersteve/dns_cache.txt` (`1373.7 FPS avg`).
+  - **M1 8-chunk FPS regression check**: **1113.6 FPS avg** (`p50=0.832 ms`, `cpu=0.132 ms`, `gpu=0.502 ms`, zero FPS regression).
 
 ---
 
