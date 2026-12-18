@@ -2,7 +2,7 @@
 
 Last updated: 2026-12-18  
 Repository: https://github.com/ycftbwc/SlipperSteve  
-Current Milestone: **Lobby NPC & Room-Join Interaction Fix** (`dab6334`, CI `50283983660`)
+Current Milestone: **Nametags, Team Colors, Dyed Leather & KitPvP Armor/Kit Visuals** (`a9bc09d`, CI `50292220766`)
 
 ---
 
@@ -305,6 +305,17 @@ Current Milestone: **Lobby NPC & Room-Join Interaction Fix** (`dab6334`, CI `502
   - **CI (`test-asan` + `build-release`)**: Passed all 11 test suites (including Marker ArmorStand bypass, `S0E type=78` Small ArmorStand, legacy invisible ArmorStand vs Player NPC priority, and EnderCrystal raycast); `BAD_SONAME=0`, `AVX_COUNT=0`.
   - **Mock E2E**: `--auto-combat` PASS (`1539.5 FPS`, `setbacks=0`); `--auto-menu-test` PASS (`2244.6 FPS`, `setbacks=0`); `--auto-walk 1.5` PASS (`1762.6 FPS`, `setbacks=0`).
   - **Live `play.pika-network.net:25565`**: `state=3`, `entities=28`, `setbacks=0`, **2346.9 FPS avg**, `launch=79.65 ms`, `51.61 MiB` RSS.
+
+### Nametags, Team Colors, Dyed Leather & KitPvP Armor/Kit Visuals (`a9bc09d`, CI `50292220766`, 580,944 B)
+- **Changes**:
+  - **Persistent Player Nametags & Team Color Extraction (`src/game/hud_state.hpp/.cpp`, `src/game/session.cpp`)**: Added `uuid_cache` preserving UUID -> name and display color across `S38 action=4` (`REMOVE_PLAYER`) and `S07 Respawn` (`HudState::on_respawn()`, cleared only on `S01 JoinGame`); parsed the last active `§`-color code in `S3E` team `prefix` (taking precedence over Spigot's default `col=15`/`-1` byte), plus `S38` JSON/legacy display color fallback and `team_prefix_for()`; refreshed `ent.team_rgba` cleanly in `sync_entity_hud_meta()`.
+  - **Dyed Leather NBT & Enchant Parsing (`src/game/inventory.hpp/.cpp`, `src/game/entities.hpp/.cpp`)**: Parsed `display.color` `TAG_Int` (`leather_color` `0xAARRGGBB`) and non-empty `ench` lists (`enchanted`) on `ItemStack`; stored `equipment_damage[5]`, `equipment_rgba[5]`, and `equipment_enchant_mask` on `Entity` from `S04 EntityEquipment`.
+  - **Per-Slot 3D Armor, Dye, Enchant Glint & Kit Silhouettes (`src/render/entity_renderer.cpp`)**: Rendered distinct boots, leggings, chestplate, helmet, and team waist sash (when wearing non-dyed team armor) with distinct Leather/Chainmail/Iron/Diamond/Gold material colors, dyed leather RGB, 18% enchanted violet tint, and kit weapon silhouettes (sword/axe/bow/rod/potion/gapple/block).
+  - **Team-Colored Nametags & 4-Pip Armor Strip (`src/main.cpp`)**: Colored player nametags (`team_prefix + name`, 3px team bar, luminance-lifted readable text, dyed leather fallback) and added a compact `H C L B` 4-pip armor + enchant-glint indicator under armored players' nametags.
+- **Verification (`a9bc09d`)**:
+  - **CI (`test-asan` + `build-release`)**: Passed all 11 test suites (including `S04` dyed leather + enchant + clear, `S38 ADD+REMOVE` UUID persistence, `S38` JSON color fallback, `S3E` prefix/col precedence, `team_prefix_for()`, and `HudState::on_respawn()` vs `clear()`); `ldd` clean, `AVX_COUNT=0`.
+  - **Mock E2E (`tools/mock_server_189.py`)**: `--auto-combat` PASS (`combat_seq=[('C0A',), ('C02', 200, 1)]`, `setbacks=0`, **1100.6 FPS avg**); `--auto-menu-test` PASS (`menu_clicks=[(1, 11, 0, 1, 0, 355)]`, `respawns=2`, `tab=2 sb_lines=2`, `setbacks=0`, **1206.7 FPS avg**); `--auto-walk 1.5` PASS (`pos_moves=34`, `entity_actions=[3, 4]`, `setbacks=0`, **1142.5 FPS avg**).
+  - **Live `play.pika-network.net:25565`**: `state=3`, `entities=28`, `setbacks=0`, **3729.7 FPS avg**, `launch=200.67 ms`, `54.46 MiB` RSS.
 
 ---
 
