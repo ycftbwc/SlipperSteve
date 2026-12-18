@@ -1312,6 +1312,94 @@ void test_entities_and_combat() {
                  std::abs(mgr.find(309)->height - 2.04f) < 1e-5f);
     }
 
+    // 10. ArmorStand (S0F type=30 / S0E type=78) holograms vs NPCs & EnderCrystal raycast
+    {
+        mgr.clear();
+        // Player NPC behind hologram at z=2.5 (x=0.5, y=64.0, z=2.5)
+        spawn_player_at(400, 16, 64 * 32, 80);
+
+        // S0F type=30 Marker ArmorStand stacked directly in front at z=1.5
+        ss::ByteWriter sm;
+        sm.write_varint(401);
+        sm.write_u8(30);  // ArmorStand
+        sm.write_i32(16); sm.write_i32(64 * 32); sm.write_i32(48);
+        sm.write_i8(0); sm.write_i8(0); sm.write_i8(0);
+        sm.write_i16(0); sm.write_i16(0); sm.write_i16(0);
+        sm.write_u8(0x00); sm.write_i8(0x20);                      // idx=0 invisible
+        sm.write_u8(static_cast<uint8_t>((4u << 5) | 2u));         // idx=2 string CustomName
+        sm.write_string("\xC2\xA7" "aJoin Room");
+        sm.write_u8(3u); sm.write_i8(1);                           // idx=3 CustomNameVisible
+        sm.write_u8(10u); sm.write_i8(0x10);                       // idx=10 Marker flag
+        sm.write_u8(0x7F);
+        SS_CHECK(mgr.handle_packet(0x0F, sm.buf.data(), sm.buf.size()));
+        const ss::Entity* mstand = mgr.find(401);
+        SS_CHECK(mstand && mstand->kind == ss::Entity::Kind::ARMOR_STAND &&
+                 mstand->armor_stand_marker && mstand->half_width == 0.0f &&
+                 mstand->height == 0.0f && mstand->name == "Join Room" &&
+                 mstand->custom_name_visible);
+
+        // Marker ArmorStand must NEVER steal raycast from Player NPC behind it
+        const ss::RaycastResult hit_npc =
+            ss::raycast_combat_d(0.5, 65.0, 0.0, 0.0f, 0.0f, 4.5, 3.0, 1, clear_w, mgr);
+        SS_CHECK(hit_npc.kind == ss::RaycastResult::Kind::ENTITY && hit_npc.entity_id == 400);
+
+        // Legacy invisible non-marker ArmorStand in front at z=1.5 still yields to primary Player NPC behind it
+        ss::ByteWriter unmark;
+        unmark.write_varint(401);
+        unmark.write_u8(10u); unmark.write_i8(0x00);
+        unmark.write_u8(0x7F);
+        SS_CHECK(mgr.handle_packet(0x1C, unmark.buf.data(), unmark.buf.size()));
+        SS_CHECK(!mstand->armor_stand_marker && std::abs(mstand->half_width - 0.25f) < 1e-5f);
+        const ss::RaycastResult hit_npc2 =
+            ss::raycast_combat_d(0.5, 65.0, 0.0, 0.0f, 0.0f, 4.5, 3.0, 1, clear_w, mgr);
+        SS_CHECK(hit_npc2.kind == ss::RaycastResult::Kind::ENTITY && hit_npc2.entity_id == 400);
+
+        // Standalone invisible non-marker ArmorStand remains clickable when no primary entity is hit
+        mgr.entities.erase(400);
+        const ss::RaycastResult hit_invis_stand =
+            ss::raycast_combat_d(0.5, 65.0, 0.0, 0.0f, 0.0f, 4.5, 3.0, 1, clear_w, mgr);
+        SS_CHECK(hit_invis_stand.kind == ss::RaycastResult::Kind::ENTITY && hit_invis_stand.entity_id == 401);
+
+        // S0E type=78 ArmorStand with Small flag (0x01) + CustomName
+        mgr.clear();
+        ss::ByteWriter so;
+        so.write_varint(402);
+        so.write_i8(78);
+        so.write_i32(16); so.write_i32(64 * 32); so.write_i32(64);
+        so.write_i8(0); so.write_i8(0);
+        so.write_i32(0);
+        SS_CHECK(mgr.handle_packet(0x0E, so.buf.data(), so.buf.size()));
+
+        ss::ByteWriter sm_small;
+        sm_small.write_varint(402);
+        sm_small.write_u8(10u); sm_small.write_i8(0x01);
+        sm_small.write_u8(static_cast<uint8_t>((4u << 5) | 2u));
+        sm_small.write_string("\xC2\xA7" "eBedWars NPC");
+        sm_small.write_u8(0x7F);
+        SS_CHECK(mgr.handle_packet(0x1C, sm_small.buf.data(), sm_small.buf.size()));
+        const ss::Entity* s78 = mgr.find(402);
+        SS_CHECK(s78 && s78->kind == ss::Entity::Kind::ARMOR_STAND && s78->armor_stand_small &&
+                 std::abs(s78->half_width - 0.125f) < 1e-5f &&
+                 std::abs(s78->height - 0.9875f) < 1e-5f &&
+                 s78->name == "BedWars NPC");
+        const ss::RaycastResult hit_s78 =
+            ss::raycast_combat_d(0.5, 64.5, 0.0, 0.0f, 0.0f, 4.5, 3.0, 1, clear_w, mgr);
+        SS_CHECK(hit_s78.kind == ss::RaycastResult::Kind::ENTITY && hit_s78.entity_id == 402);
+
+        // S0E type=51 EnderCrystal is clickable
+        mgr.clear();
+        ss::ByteWriter ec;
+        ec.write_varint(403);
+        ec.write_i8(51);
+        ec.write_i32(16); ec.write_i32(64 * 32); ec.write_i32(80);
+        ec.write_i8(0); ec.write_i8(0);
+        ec.write_i32(0);
+        SS_CHECK(mgr.handle_packet(0x0E, ec.buf.data(), ec.buf.size()));
+        const ss::RaycastResult hit_ec =
+            ss::raycast_combat_d(0.5, 65.0, 0.0, 0.0f, 0.0f, 4.5, 3.0, 1, clear_w, mgr);
+        SS_CHECK(hit_ec.kind == ss::RaycastResult::Kind::ENTITY && hit_ec.entity_id == 403);
+    }
+
     std::printf("[PASS] test_entities_and_combat\n");
 }
 

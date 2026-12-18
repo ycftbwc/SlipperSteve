@@ -418,8 +418,10 @@ RaycastResult GameSession::perform_right_click(
     const double alpha = (override_alpha >= 0.0) ? override_alpha : tick_alpha();
     double ex = 0.0, ey = 0.0, ez = 0.0;
     interpolated_eye_d(alpha, ex, ey, ez);
+    const double reach_b = (gamemode == 1) ? 5.0 : 4.5;
+    const double reach_e = (gamemode == 1) ? 4.5 : 3.0;
     const RaycastResult hit = raycast_combat_d(
-        ex, ey, ez, physics.yaw, physics.pitch, 4.5, 3.0, entity_id, world, entities, alpha);
+        ex, ey, ez, physics.yaw, physics.pitch, reach_b, reach_e, entity_id, world, entities, alpha);
 
     if (hit.kind == RaycastResult::Kind::ENTITY) {
         const Entity* ent = entities.find(hit.entity_id);
@@ -432,8 +434,18 @@ RaycastResult GameSession::perform_right_click(
         } else {
             net_.send_packet(p47::build_use_entity_interact(hit.entity_id));
         }
+        right_click_delay_ticks = 4;
         if (!ent || ent->kind != Entity::Kind::PLAYER) {
-            right_click_delay_ticks = 4;
+            return hit;
+        }
+        const ItemStack& held_npc = inv.held_item();
+        const ItemUseKind uk_npc = held_npc.empty() ? ItemUseKind::NONE : item_use_kind(held_npc.id, held_npc.damage);
+        if (uk_npc != ItemUseKind::SWORD_BLOCK &&
+            uk_npc != ItemUseKind::BOW &&
+            uk_npc != ItemUseKind::FOOD &&
+            uk_npc != ItemUseKind::GOLDEN_APPLE &&
+            uk_npc != ItemUseKind::DRINK &&
+            uk_npc != ItemUseKind::THROWABLE) {
             return hit;
         }
     }
@@ -649,14 +661,14 @@ void GameSession::handle_packet(int32_t pkt_id, const uint8_t* payload, size_t p
                 return;
             }
             entity_id = eid;
-            gamemode = gm;
+            gamemode = static_cast<uint8_t>(gm & 0x07u);
             dimension = dim;
             has_joined = true;
             has_spawned = false;
             ++join_count;
             physics.reset_spawn(0.0, 64.0, 0.0, 0.0f, 0.0f);
-            physics.allow_flying = (gm == 1 || gm == 3);
-            physics.is_flying = (gm == 3);
+            physics.allow_flying = (gamemode == 1 || gamemode == 3);
+            physics.is_flying = (gamemode == 3);
             inv.reset_all();
             entities.clear();
             combat.clear();
@@ -694,12 +706,12 @@ void GameSession::handle_packet(int32_t pkt_id, const uint8_t* payload, size_t p
                 return;
             }
             dimension = static_cast<int8_t>(dim);
-            gamemode = gm;
+            gamemode = static_cast<uint8_t>(gm & 0x07u);
             has_spawned = false;
             ++respawn_count;
             physics.reset_spawn(0.0, 64.0, 0.0, 0.0f, 0.0f);
-            physics.allow_flying = (gm == 1 || gm == 3);
-            physics.is_flying = (gm == 3);
+            physics.allow_flying = (gamemode == 1 || gamemode == 3);
+            physics.is_flying = (gamemode == 3);
             inv.reset_all();
             entities.clear();
             combat.clear();
@@ -771,6 +783,8 @@ void GameSession::handle_packet(int32_t pkt_id, const uint8_t* payload, size_t p
                 int32_t horse_eid = 0;
                 r.read_i32(horse_eid);
             }
+            abort_digging();
+            release_use_item(false);
             inv.on_open_window(wid, type, title_json, slot_cnt);
             ++open_window_count;
             std::printf("[inv] OpenWindow id=%u type=%s slots=%u title=\"%s\"\n",

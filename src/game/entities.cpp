@@ -23,29 +23,38 @@ float mc_pitch_deg(int8_t raw) {
 
 void mob_dimensions(uint8_t type, float& hw, float& h) {
     switch (type) {
-        case 50: hw = 0.3f; h = 1.7f; break;   // Creeper
-        case 51: hw = 0.3f; h = 1.95f; break;  // Skeleton
-        case 52: hw = 0.7f; h = 0.9f; break;   // Spider
+        case 30: hw = 0.25f; h = 1.975f; break;  // ArmorStand
+        case 50: hw = 0.3f; h = 1.7f; break;     // Creeper
+        case 51: hw = 0.3f; h = 1.95f; break;    // Skeleton
+        case 52: hw = 0.7f; h = 0.9f; break;     // Spider
+        case 53: hw = 1.8f; h = 10.8f; break;    // Giant
         case 54:
         case 57:
         case 66:
-        case 120: hw = 0.3f; h = 1.95f; break; // Zombie / PigZombie / Witch / Villager
+        case 120: hw = 0.3f; h = 1.95f; break;   // Zombie / PigZombie / Witch / Villager
         case 55:
-        case 62: hw = 0.5f; h = 1.0f; break;   // Slime / MagmaCube
-        case 58: hw = 0.3f; h = 2.9f; break;   // Enderman
-        case 59: hw = 0.35f; h = 0.5f; break;  // CaveSpider
+        case 62: hw = 0.5f; h = 1.0f; break;     // Slime / MagmaCube
+        case 56: hw = 2.0f; h = 4.0f; break;     // Ghast
+        case 58: hw = 0.3f; h = 2.9f; break;     // Enderman
+        case 59: hw = 0.35f; h = 0.5f; break;    // CaveSpider
         case 60:
         case 65:
         case 67:
         case 93:
-        case 101: hw = 0.25f; h = 0.7f; break; // Silverfish / Bat / Chicken / Rabbit
+        case 101: hw = 0.25f; h = 0.7f; break;   // Silverfish / Bat / Chicken / Rabbit
+        case 61: hw = 0.3f; h = 1.8f; break;     // Blaze
+        case 64: hw = 0.45f; h = 3.5f; break;    // Wither
+        case 68: hw = 0.425f; h = 0.85f; break;  // Guardian
         case 90:
         case 91:
         case 95:
         case 96:
-        case 98: hw = 0.45f; h = 0.9f; break;  // Pig / Sheep / Wolf / Ocelot
-        case 92: hw = 0.45f; h = 1.4f; break;  // Cow
-        case 99: hw = 0.7f; h = 2.9f; break;   // IronGolem
+        case 98: hw = 0.45f; h = 0.9f; break;    // Pig / Sheep / Wolf / Ocelot
+        case 92: hw = 0.45f; h = 1.4f; break;    // Cow
+        case 94: hw = 0.475f; h = 0.95f; break;  // Squid
+        case 97: hw = 0.35f; h = 1.9f; break;    // SnowMan
+        case 99: hw = 0.7f; h = 2.9f; break;     // IronGolem
+        case 100: hw = 0.7f; h = 1.6f; break;    // Horse
         default: hw = 0.35f; h = 1.4f; break;
     }
 }
@@ -85,6 +94,22 @@ bool parse_entity_metadata(ByteReader& r, Entity& e) {
                     e.on_fire = (b & 0x01) != 0;
                     e.sneaking = (b & 0x02) != 0;
                     e.invisible = (b & 0x20) != 0;
+                } else if (idx == 3) {
+                    e.custom_name_visible = (b != 0);
+                } else if (e.kind == Entity::Kind::ARMOR_STAND && idx == 10) {
+                    const uint8_t flags = static_cast<uint8_t>(b);
+                    e.armor_stand_small = (flags & 0x01u) != 0u;
+                    e.armor_stand_marker = (flags & 0x10u) != 0u;
+                    if (e.armor_stand_marker) {
+                        e.half_width = 0.0f;
+                        e.height = 0.0f;
+                    } else if (e.armor_stand_small) {
+                        e.half_width = 0.125f;
+                        e.height = 0.9875f;
+                    } else {
+                        e.half_width = 0.25f;
+                        e.height = 1.975f;
+                    }
                 } else if (e.kind == Entity::Kind::MOB) {
                     if (idx == 12 && (e.mob_type == 54 || e.mob_type == 57)) {
                         if (b != 0) { e.half_width = 0.15f; e.height = 0.975f; }
@@ -113,7 +138,7 @@ bool parse_entity_metadata(ByteReader& r, Entity& e) {
             case 4: {
                 std::string s;
                 if (!r.read_string(s)) return false;
-                if (idx == 2 && !s.empty() && e.kind != Entity::Kind::PLAYER) {
+                if (idx == 2 && e.kind != Entity::Kind::PLAYER) {
                     e.name = strip_mc_formatting(s);
                 }
                 break;
@@ -205,7 +230,7 @@ bool EntityManager::handle_packet(int32_t id, const uint8_t* data, size_t size) 
             Entity& e = entities[eid];
             e = Entity{};
             e.id = eid;
-            e.kind = Entity::Kind::MOB;
+            e.kind = (type == 30) ? Entity::Kind::ARMOR_STAND : Entity::Kind::MOB;
             e.mob_type = type;
             init_entity_fixed_pos(e, x, y, z);
             e.yaw = mc_angle_deg(yaw_b);
@@ -254,9 +279,13 @@ bool EntityManager::handle_packet(int32_t id, const uint8_t* data, size_t size) 
                 e.half_width = 0.125f;
                 e.height = 0.25f;
             } else if (type == 78) {
-                e.kind = Entity::Kind::OTHER;
+                e.kind = Entity::Kind::ARMOR_STAND;
                 e.half_width = 0.25f;
                 e.height = 1.975f;
+            } else if (type == 51) {
+                e.kind = Entity::Kind::OTHER;
+                e.half_width = 1.0f;
+                e.height = 2.0f;
             } else {
                 e.kind = Entity::Kind::OTHER;
                 e.half_width = 0.35f;

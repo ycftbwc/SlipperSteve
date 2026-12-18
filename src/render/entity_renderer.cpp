@@ -211,7 +211,7 @@ void EntityRenderer::render(
 
     for (const auto& [eid, e] : entities.entities) {
         if (eid == self_eid) continue;
-        if (e.dead || e.spectator) continue;
+        if (e.dead || e.spectator || e.armor_stand_marker) continue;
         if (e.invisible && (e.kind != Entity::Kind::PLAYER || e.equipment_id[0] <= 0)) continue;
         if (count + 4u >= kMaxBoxes) break;
 
@@ -271,6 +271,10 @@ void EntityRenderer::render(
             out[count++] = make_box(p.x, p.y + e.height * 0.5f, p.z, 0.0f,
                                     e.half_width * 2.0f, e.height, e.half_width * 2.0f,
                                     blobbies, mr, mg, mb, hurt);
+        } else if (e.kind == Entity::Kind::ARMOR_STAND && !e.invisible) {
+            out[count++] = make_box(p.x, p.y + e.height * 0.5f, p.z, 0.0f,
+                                    e.half_width * 2.0f, e.height, e.half_width * 2.0f,
+                                    false, 0.72f, 0.58f, 0.38f, hurt);
         } else if (e.kind == Entity::Kind::ITEM || e.kind == Entity::Kind::PROJECTILE) {
             const bool is_proj = (e.kind == Entity::Kind::PROJECTILE);
             out[count++] = make_box(p.x, p.y + e.height * 0.5f, p.z, 0.0f,

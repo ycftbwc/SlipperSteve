@@ -18,6 +18,7 @@ struct Entity {
         ITEM = 2,
         PROJECTILE = 3,
         OTHER = 4,
+        ARMOR_STAND = 5,
     };
 
     int32_t id = 0;
@@ -60,6 +61,9 @@ struct Entity {
     bool on_fire = false;
     bool dead = false;
     bool spectator = false;
+    bool armor_stand_small = false;
+    bool armor_stand_marker = false;
+    bool custom_name_visible = false;
 
     int16_t equipment_id[5]{-1, -1, -1, -1, -1};  // 0=held, 1=boots..4=helmet
     uint32_t team_rgba = 0;

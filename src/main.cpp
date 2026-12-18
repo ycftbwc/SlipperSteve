@@ -1012,23 +1012,49 @@ int main(int argc, char** argv) {
             }
 
             if (online_mode && !switcher_open) {
+                int nametags_drawn = 0;
                 for (const auto& [eid, ent] : session.entities.entities) {
-                    if (eid == session.entity_id || ent.invisible || ent.kind != ss::Entity::Kind::PLAYER) continue;
+                    if (nametags_drawn >= 48) break;
+                    if (eid == session.entity_id || ent.dead || ent.spectator) continue;
+
+                    std::string tag;
+                    float y_off = ent.height + 0.35f;
+                    float max_dist2 = 32.0f * 32.0f;
+                    uint32_t bg_col = 0x77000000u;
+
+                    if (ent.kind == ss::Entity::Kind::PLAYER) {
+                        if (ent.invisible) continue;
+                        tag = ent.name.empty() ? ("P#" + std::to_string(eid)) : ent.name;
+                    } else if (ent.kind == ss::Entity::Kind::ARMOR_STAND) {
+                        if (ent.name.empty()) continue;
+                        tag = ent.name;
+                        y_off = ent.armor_stand_marker ? 0.25f : (ent.height + 0.20f);
+                        max_dist2 = 24.0f * 24.0f;
+                        bg_col = 0x66000000u;
+                    } else if (ent.kind == ss::Entity::Kind::MOB) {
+                        if (ent.invisible || ent.name.empty()) continue;
+                        tag = ent.name;
+                        y_off = ent.height + 0.30f;
+                        max_dist2 = 24.0f * 24.0f;
+                    } else {
+                        continue;
+                    }
+
                     const ss::Vec3 ep = ent.interpolated_pos(frame_alpha);
                     const float dx = ep.x - eye.x, dy = ep.y - eye.y, dz = ep.z - eye.z;
-                    if (dx * dx + dy * dy + dz * dz > 32.0f * 32.0f) continue;
-                    const float nx = ep.x, ny = ep.y + ent.height + 0.35f, nz = ep.z;
+                    if (dx * dx + dy * dy + dz * dz > max_dist2) continue;
+                    const float nx = ep.x, ny = ep.y + y_off, nz = ep.z;
                     const float cw = vp.m[3] * nx + vp.m[7] * ny + vp.m[11] * nz + vp.m[15];
                     if (cw <= 0.1f) continue;
                     const float cx = (vp.m[0] * nx + vp.m[4] * ny + vp.m[8] * nz + vp.m[12]) / cw;
                     const float cy = (vp.m[1] * nx + vp.m[5] * ny + vp.m[9] * nz + vp.m[13]) / cw;
                     if (std::abs(cx) < 0.98f && std::abs(cy) < 0.98f) {
-                        const std::string tag = ent.name.empty() ? ("P#" + std::to_string(eid)) : ent.name;
                         const float tw = static_cast<float>(tag.size()) * 8.0f + 8.0f;
                         const float sx = std::floor((cx * 0.5f + 0.5f) * static_cast<float>(window.width()) - tw * 0.5f);
                         const float sy = std::floor((0.5f - cy * 0.5f) * static_cast<float>(window.height()) - 12.0f);
-                        hud.push_rect(sx, sy, tw, 13.0f, 0x77000000u);
+                        hud.push_rect(sx, sy, tw, 13.0f, bg_col);
                         hud.push_text(sx + 4.0f, sy + 3.0f, 1.0f, 0xFFFFFFFFu, tag);
+                        ++nametags_drawn;
                     }
                 }
             }

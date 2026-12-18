@@ -234,59 +234,80 @@ RaycastResult raycast_combat_d(
 
     RaycastResult block_hit{};
     const bool has_block = raycast_world_block_d(ex, ey, ez, dx, dy, dz, block_reach, world, block_hit);
-    double best_e_dist = has_block ? block_hit.dist : std::max(block_reach, entity_reach);
+    const double block_limit = has_block ? block_hit.dist : std::max(block_reach, entity_reach);
 
-    RaycastResult entity_hit{};
-    bool found_entity = false;
+    RaycastResult primary_hit{};
+    bool found_primary = false;
+    double best_primary_dist = block_limit;
+
+    RaycastResult invis_stand_hit{};
+    bool found_invis_stand = false;
+    double best_invis_stand_dist = block_limit;
 
     for (const auto& [eid, e] : entities.entities) {
-        if (eid == self_eid || e.dead || e.spectator) continue;
+        if (eid == self_eid || e.dead || e.spectator || e.armor_stand_marker) continue;
         const bool is_fireball = (e.kind == Entity::Kind::PROJECTILE && (e.mob_type == 63 || e.mob_type == 64));
-        if (e.kind != Entity::Kind::PLAYER && e.kind != Entity::Kind::MOB && !is_fireball) continue;
+        const bool is_crystal = (e.kind == Entity::Kind::OTHER && e.mob_type == 51);
+        const bool is_armor_stand = (e.kind == Entity::Kind::ARMOR_STAND);
+        if (e.kind != Entity::Kind::PLAYER && e.kind != Entity::Kind::MOB &&
+            !is_armor_stand && !is_fireball && !is_crystal) {
+            continue;
+        }
 
-        // Vanilla 1.8.9 getCollisionBorderSize(): +0.1f for living/players, +1.0f for EntityFireball
+        const bool is_invis_stand = is_armor_stand && e.invisible;
+        RaycastResult& dst_hit = is_invis_stand ? invis_stand_hit : primary_hit;
+        bool& dst_found = is_invis_stand ? found_invis_stand : found_primary;
+        double& dst_best = is_invis_stand ? best_invis_stand_dist : best_primary_dist;
+
+        // Vanilla 1.8.9 getCollisionBorderSize(): +0.1f for living/players/stands/crystals, +1.0f for EntityFireball
         const double border = (e.kind == Entity::Kind::PROJECTILE) ? 1.0 : 0.1;
         const AABB box = e.bounding_box_at(alpha).expand(border, border, border);
         const bool inside = (ex >= box.min_x && ex <= box.max_x &&
                              ey >= box.min_y && ey <= box.max_y &&
                              ez >= box.min_z && ez <= box.max_z);
         if (inside) {
-            if (!found_entity || best_e_dist > 0.0) {
-                best_e_dist = 0.0;
-                entity_hit = RaycastResult{};
-                entity_hit.kind = RaycastResult::Kind::ENTITY;
-                entity_hit.entity_id = eid;
-                entity_hit.dist = 0.0;
-                entity_hit.hit_wx = static_cast<float>(ex);
-                entity_hit.hit_wy = static_cast<float>(ey);
-                entity_hit.hit_wz = static_cast<float>(ez);
-                found_entity = true;
+            if (!dst_found || dst_best > 0.0) {
+                dst_best = 0.0;
+                dst_hit = RaycastResult{};
+                dst_hit.kind = RaycastResult::Kind::ENTITY;
+                dst_hit.entity_id = eid;
+                dst_hit.dist = 0.0;
+                dst_hit.hit_wx = static_cast<float>(ex);
+                dst_hit.hit_wy = static_cast<float>(ey);
+                dst_hit.hit_wz = static_cast<float>(ez);
+                dst_found = true;
             }
             continue;
         }
 
         double ht = 0.0;
         int8_t hf = 1;
-        if (intersect_ray_aabb(ex, ey, ez, dx, dy, dz, box, best_e_dist, ht, hf)) {
-            if (!found_entity ? (ht <= best_e_dist) : (ht < best_e_dist)) {
-                best_e_dist = ht;
-                entity_hit = RaycastResult{};
-                entity_hit.kind = RaycastResult::Kind::ENTITY;
-                entity_hit.entity_id = eid;
-                entity_hit.dist = ht;
-                entity_hit.hit_wx = static_cast<float>(ex + dx * ht);
-                entity_hit.hit_wy = static_cast<float>(ey + dy * ht);
-                entity_hit.hit_wz = static_cast<float>(ez + dz * ht);
-                found_entity = true;
+        if (intersect_ray_aabb(ex, ey, ez, dx, dy, dz, box, dst_best, ht, hf)) {
+            if (!dst_found ? (ht <= dst_best) : (ht < dst_best)) {
+                dst_best = ht;
+                dst_hit = RaycastResult{};
+                dst_hit.kind = RaycastResult::Kind::ENTITY;
+                dst_hit.entity_id = eid;
+                dst_hit.dist = ht;
+                dst_hit.hit_wx = static_cast<float>(ex + dx * ht);
+                dst_hit.hit_wy = static_cast<float>(ey + dy * ht);
+                dst_hit.hit_wz = static_cast<float>(ez + dz * ht);
+                dst_found = true;
             }
         }
     }
 
-    if (found_entity) {
-        if (best_e_dist <= entity_reach) {
-            return entity_hit;
+    if (found_primary) {
+        if (best_primary_dist <= entity_reach) {
+            return primary_hit;
         }
         // Vanilla EntityRenderer.getMouseOver: entity at 3.0..4.5 blocks turns block behind into MISS
+        return RaycastResult{};
+    }
+    if (found_invis_stand) {
+        if (best_invis_stand_dist <= entity_reach) {
+            return invis_stand_hit;
+        }
         return RaycastResult{};
     }
     return has_block ? block_hit : RaycastResult{};
