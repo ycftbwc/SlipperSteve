@@ -34,6 +34,7 @@ public:
                             float u0, float v0, float u1, float v1, uint32_t rgba = 0xFFFFFFFFu);
     void push_text(float x, float y, float scale, uint32_t rgba, std::string_view text);
     void push_crosshair(uint32_t win_w, uint32_t win_h, uint32_t rgba = 0xE6FFFFFFu);
+    void push_hitmarker(uint32_t win_w, uint32_t win_h, uint32_t rgba = 0xFF33EEFFu);
     void push_cursor(float x, float y);
     void end_and_draw(uint32_t win_w, uint32_t win_h);
 

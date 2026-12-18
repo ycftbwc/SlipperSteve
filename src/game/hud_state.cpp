@@ -294,6 +294,15 @@ std::string HudState::lookup_player_name(const uint8_t uuid[16]) const {
     return {};
 }
 
+bool HudState::is_player_spectator(const uint8_t uuid[16]) const {
+    for (const auto& tp : tab_players) {
+        if (std::memcmp(tp.uuid.data(), uuid, 16u) == 0) {
+            return tp.gamemode == 3;
+        }
+    }
+    return false;
+}
+
 int32_t HudState::lookup_self_ping(std::string_view self_name) const {
     for (const auto& tp : tab_players) {
         if (tp.name == self_name) {

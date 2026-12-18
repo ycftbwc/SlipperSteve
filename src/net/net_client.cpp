@@ -43,6 +43,8 @@ void NetClient::start_connect(const std::string& host, uint16_t port, const std:
     {
         std::lock_guard<std::mutex> lk(tx_mu_);
         tx_buf_.clear();
+        tx_batch_depth_ = 0;
+        tx_batch_dirty_ = false;
     }
     {
         std::lock_guard<std::mutex> lk(rx_mu_);
@@ -89,32 +91,67 @@ void NetClient::enqueue_tx_locked(int32_t id, const uint8_t* data, size_t len) {
     tx_packets_.fetch_add(1, std::memory_order_relaxed);
 }
 
+void NetClient::begin_tx_batch() {
+    std::lock_guard<std::mutex> lk(tx_mu_);
+    ++tx_batch_depth_;
+}
+
+void NetClient::end_tx_batch() {
+    bool should_wake = false;
+    {
+        std::lock_guard<std::mutex> lk(tx_mu_);
+        if (tx_batch_depth_ > 0) --tx_batch_depth_;
+        if (tx_batch_depth_ == 0 && tx_batch_dirty_) {
+            tx_batch_dirty_ = false;
+            should_wake = true;
+        }
+    }
+    if (should_wake) {
+        wake_io();
+    }
+}
+
 void NetClient::send_packet(p47::RawPacket pkt) {
+    bool batched = false;
     {
         std::lock_guard<std::mutex> lk(tx_mu_);
         enqueue_tx_locked(pkt.id, pkt.data.data(), pkt.data.size());
+        if (tx_batch_depth_ > 0) {
+            tx_batch_dirty_ = true;
+            batched = true;
+        }
     }
-    wake_io();
+    if (!batched) wake_io();
 }
 
 void NetClient::send_packet_pair(p47::RawPacket a, p47::RawPacket b) {
+    bool batched = false;
     {
         std::lock_guard<std::mutex> lk(tx_mu_);
         enqueue_tx_locked(a.id, a.data.data(), a.data.size());
         enqueue_tx_locked(b.id, b.data.data(), b.data.size());
+        if (tx_batch_depth_ > 0) {
+            tx_batch_dirty_ = true;
+            batched = true;
+        }
     }
-    wake_io();
+    if (!batched) wake_io();
 }
 
 void NetClient::send_packet_batch(const p47::RawPacket* pkts, size_t count) {
     if (!pkts || count == 0) return;
+    bool batched = false;
     {
         std::lock_guard<std::mutex> lk(tx_mu_);
         for (size_t i = 0; i < count; ++i) {
             enqueue_tx_locked(pkts[i].id, pkts[i].data.data(), pkts[i].data.size());
         }
+        if (tx_batch_depth_ > 0) {
+            tx_batch_dirty_ = true;
+            batched = true;
+        }
     }
-    wake_io();
+    if (!batched) wake_io();
 }
 
 void NetClient::drain_incoming(std::vector<IncomingPacket>& out) {
@@ -249,6 +286,7 @@ void NetClient::io_loop() {
     std::vector<IncomingPacket> batch;
     batch.reserve(64);
     size_t tx_sent = 0;
+    bool prev_want_write = true;
 
     while (!stop_flag_.load(std::memory_order_acquire)) {
         // Flush queued outgoing bytes
@@ -274,7 +312,10 @@ void NetClient::io_loop() {
                 tx_sent = 0;
             }
         }
-        set_sock_events(EPOLLIN | EPOLLRDHUP | EPOLLHUP | EPOLLERR | (want_write ? EPOLLOUT : 0u));
+        if (want_write != prev_want_write) {
+            set_sock_events(EPOLLIN | EPOLLRDHUP | EPOLLHUP | EPOLLERR | (want_write ? EPOLLOUT : 0u));
+            prev_want_write = want_write;
+        }
 
         struct epoll_event events[4];
         const int nfds = epoll_wait(ep, events, 4, 50);

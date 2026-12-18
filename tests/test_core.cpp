@@ -198,6 +198,16 @@ void test_config_and_bench() {
     SS_CHECK(std::abs(dyaw - 10.0 * expected_factor) < 1e-9);
     SS_CHECK(std::abs(dpitch - (-5.0 * expected_factor)) < 1e-9);
 
+    {
+        float myaw = 12.5f, mpitch = -4.25f;
+        ss::apply_vanilla_mouse_delta(3.0, -2.0, 0.8f, myaw, mpitch);
+        const float f = 0.8f * 0.6f + 0.2f;
+        const float f1 = f * f * f * 8.0f;
+        const float exp_y = static_cast<float>(12.5 + static_cast<double>(3.0f * f1) * 0.15);
+        const float exp_p = static_cast<float>(-4.25 + static_cast<double>(-2.0f * f1) * 0.15);
+        SS_CHECK(myaw == exp_y && mpitch == exp_p);
+    }
+
     ss::BenchRecorder br;
     br.reserve(200);
     for (int i = 0; i < 198; ++i) br.record(1000000ULL, 100000ULL, 50000ULL, 200000ULL, 10);
@@ -655,6 +665,44 @@ void test_physics_and_collisions() {
     p.tick(in, world);
     SS_CHECK(p.in_water && p.is_collided_horiz && std::abs(p.motion_y - 0.30000001192092896) < 1e-9);
 
+    // 11. S20 EntityProperties skips vanilla Speed/Slowness potion UUIDs (no double-multiplication)
+    {
+        p.reset_spawn(0.0, 64.0, 0.0, 0.0f, 0.0f);
+        ss::ByteWriter s20;
+        s20.write_varint(1);
+        s20.write_i32(1);
+        s20.write_string("generic.movementSpeed");
+        s20.write_f64(0.1);
+        s20.write_varint(3);
+        s20.write_u64(0x662a6b8dda3e4c1cULL); s20.write_u64(0x881396ea6097278dULL);  // Sprint
+        s20.write_f64(0.3); s20.write_i8(2);
+        s20.write_u64(0x91aeaa56376b4498ULL); s20.write_u64(0x935b2f7f68070635ULL);  // Speed potion
+        s20.write_f64(0.4); s20.write_i8(2);
+        s20.write_u64(0x7107de5e7ce84030ULL); s20.write_u64(0x940e514c1f160890ULL);  // Slowness potion
+        s20.write_f64(-0.15); s20.write_i8(2);
+        p.apply_attributes_packet(s20.buf.data(), s20.buf.size(), 1);
+        SS_CHECK(std::abs(p.base_move_speed - 0.1) < 1e-12);
+
+        // Non-potion custom server attribute modifier still scales base_move_speed
+        ss::ByteWriter s20c;
+        s20c.write_varint(1);
+        s20c.write_i32(1);
+        s20c.write_string("generic.movementSpeed");
+        s20c.write_f64(0.1);
+        s20c.write_varint(1);
+        s20c.write_u64(0x0102030405060708ULL); s20c.write_u64(0x1112131415161718ULL);
+        s20c.write_f64(0.25); s20c.write_i8(2);
+        p.apply_attributes_packet(s20c.buf.data(), s20c.buf.size(), 1);
+        SS_CHECK(std::abs(p.base_move_speed - 0.125) < 1e-12);
+
+        // Knockback enchant (id=19) triggers 0.6x horizontal damping even when not sprinting
+        p.is_sprinting = false;
+        p.motion_x = 0.5;
+        p.motion_z = -0.25;
+        p.on_attack_hit(true);
+        SS_CHECK(std::abs(p.motion_x - 0.3) < 1e-12 && std::abs(p.motion_z - (-0.15)) < 1e-12);
+    }
+
     std::printf("[PASS] test_physics_and_collisions\n");
 }
 
@@ -689,9 +737,12 @@ void test_inventory_and_servers_dat() {
     slot_w.write_u8(9);   // TAG_List ench
     write_nbt_str_raw(slot_w, "ench");
     slot_w.write_u8(10);  // TAG_Compound elements
-    slot_w.write_i32(1);
+    slot_w.write_i32(2);
     slot_w.write_u8(2); write_nbt_str_raw(slot_w, "id"); slot_w.write_i16(32);
     slot_w.write_u8(2); write_nbt_str_raw(slot_w, "lvl"); slot_w.write_i16(3);
+    slot_w.write_u8(0);
+    slot_w.write_u8(2); write_nbt_str_raw(slot_w, "id"); slot_w.write_i16(19);
+    slot_w.write_u8(2); write_nbt_str_raw(slot_w, "lvl"); slot_w.write_i16(2);
     slot_w.write_u8(0);
     slot_w.write_u8(0);   // end root
 
@@ -699,7 +750,7 @@ void test_inventory_and_servers_dat() {
     ss::ItemStack parsed;
     SS_CHECK(ss::ItemStack::read_wire(slot_r, parsed));
     SS_CHECK(slot_r.remaining() == 0);
-    SS_CHECK(parsed.id == 345 && parsed.count == 1 && parsed.efficiency_level == 3);
+    SS_CHECK(parsed.id == 345 && parsed.count == 1 && parsed.efficiency_level == 3 && parsed.has_knockback_enchant);
     SS_CHECK(parsed.display_name == "Game Selector");
     SS_CHECK(parsed.lore.size() == 2 && parsed.lore[0] == "Line 1" && parsed.lore[1] == "Line 2");
     SS_CHECK(parsed.encode_wire() == slot_w.buf);
@@ -1112,6 +1163,35 @@ void test_entities_and_combat() {
         const ss::RaycastResult far_hit =
             ss::raycast_combat_d(300000.5, 65.0, -250000.0, 0.0f, 0.0f, 4.5, 3.0, 1, clear_w, mgr);
         SS_CHECK(far_hit.kind == ss::RaycastResult::Kind::ENTITY && far_hit.entity_id == 304);
+    }
+
+    // 7. Spectator exclusion (S38 gamemode=3 skips spectator in front and hits invisible player behind)
+    mgr.clear();
+    spawn_player_at(305, 16, 64 * 32, 48);  // spectator at z=1.5
+    spawn_player_at(306, 16, 64 * 32, 80);  // live invisible target at z=2.5
+    if (ss::Entity* s305 = mgr.find_mut(305)) s305->spectator = true;
+    if (ss::Entity* s306 = mgr.find_mut(306)) s306->invisible = true;
+    {
+        const ss::RaycastResult spec_pass =
+            ss::raycast_combat_d(0.5, 65.0, 0.0, 0.0f, 0.0f, 4.5, 3.0, 1, clear_w, mgr);
+        SS_CHECK(spec_pass.kind == ss::RaycastResult::Kind::ENTITY && spec_pass.entity_id == 306);
+
+        ss::HudState sp_hs;
+        uint8_t su[16]{};
+        su[15] = 77;
+        ss::ByteWriter s38_add;
+        s38_add.write_varint(0); s38_add.write_varint(1);
+        s38_add.write_bytes(su, 16);
+        s38_add.write_string("Spec"); s38_add.write_varint(0);
+        s38_add.write_varint(0); s38_add.write_varint(15); s38_add.write_bool(false);
+        SS_CHECK(sp_hs.handle_packet(0x38, s38_add.buf.data(), s38_add.buf.size(), 1000ULL));
+        SS_CHECK(!sp_hs.is_player_spectator(su));
+
+        ss::ByteWriter s38_gm;
+        s38_gm.write_varint(1); s38_gm.write_varint(1);
+        s38_gm.write_bytes(su, 16); s38_gm.write_varint(3);
+        SS_CHECK(sp_hs.handle_packet(0x38, s38_gm.buf.data(), s38_gm.buf.size(), 2000ULL));
+        SS_CHECK(sp_hs.is_player_spectator(su));
     }
 
     std::printf("[PASS] test_entities_and_combat\n");

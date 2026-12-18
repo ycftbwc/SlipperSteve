@@ -90,6 +90,7 @@ void GameSession::sync_entity_hud_meta() {
         if (ent.name.empty()) {
             ent.name = hud_state.lookup_player_name(ent.uuid);
         }
+        ent.spectator = hud_state.is_player_spectator(ent.uuid);
         if (!ent.name.empty()) {
             const uint32_t col = hud_state.team_color_for(ent.name);
             if (col != 0) ent.team_rgba = col;
@@ -360,16 +361,15 @@ RaycastResult GameSession::perform_left_click_impl(
             if (r_alpha.kind == RaycastResult::Kind::ENTITY) hit = r_alpha;
         }
         if (hit.kind != RaycastResult::Kind::ENTITY &&
-            (physics.last_reported_yaw() != physics.yaw ||
-             physics.last_reported_pitch() != physics.pitch)) {
+            physics.last_reported_yaw() != physics.yaw) {
             const RaycastResult r_srv = raycast_combat_d(
-                ex, ey, ez, physics.last_reported_yaw(), physics.last_reported_pitch(),
+                ex, ey, ez, physics.last_reported_yaw(), physics.pitch,
                 reach_b, reach_e, entity_id, world, entities, alpha);
             if (r_srv.kind == RaycastResult::Kind::ENTITY) {
                 hit = r_srv;
             } else if (ca < 0.999) {
                 const RaycastResult r_srv_snap = raycast_combat_d(
-                    sex, sey, sez, physics.last_reported_yaw(), physics.last_reported_pitch(),
+                    sex, sey, sez, physics.last_reported_yaw(), physics.pitch,
                     reach_b, reach_e, entity_id, world, entities, ca);
                 if (r_srv_snap.kind == RaycastResult::Kind::ENTITY) hit = r_srv_snap;
             }
@@ -392,7 +392,7 @@ RaycastResult GameSession::perform_left_click_impl(
         const bool is_crit = (!physics.on_ground && physics.motion_y < 0.0);
         if (is_crit) pending_crit_cue = true;
         else pending_hit_cue = true;
-        physics.on_attack_hit();
+        physics.on_attack_hit(inv.held_item().has_knockback_enchant);
     } else if (primary.kind == RaycastResult::Kind::BLOCK) {
         start_digging_block(primary, world);
         hit = primary;
@@ -833,6 +833,16 @@ void GameSession::handle_packet(const IncomingPacket& pkt, const Config& cfg) {
             }
             break;
         }
+        case p47::kS_ChangeGameState: {
+            uint8_t reason = 0;
+            float val = 0.0f;
+            if (r.read_u8(reason) && r.read_f32(val) && reason == 3u) {
+                gamemode = static_cast<uint8_t>(std::clamp(static_cast<int>(val), 0, 3));
+                physics.allow_flying = (gamemode == 1 || gamemode == 3);
+                physics.is_flying = (gamemode == 3);
+            }
+            break;
+        }
         case p47::kS_EntityProperties: {
             physics.apply_attributes_packet(pkt.payload.data(), pkt.payload.size(), entity_id);
             break;
@@ -1027,6 +1037,7 @@ void GameSession::update(uint64_t now_ns_val, const Config& cfg, const PlayerInp
         tick_accum_ns_ -= kTickNs;
         ++catchup_ticks;
         if (has_spawned && net_.stats().state == NetState::Play) {
+            NetClient::ScopedTxBatch tick_batch(net_);
             combat.tick();
             if (right_click_delay_ticks > 0) --right_click_delay_ticks;
             if (dig_delay_ticks > 0) --dig_delay_ticks;

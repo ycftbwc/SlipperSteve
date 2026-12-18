@@ -304,6 +304,20 @@ void HudRenderer::push_crosshair(uint32_t win_w, uint32_t win_h, uint32_t rgba) 
     push_rect(cx - 1.0f, cy - 5.0f, 2.0f, 10.0f, rgba);
 }
 
+void HudRenderer::push_hitmarker(uint32_t win_w, uint32_t win_h, uint32_t rgba) {
+    const float cx = static_cast<float>(win_w) * 0.5f;
+    const float cy = static_cast<float>(win_h) * 0.5f;
+    // 4 crisp diagonal hitmarker ticks (2 steps per corner, 0 extra draw calls)
+    push_rect(cx - 6.0f, cy - 6.0f, 2.0f, 2.0f, rgba);
+    push_rect(cx - 8.0f, cy - 8.0f, 2.0f, 2.0f, rgba);
+    push_rect(cx + 4.0f, cy - 6.0f, 2.0f, 2.0f, rgba);
+    push_rect(cx + 6.0f, cy - 8.0f, 2.0f, 2.0f, rgba);
+    push_rect(cx - 6.0f, cy + 4.0f, 2.0f, 2.0f, rgba);
+    push_rect(cx - 8.0f, cy + 6.0f, 2.0f, 2.0f, rgba);
+    push_rect(cx + 4.0f, cy + 4.0f, 2.0f, 2.0f, rgba);
+    push_rect(cx + 6.0f, cy + 6.0f, 2.0f, 2.0f, rgba);
+}
+
 void HudRenderer::push_cursor(float x, float y) {
     static constexpr int kW = 12;
     static constexpr int kH = 17;

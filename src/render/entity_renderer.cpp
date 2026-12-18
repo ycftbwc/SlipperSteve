@@ -172,7 +172,7 @@ void EntityRenderer::render(
 
     for (const auto& [eid, e] : entities.entities) {
         if (eid == self_eid) continue;
-        if (e.dead) continue;
+        if (e.dead || e.spectator) continue;
         if (e.invisible && (e.kind != Entity::Kind::PLAYER || e.equipment_id[0] <= 0)) continue;
         if (boxes_.size() + 6u >= kMaxBoxes) break;
 

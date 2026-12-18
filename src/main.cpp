@@ -637,17 +637,15 @@ int main(int argc, char** argv) {
                 mouse_rem_x -= step_dx;
                 mouse_rem_y -= step_dy;
                 if (step_dx != 0.0 || step_dy != 0.0) {
-                    double dyaw = 0.0, dpitch = 0.0;
-                    ss::quantize_vanilla_mouse(step_dx, step_dy, cfg.mouse_sensitivity, dyaw, dpitch);
                     if (online_mode) {
-                        session.physics.yaw += static_cast<float>(dyaw);
-                        session.physics.pitch = std::clamp(
-                            session.physics.pitch + static_cast<float>(dpitch), -90.0f, 90.0f);
+                        ss::apply_vanilla_mouse_delta(
+                            step_dx, step_dy, cfg.mouse_sensitivity,
+                            session.physics.yaw, session.physics.pitch);
                         yaw_deg = session.physics.yaw;
                         pitch_deg = session.physics.pitch;
                     } else {
-                        yaw_deg += static_cast<float>(dyaw);
-                        pitch_deg = std::clamp(pitch_deg + static_cast<float>(dpitch), -90.0f, 90.0f);
+                        ss::apply_vanilla_mouse_delta(
+                            step_dx, step_dy, cfg.mouse_sensitivity, yaw_deg, pitch_deg);
                     }
                 }
 
@@ -908,6 +906,9 @@ int main(int argc, char** argv) {
                     cross_col = 0xFF44EEFFu;
                 }
                 hud.push_crosshair(window.width(), window.height(), cross_col);
+                if (online_mode && t_frame_start < hit_flash_until_ns) {
+                    hud.push_hitmarker(window.width(), window.height(), 0xFF33EEFFu);
+                }
 
                 if (online_mode && session.is_digging) {
                     const float p = std::clamp(session.dig_progress, 0.0f, 1.0f);

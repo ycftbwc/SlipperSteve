@@ -62,6 +62,7 @@ public:
     void set_actionbar(std::string_view text, uint64_t now_ns_val);
 
     std::string lookup_player_name(const uint8_t uuid[16]) const;
+    bool is_player_spectator(const uint8_t uuid[16]) const;
     int32_t lookup_self_ping(std::string_view self_name) const;
     uint32_t team_color_for(std::string_view player_name) const;
     void build_sidebar(std::string& out_title, std::vector<SidebarLine>& out_lines) const;

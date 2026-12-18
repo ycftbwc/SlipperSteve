@@ -294,7 +294,7 @@ void parse_display_compound(ByteReader& r, std::string& out_name, std::vector<st
     }
 }
 
-void parse_ench_list(ByteReader& r, uint8_t& out_eff_lvl, bool& out_infinity) {
+void parse_ench_list(ByteReader& r, uint8_t& out_eff_lvl, bool& out_infinity, bool& out_knockback) {
     uint8_t elem = 0;
     int32_t cnt = 0;
     if (!r.read_u8(elem) || !r.read_i32(cnt) || cnt < 0 || cnt > 4096) return;
@@ -326,6 +326,8 @@ void parse_ench_list(ByteReader& r, uint8_t& out_eff_lvl, bool& out_infinity) {
                 out_eff_lvl = std::max(out_eff_lvl, cl);
             } else if (eid == 51 && lvl > 0) {
                 out_infinity = true;
+            } else if (eid == 19 && lvl > 0) {
+                out_knockback = true;
             }
         } else {
             if (!r.skip_nbt_payload(elem, 2)) return;
@@ -335,11 +337,12 @@ void parse_ench_list(ByteReader& r, uint8_t& out_eff_lvl, bool& out_infinity) {
 
 void extract_item_nbt_meta(const uint8_t* nbt_data, size_t nbt_len,
                            std::string& out_name, std::vector<std::string>& out_lore,
-                           uint8_t& out_eff_lvl, bool& out_infinity) {
+                           uint8_t& out_eff_lvl, bool& out_infinity, bool& out_knockback) {
     out_name.clear();
     out_lore.clear();
     out_eff_lvl = 0;
     out_infinity = false;
+    out_knockback = false;
     if (!nbt_data || nbt_len <= 1u) return;
     ByteReader r(nbt_data, nbt_len);
     uint8_t root_type = 0;
@@ -355,7 +358,7 @@ void extract_item_nbt_meta(const uint8_t* nbt_data, size_t nbt_len,
         if (ct == 10 && key == "display") {
             parse_display_compound(r, out_name, out_lore);
         } else if (ct == 9 && key == "ench") {
-            parse_ench_list(r, out_eff_lvl, out_infinity);
+            parse_ench_list(r, out_eff_lvl, out_infinity, out_knockback);
         } else {
             if (!r.skip_nbt_payload(ct, 1)) break;
         }
@@ -478,7 +481,8 @@ bool ItemStack::read_wire(ByteReader& r, ItemStack& out) {
     out.damage = dmg;
     out.raw_nbt.assign(nbt_ptr, nbt_ptr + nbt_len);
     extract_item_nbt_meta(out.raw_nbt.data(), out.raw_nbt.size(),
-                          out.display_name, out.lore, out.efficiency_level, out.has_infinity_enchant);
+                          out.display_name, out.lore, out.efficiency_level,
+                          out.has_infinity_enchant, out.has_knockback_enchant);
     return true;
 }
 

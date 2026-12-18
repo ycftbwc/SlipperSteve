@@ -92,10 +92,14 @@ void PlayerPhysics::apply_attributes_packet(const uint8_t* data, size_t size, in
             if (!r.read_u64(uuid_hi) || !r.read_u64(uuid_lo) || !r.read_f64(amount) || !r.read_i8(op)) {
                 return;
             }
-            // Ignore vanilla sprint modifier UUID (662a6b8d-da3e-4c1c-8813-96ea6097278d)
+            // Skip vanilla sprint & potion modifiers (Speed/Slowness already applied in move_entity_with_heading)
             const bool is_sprint_mod =
                 (uuid_hi == 0x662a6b8dda3e4c1cULL && uuid_lo == 0x881396ea6097278dULL);
-            if (is_sprint_mod) continue;
+            const bool is_speed_mod =
+                (uuid_hi == 0x91aeaa56376b4498ULL && uuid_lo == 0x935b2f7f68070635ULL);
+            const bool is_slowness_mod =
+                (uuid_hi == 0x7107de5e7ce84030ULL && uuid_lo == 0x940e514c1f160890ULL);
+            if (is_sprint_mod || is_speed_mod || is_slowness_mod) continue;
             if (op == 0) add += amount;
             else if (op == 1) mul_base += amount;
             else if (op == 2) mul_total *= (1.0 + amount);
@@ -598,8 +602,8 @@ MotionPacketOut PlayerPhysics::build_walking_packet() {
     return out;
 }
 
-void PlayerPhysics::on_attack_hit() {
-    if (is_sprinting) {
+void PlayerPhysics::on_attack_hit(bool has_knockback_enchant) {
+    if (is_sprinting || has_knockback_enchant) {
         motion_x *= 0.6;
         motion_z *= 0.6;
         is_sprinting = false;

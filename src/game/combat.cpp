@@ -236,7 +236,7 @@ RaycastResult raycast_combat_d(
     bool found_entity = false;
 
     for (const auto& [eid, e] : entities.entities) {
-        if (eid == self_eid || e.dead) continue;
+        if (eid == self_eid || e.dead || e.spectator) continue;
         const bool is_fireball = (e.kind == Entity::Kind::PROJECTILE && (e.mob_type == 63 || e.mob_type == 64));
         if (e.kind != Entity::Kind::PLAYER && e.kind != Entity::Kind::MOB && !is_fireball) continue;
 

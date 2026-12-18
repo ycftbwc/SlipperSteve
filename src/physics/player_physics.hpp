@@ -90,7 +90,7 @@ public:
     void apply_attributes_packet(const uint8_t* data, size_t size, int32_t self_eid);
 
     void tick(const PlayerInput& in, const ChunkWorld& world);
-    void on_attack_hit();
+    void on_attack_hit(bool has_knockback_enchant = false);
     MotionPacketOut build_walking_packet();
     void reset_packet_tracker();
 

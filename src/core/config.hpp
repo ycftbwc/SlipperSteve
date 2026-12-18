@@ -99,6 +99,18 @@ inline void quantize_vanilla_mouse(double raw_dx, double raw_dy, float sensitivi
     out_dpitch_deg = raw_dy * factor;
 }
 
+// Exact Minecraft 1.8.9 EntityRenderer + Entity.setAngles float/double GCD arithmetic.
+inline void apply_vanilla_mouse_delta(double step_dx, double step_dy, float sensitivity, float& yaw, float& pitch) {
+    const float f = sensitivity * 0.6f + 0.2f;
+    const float f1 = f * f * f * 8.0f;
+    const float f2 = static_cast<float>(step_dx) * f1;
+    const float f3 = static_cast<float>(step_dy) * f1;
+    yaw = static_cast<float>(static_cast<double>(yaw) + static_cast<double>(f2) * 0.15);
+    pitch = std::clamp(
+        static_cast<float>(static_cast<double>(pitch) + static_cast<double>(f3) * 0.15),
+        -90.0f, 90.0f);
+}
+
 inline bool is_valid_username(const std::string& name) {
     if (name.size() < 3 || name.size() > 16) return false;
     for (unsigned char c : name) {

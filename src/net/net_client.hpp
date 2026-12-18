@@ -45,6 +45,17 @@ public:
     void send_packet(p47::RawPacket pkt);
     void send_packet_pair(p47::RawPacket a, p47::RawPacket b);
     void send_packet_batch(const p47::RawPacket* pkts, size_t count);
+    void begin_tx_batch();
+    void end_tx_batch();
+
+    struct ScopedTxBatch {
+        NetClient& net;
+        explicit ScopedTxBatch(NetClient& n) : net(n) { net.begin_tx_batch(); }
+        ~ScopedTxBatch() { net.end_tx_batch(); }
+        ScopedTxBatch(const ScopedTxBatch&) = delete;
+        ScopedTxBatch& operator=(const ScopedTxBatch&) = delete;
+    };
+
     void drain_incoming(std::vector<IncomingPacket>& out);
 
     NetStats stats() const;
@@ -80,6 +91,8 @@ private:
 
     std::mutex tx_mu_;
     std::vector<uint8_t> tx_buf_;
+    int tx_batch_depth_ = 0;
+    bool tx_batch_dirty_ = false;
 
     std::mutex rx_mu_;
     std::deque<IncomingPacket> rx_queue_;
