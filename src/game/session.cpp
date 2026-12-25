@@ -53,6 +53,7 @@ void GameSession::start(const Config& cfg) {
     pending_rmb_clicks_ = 0;
     pending_lmb_release_ = false;
     pending_rmb_release_ = false;
+    autotool_.reset();
     pending_block_edits_.clear();
     haste_amp = -1;
     mining_fatigue_amp = -1;
@@ -225,11 +226,11 @@ bool GameSession::start_digging_block(const RaycastResult& hit, ChunkWorld& worl
     }
     abort_digging();
     if (auto_tool && gamemode != 1) {
-        const uint8_t best_slot = select_best_hotbar_tool(
-            bid, inv, inv.selected_hotbar, physics.on_ground, physics.in_water,
+        const uint8_t target_slot = autotool_.on_dig_block(
+            bid, inv, physics.on_ground, physics.in_water,
             haste_amp, mining_fatigue_amp);
-        if (best_slot != inv.selected_hotbar) {
-            select_hotbar_slot(best_slot);
+        if (target_slot != inv.selected_hotbar) {
+            select_hotbar_slot_impl(target_slot);
         }
     }
     net_.send_packet_pair(
@@ -264,7 +265,7 @@ bool GameSession::start_digging_block(const RaycastResult& hit, ChunkWorld& worl
     return true;
 }
 
-void GameSession::select_hotbar_slot(uint8_t slot) {
+void GameSession::select_hotbar_slot_impl(uint8_t slot) {
     if (slot >= 9 || slot == inv.selected_hotbar) return;
     abort_digging();
     release_use_item(false);
@@ -272,6 +273,19 @@ void GameSession::select_hotbar_slot(uint8_t slot) {
     if (active_ && net_.is_play()) {
         net_.send_packet(p47::build_held_item_change(static_cast<int16_t>(slot)));
     }
+}
+
+void GameSession::restore_autotool_slot() {
+    const int8_t prev = autotool_.take_restore_slot();
+    if (prev >= 0 && prev < 9) {
+        select_hotbar_slot_impl(static_cast<uint8_t>(prev));
+    }
+}
+
+void GameSession::select_hotbar_slot(uint8_t slot) {
+    if (slot >= 9) return;
+    autotool_.reset();
+    select_hotbar_slot_impl(slot);
 }
 
 void GameSession::use_held_item() {
@@ -294,6 +308,8 @@ void GameSession::drop_held_item(bool whole_stack) {
 
 void GameSession::open_player_inventory() {
     if (inv.any_window_open()) return;
+    abort_digging();
+    restore_autotool_slot();
     if (active_ && net_.is_play()) {
         net_.send_packet(p47::build_client_status(2));
     }
@@ -399,6 +415,7 @@ RaycastResult GameSession::perform_left_click_impl(
     }
 
     if (hit.kind == RaycastResult::Kind::ENTITY) {
+        restore_autotool_slot();
         // Vanilla 1.8.9 order: ALWAYS emit C0A Animation BEFORE C02 UseEntity, flushed atomically
         net_.send_packet_pair(
             p47::build_animation(),
@@ -425,6 +442,9 @@ RaycastResult GameSession::perform_left_click_impl(
         if (!defer_abort_dig && is_digging) {
             abort_digging();
         }
+        if (!defer_abort_dig) {
+            restore_autotool_slot();
+        }
         hit = primary;
     }
     return hit;
@@ -435,6 +455,9 @@ RaycastResult GameSession::perform_right_click(
     bool record_cps, double override_alpha) {
     if (record_cps) combat.record_rmb(now_ns_val);
     if (!active_ || !has_spawned || !net_.is_play()) return {};
+    if (!is_digging && autotool_.active()) {
+        restore_autotool_slot();
+    }
 
     const double alpha = (override_alpha >= 0.0) ? override_alpha : tick_alpha();
     double ex = 0.0, ey = 0.0, ez = 0.0;
@@ -702,6 +725,7 @@ void GameSession::handle_packet(int32_t pkt_id, const uint8_t* payload, size_t p
             pending_rmb_clicks_ = 0;
             pending_lmb_release_ = false;
             pending_rmb_release_ = false;
+            autotool_.reset();
             pending_block_edits_.clear();
             haste_amp = -1;
             mining_fatigue_amp = -1;
@@ -745,6 +769,7 @@ void GameSession::handle_packet(int32_t pkt_id, const uint8_t* payload, size_t p
             pending_rmb_clicks_ = 0;
             pending_lmb_release_ = false;
             pending_rmb_release_ = false;
+            autotool_.reset();
             pending_block_edits_.clear();
             haste_amp = -1;
             mining_fatigue_amp = -1;
@@ -787,6 +812,7 @@ void GameSession::handle_packet(int32_t pkt_id, const uint8_t* payload, size_t p
         case p47::kS_HeldItemSlot: {
             int8_t slot = 0;
             if (r.read_i8(slot)) {
+                autotool_.reset();
                 abort_digging();
                 release_use_item(false);
                 inv.on_held_item_slot(slot);
@@ -805,6 +831,7 @@ void GameSession::handle_packet(int32_t pkt_id, const uint8_t* payload, size_t p
                 r.read_i32(horse_eid);
             }
             abort_digging();
+            restore_autotool_slot();
             release_use_item(false);
             inv.on_open_window(wid, type, title_json, slot_cnt);
             ++open_window_count;
@@ -1171,6 +1198,9 @@ void GameSession::update(uint64_t now_ns_val, const Config& cfg, const PlayerInp
                 }
                 if (!rmb_fired_this_tick && !is_using_item() && input.rmb_held &&
                     right_click_delay_ticks == 0 && !is_digging && world) {
+                    if (autotool_.active()) {
+                        restore_autotool_slot();
+                    }
                     const ItemStack& held = inv.held_item();
                     if (!held.empty()) {
                         const ItemUseKind uk = item_use_kind(held.id, held.damage);
@@ -1182,17 +1212,22 @@ void GameSession::update(uint64_t now_ns_val, const Config& cfg, const PlayerInp
             }
             pending_rmb_release_ = false;
 
-            if (lmb_hit_non_block && is_digging) {
-                abort_digging();
+            if (lmb_hit_non_block) {
+                if (is_digging) abort_digging();
+                restore_autotool_slot();
             }
             if (pending_lmb_release_) {
                 pending_lmb_release_ = false;
-                if (!input.lmb_held) abort_digging();
+                if (!input.lmb_held) {
+                    abort_digging();
+                    restore_autotool_slot();
+                }
             }
             if (!lmb_fired_this_tick) {
                 if (is_digging) {
                     if (!input.lmb_held || !world || is_using_item()) {
                         abort_digging();
+                        restore_autotool_slot();
                     } else {
                         const double reach_b = (gamemode == 1) ? 5.0 : 4.5;
                         const double reach_e = (gamemode == 1) ? 4.5 : 3.0;
@@ -1204,6 +1239,8 @@ void GameSession::update(uint64_t now_ns_val, const Config& cfg, const PlayerInp
                             abort_digging();
                             if (cur.kind == RaycastResult::Kind::BLOCK && dig_delay_ticks == 0) {
                                 start_digging_block(cur, *world, cfg.auto_tool);
+                            } else if (cur.kind != RaycastResult::Kind::BLOCK) {
+                                restore_autotool_slot();
                             }
                         } else {
                             const uint16_t bid = world->get_block_state(dig_x, dig_y, dig_z) >> 4;
@@ -1236,6 +1273,22 @@ void GameSession::update(uint64_t now_ns_val, const Config& cfg, const PlayerInp
                         physics.yaw, physics.pitch, reach_b, reach_e, entity_id, *world, entities, 1.0);
                     if (cur.kind == RaycastResult::Kind::BLOCK) {
                         start_digging_block(cur, *world, cfg.auto_tool);
+                    } else {
+                        restore_autotool_slot();
+                    }
+                }
+            }
+            if (!is_digging && autotool_.active()) {
+                if (!input.lmb_held || !world || is_using_item()) {
+                    restore_autotool_slot();
+                } else if (dig_delay_ticks > 0 || !lmb_fired_this_tick) {
+                    const double reach_b = (gamemode == 1) ? 5.0 : 4.5;
+                    const double reach_e = (gamemode == 1) ? 4.5 : 3.0;
+                    const RaycastResult cur = raycast_combat_d(
+                        physics.pos_x, physics.pos_y + static_cast<double>(physics.eye_height()), physics.pos_z,
+                        physics.yaw, physics.pitch, reach_b, reach_e, entity_id, *world, entities, 1.0);
+                    if (cur.kind != RaycastResult::Kind::BLOCK) {
+                        restore_autotool_slot();
                     }
                 }
             }

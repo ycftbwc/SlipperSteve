@@ -161,6 +161,8 @@ private:
     void handle_packet(int32_t pkt_id, const uint8_t* payload, size_t payload_len, const Config& cfg);
     void push_chat_line(const std::string& line);
     void sync_entity_hud_meta();
+    void select_hotbar_slot_impl(uint8_t slot);
+    void restore_autotool_slot();
     bool start_digging_block(const RaycastResult& hit, ChunkWorld& world, bool auto_tool = false);
     void predict_block_change(ChunkWorld& world, int32_t x, int32_t y, int32_t z, uint16_t new_state);
     void reconcile_block_packet(int32_t id, const uint8_t* data, size_t size);
@@ -196,6 +198,7 @@ private:
     int pending_rmb_clicks_ = 0;
     bool pending_lmb_release_ = false;
     bool pending_rmb_release_ = false;
+    AutoToolState autotool_;
     std::vector<PendingBlockEdit> pending_block_edits_;
 
     RxBatch rx_scratch_;

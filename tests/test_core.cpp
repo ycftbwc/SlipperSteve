@@ -2020,6 +2020,45 @@ void test_optimizations_and_autotool() {
         SS_CHECK(ss::select_best_hotbar_tool(7, inv, 0, true, false, -1, -1) == 0);   // bedrock -> keep current
         SS_CHECK(ss::select_best_hotbar_tool(46, inv, 0, true, false, -1, -1) == 0);  // TNT instant -> keep current
         SS_CHECK(ss::select_best_hotbar_tool(35, inv, 6, true, false, -1, -1) == 6);  // tie with held -> keep 6
+
+        // AutoTool switch-back state transitions
+        ss::AutoToolState at;
+        SS_CHECK(!at.active());
+        inv.selected_hotbar = 0;
+        SS_CHECK(at.on_dig_block(35, inv, true, false, -1, -1) == 2);  // wool -> shears
+        SS_CHECK(at.active() && at.prev_slot == 0);
+        SS_CHECK(at.take_restore_slot() == 0);
+        SS_CHECK(!at.active());
+        SS_CHECK(at.take_restore_slot() == -1);
+
+        // Chained multi-block mining preserves original slot 0
+        inv.selected_hotbar = 0;
+        SS_CHECK(at.on_dig_block(35, inv, true, false, -1, -1) == 2);  // wool -> shears
+        inv.selected_hotbar = 2;
+        SS_CHECK(at.prev_slot == 0);
+        SS_CHECK(at.on_dig_block(1, inv, true, false, -1, -1) == 4);   // stone -> Eff IV iron pick
+        inv.selected_hotbar = 4;
+        SS_CHECK(at.prev_slot == 0);
+        SS_CHECK(at.on_dig_block(5, inv, true, false, -1, -1) == 5);   // planks -> iron axe
+        inv.selected_hotbar = 5;
+        SS_CHECK(at.prev_slot == 0);
+        SS_CHECK(at.take_restore_slot() == 0 && !at.active());
+
+        // Sliding onto unbreakable / instant-break returns original slot and clears active
+        inv.selected_hotbar = 0;
+        SS_CHECK(at.on_dig_block(35, inv, true, false, -1, -1) == 2);
+        inv.selected_hotbar = 2;
+        SS_CHECK(at.on_dig_block(7, inv, true, false, -1, -1) == 0 && !at.active());
+        inv.selected_hotbar = 0;
+        SS_CHECK(at.on_dig_block(35, inv, true, false, -1, -1) == 2);
+        inv.selected_hotbar = 2;
+        SS_CHECK(at.on_dig_block(46, inv, true, false, -1, -1) == 0 && !at.active());
+
+        // Manual override cancels switch-back
+        inv.selected_hotbar = 0;
+        SS_CHECK(at.on_dig_block(35, inv, true, false, -1, -1) == 2 && at.active());
+        at.reset();
+        SS_CHECK(!at.active() && at.take_restore_slot() == -1);
     }
 
     // 6. HUD version counters & ItemStack::label_view()

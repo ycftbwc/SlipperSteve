@@ -70,6 +70,42 @@ uint8_t select_best_hotbar_tool(
     bool on_ground, bool in_water,
     int haste_amp, int mining_fatigue_amp);
 
+/// Tracks the original hotbar slot saved by AutoTool so it switches back when digging ends.
+struct AutoToolState {
+    int8_t prev_slot = -1;
+
+    bool active() const { return prev_slot >= 0 && prev_slot < 9; }
+    void reset() { prev_slot = -1; }
+
+    uint8_t on_dig_block(
+        uint16_t block_id, const InventoryState& inv,
+        bool on_ground, bool in_water,
+        int haste_amp, int mining_fatigue_amp) {
+        const uint8_t cur = (inv.selected_hotbar < 9u) ? inv.selected_hotbar : 0u;
+        const uint8_t pref = active() ? static_cast<uint8_t>(prev_slot) : cur;
+        const uint8_t best = select_best_hotbar_tool(
+            block_id, inv, pref, on_ground, in_water, haste_amp, mining_fatigue_amp);
+        if (best == pref) {
+            prev_slot = -1;
+            return pref;
+        }
+        if (!active()) {
+            prev_slot = static_cast<int8_t>(cur);
+        }
+        return best;
+    }
+
+    int8_t take_restore_slot() {
+        if (!active()) {
+            prev_slot = -1;
+            return -1;
+        }
+        const int8_t slot = prev_slot;
+        prev_slot = -1;
+        return slot;
+    }
+};
+
 /// 3D Amanatides-Woo integer voxel DDA line-of-sight check (skips start and target voxels; unloaded = transparent).
 bool ray_unoccluded_voxel_dda(
     double ox, double oy, double oz,
