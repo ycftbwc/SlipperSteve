@@ -58,9 +58,11 @@ public:
     void destroy();
 
     void poll_events();
+    void wait_events_timeout_ms(int timeout_ms);
     void swap_buffers();
 
     bool should_close() const { return should_close_; }
+    bool is_focused() const { return !focus_known_ || toplevel_activated_ || keyboard_focused_; }
     uint32_t width() const { return fb_width_; }
     uint32_t height() const { return fb_height_; }
     bool is_tearing_active() const { return tearing_control_ != nullptr; }
@@ -108,7 +110,7 @@ public:
     void handle_registry_global(wl_registry* reg, uint32_t name, const char* iface, uint32_t ver);
     void handle_seat_capabilities(uint32_t caps);
     void handle_xdg_surface_configure(uint32_t serial);
-    void handle_xdg_toplevel_configure(int32_t w, int32_t h);
+    void handle_xdg_toplevel_configure(int32_t w, int32_t h, bool activated, bool has_states);
     void handle_xdg_toplevel_close();
     void handle_keyboard_keymap(uint32_t format, int32_t fd, uint32_t size);
     void handle_keyboard_enter();
@@ -160,6 +162,9 @@ private:
     int32_t pending_width_ = 0;
     int32_t pending_height_ = 0;
     bool configured_ = false;
+    bool toplevel_activated_ = true;
+    bool keyboard_focused_ = true;
+    bool focus_known_ = false;
     bool should_close_ = false;
     bool interactive_lock_enabled_ = false;
     bool pointer_locked_ = false;

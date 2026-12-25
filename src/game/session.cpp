@@ -33,6 +33,7 @@ void GameSession::start(const Config& cfg) {
     block_places_sent = 0;
     ticks_sent = 0;
     chat_log_.clear();
+    ++chat_version_;
     pending_auto_cmds_ = cfg.auto_cmds;
     next_auto_cmd_ = 0;
     spawn_time_ns_ = 0;
@@ -81,11 +82,11 @@ void GameSession::push_chat_line(const std::string& line) {
         chat_log_.pop_front();
     }
     chat_log_.push_back(line);
+    ++chat_version_;
 }
 
 void GameSession::sync_entity_hud_meta() {
     for (auto& [eid, ent] : entities.entities) {
-        (void)eid;
         if (ent.kind != Entity::Kind::PLAYER) continue;
         const std::string resolved = hud_state.lookup_player_name(ent.uuid);
         if (!resolved.empty()) {
@@ -97,6 +98,16 @@ void GameSession::sync_entity_hud_meta() {
             col = hud_state.player_display_color(ent.uuid);
         }
         ent.team_rgba = col;
+        if (ent.name.empty()) {
+            ent.cached_nametag = "P#" + std::to_string(eid);
+        } else {
+            const std::string pfx = hud_state.team_prefix_for(ent.name);
+            if (!pfx.empty() && !ent.name.starts_with(pfx)) {
+                ent.cached_nametag = pfx + ent.name;
+            } else {
+                ent.cached_nametag = ent.name;
+            }
+        }
     }
 }
 
@@ -206,13 +217,21 @@ void GameSession::release_use_item(bool send_packet) {
     item_use_max_ticks = 0;
 }
 
-bool GameSession::start_digging_block(const RaycastResult& hit, ChunkWorld& world) {
+bool GameSession::start_digging_block(const RaycastResult& hit, ChunkWorld& world, bool auto_tool) {
     const uint16_t bid = world.get_block_state(hit.bx, hit.by, hit.bz) >> 4;
     if (bid == 0) return false;
     if (is_digging && hit.bx == dig_x && hit.by == dig_y && hit.bz == dig_z) {
         return true;
     }
     abort_digging();
+    if (auto_tool && gamemode != 1) {
+        const uint8_t best_slot = select_best_hotbar_tool(
+            bid, inv, inv.selected_hotbar, physics.on_ground, physics.in_water,
+            haste_amp, mining_fatigue_amp);
+        if (best_slot != inv.selected_hotbar) {
+            select_hotbar_slot(best_slot);
+        }
+    }
     net_.send_packet_pair(
         p47::build_animation(),
         p47::build_player_digging(0, hit.bx, hit.by, hit.bz, hit.face));
@@ -397,7 +416,7 @@ RaycastResult GameSession::perform_left_click_impl(
         else pending_hit_cue = true;
         physics.on_attack_hit(inv.held_item().has_knockback_enchant);
     } else if (primary.kind == RaycastResult::Kind::BLOCK) {
-        start_digging_block(primary, world);
+        start_digging_block(primary, world, cfg.auto_tool);
         hit = primary;
     } else {
         net_.send_packet(p47::build_animation());
@@ -1184,7 +1203,7 @@ void GameSession::update(uint64_t now_ns_val, const Config& cfg, const PlayerInp
                             cur.bx != dig_x || cur.by != dig_y || cur.bz != dig_z) {
                             abort_digging();
                             if (cur.kind == RaycastResult::Kind::BLOCK && dig_delay_ticks == 0) {
-                                start_digging_block(cur, *world);
+                                start_digging_block(cur, *world, cfg.auto_tool);
                             }
                         } else {
                             const uint16_t bid = world->get_block_state(dig_x, dig_y, dig_z) >> 4;
@@ -1216,7 +1235,7 @@ void GameSession::update(uint64_t now_ns_val, const Config& cfg, const PlayerInp
                         physics.pos_x, physics.pos_y + static_cast<double>(physics.eye_height()), physics.pos_z,
                         physics.yaw, physics.pitch, reach_b, reach_e, entity_id, *world, entities, 1.0);
                     if (cur.kind == RaycastResult::Kind::BLOCK) {
-                        start_digging_block(cur, *world);
+                        start_digging_block(cur, *world, cfg.auto_tool);
                     }
                 }
             }

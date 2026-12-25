@@ -1,6 +1,6 @@
 #include "world/chunk_mesher.hpp"
 
-#include <cstring>
+#include <bit>
 #include <sched.h>
 #include <sys/resource.h>
 
@@ -8,23 +8,36 @@ namespace ss {
 
 namespace {
 
-inline void emit_greedy_mask_world(
-    uint32_t* mask,
+constexpr uint32_t kInteriorBits = 0x1FFFEu;  // bits 1..16
+
+inline void emit_greedy_mask_bits_world(
+    const uint32_t* mask,
+    uint16_t active_rows[16],
     uint32_t slice,
     uint32_t face,
     std::vector<PackedQuad>& out) {
     for (uint32_t v = 0; v < 16u; ++v) {
-        for (uint32_t u = 0; u < 16u;) {
+        uint16_t row_bits = active_rows[v];
+        while (row_bits != 0u) {
+            const uint32_t u = static_cast<uint32_t>(std::countr_zero(row_bits));
             const uint32_t color = mask[v * 16u + u];
-            if (color == 0u) {
-                ++u;
-                continue;
-            }
+
             uint32_t w = 1u;
-            while (u + w < 16u && mask[v * 16u + (u + w)] == color) ++w;
+            uint32_t span_bits = (1u << u);
+            while (u + w < 16u) {
+                const uint32_t next_bit = (1u << (u + w));
+                if ((row_bits & next_bit) == 0u || mask[v * 16u + (u + w)] != color) {
+                    break;
+                }
+                span_bits |= next_bit;
+                ++w;
+            }
 
             uint32_t h = 1u;
             while (v + h < 16u) {
+                if ((active_rows[v + h] & span_bits) != span_bits) {
+                    break;
+                }
                 bool match = true;
                 const uint32_t* row = &mask[(v + h) * 16u + u];
                 for (uint32_t k = 0; k < w; ++k) {
@@ -48,17 +61,45 @@ inline void emit_greedy_mask_world(
                 default: break;
             }
             out.push_back(pack_quad(x, y, z, w, h, face, 0u, 0u, color));
-            for (uint32_t dv = 0; dv < h; ++dv) {
-                std::memset(&mask[(v + dv) * 16u + u], 0, w * sizeof(uint32_t));
+
+            const uint16_t clear_mask = static_cast<uint16_t>(~span_bits);
+            row_bits &= clear_mask;
+            active_rows[v] = row_bits;
+            for (uint32_t dv = 1u; dv < h; ++dv) {
+                active_rows[v + dv] &= clear_mask;
             }
-            u += w;
         }
     }
+}
+
+inline bool translucent_face_visible(uint16_t st, uint16_t nst, const BlockPalette& pal) {
+    const uint8_t nk = pal.kind_for_state(nst);
+    return (nk == BLK_KIND_AIR) || (nk == BLK_KIND_TRANSLUCENT && (st >> 4) != (nst >> 4));
 }
 
 }  // namespace
 
 uint64_t compute_section_visibility(const PaddedSection& sec, const BlockPalette& pal) {
+    uint16_t op_occ[16][16]{};
+    int opaque_count = 0;
+    for (int y = 0; y < 16; ++y) {
+        for (int z = 0; z < 16; ++z) {
+            const uint16_t* row_ptr = &sec.blocks[PaddedSection::index(1, y + 1, z + 1)];
+            uint16_t bits = 0u;
+            for (int x = 0; x < 16; ++x) {
+                if (pal.kind_for_state(row_ptr[x]) == BLK_KIND_OPAQUE) {
+                    bits |= static_cast<uint16_t>(1u << x);
+                }
+            }
+            op_occ[y][z] = bits;
+            opaque_count += std::popcount(bits);
+        }
+    }
+
+    // By Menger's Theorem, the min vertex cut between any pair of faces in a 16^3 grid is 256.
+    if (opaque_count < 256) return 0xFFFFFFFFFULL;
+    if (opaque_count == 4096) return 0ULL;
+
     uint8_t visited[4096]{};
     uint16_t bfs_q[4096];
     uint64_t vis_mask = 0;
@@ -71,10 +112,9 @@ uint64_t compute_section_visibility(const PaddedSection& sec, const BlockPalette
         for (int sz = 0; sz < 16; ++sz) {
             for (int sx = 0; sx < 16; ++sx) {
                 if (sx != 0 && sx != 15 && sy != 0 && sy != 15 && sz != 0 && sz != 15) continue;
+                if ((op_occ[sy][sz] & static_cast<uint16_t>(1u << sx)) != 0u) continue;
                 const uint16_t start_id = cell_idx(sx, sy, sz);
                 if (visited[start_id]) continue;
-                const uint16_t st = sec.blocks[PaddedSection::index(sx + 1, sy + 1, sz + 1)];
-                if (pal.kind_for_state(st) == BLK_KIND_OPAQUE) continue;
 
                 uint8_t faces_touched = 0;
                 int head = 0, tail = 0;
@@ -96,10 +136,9 @@ uint64_t compute_section_visibility(const PaddedSection& sec, const BlockPalette
 
                     auto try_push = [&](int nx, int ny, int nz) {
                         if (nx < 0 || nx >= 16 || ny < 0 || ny >= 16 || nz < 0 || nz >= 16) return;
+                        if ((op_occ[ny][nz] & static_cast<uint16_t>(1u << nx)) != 0u) return;
                         const uint16_t nid = cell_idx(nx, ny, nz);
                         if (visited[nid]) return;
-                        const uint16_t nst = sec.blocks[PaddedSection::index(nx + 1, ny + 1, nz + 1)];
-                        if (pal.kind_for_state(nst) == BLK_KIND_OPAQUE) return;
                         visited[nid] = 1;
                         bfs_q[tail++] = nid;
                     };
@@ -119,6 +158,7 @@ uint64_t compute_section_visibility(const PaddedSection& sec, const BlockPalette
                         }
                     }
                 }
+                if (vis_mask == 0xFFFFFFFFFULL) return 0xFFFFFFFFFULL;
             }
         }
     }
@@ -130,107 +170,395 @@ void greedy_mesh_section_world(
     const BlockPalette& pal,
     std::vector<PackedQuad>& out_opaque,
     std::vector<PackedQuad>& out_translucent) {
-    uint32_t mask_op[16 * 16];
-    uint32_t mask_tr[16 * 16];
+    uint32_t op_occ[18][18]{};
+    uint32_t tr_occ[18][18]{};
+    uint32_t any_interior_op = 0u;
+    uint32_t any_interior_tr = 0u;
 
-    auto eval_face = [&](uint16_t st, uint16_t nst, uint32_t& op_out, uint32_t& tr_out, bool& any_op, bool& any_tr) {
-        const uint8_t k = pal.kind_for_state(st);
-        if (k == BLK_KIND_AIR) {
-            op_out = 0u;
-            tr_out = 0u;
-            return;
-        }
-        const uint8_t nk = pal.kind_for_state(nst);
-        if (k == BLK_KIND_OPAQUE) {
-            const uint32_t c = (nk != BLK_KIND_OPAQUE) ? pal.color_for_state(st) : 0u;
-            op_out = c;
-            tr_out = 0u;
-            any_op |= (c != 0u);
-        } else {  // BLK_KIND_TRANSLUCENT
-            const bool show = (nk == BLK_KIND_AIR) || (nk == BLK_KIND_TRANSLUCENT && (st >> 4) != (nst >> 4));
-            const uint32_t c = show ? pal.color_for_state(st) : 0u;
-            op_out = 0u;
-            tr_out = c;
-            any_tr |= (c != 0u);
-        }
-    };
-
-    // +X / -X
-    for (uint32_t x = 0; x < 16u; ++x) {
-        const int px = static_cast<int>(x) + 1;
-        bool any_op = false, any_tr = false;
-        for (uint32_t z = 0; z < 16u; ++z) {
-            for (uint32_t y = 0; y < 16u; ++y) {
-                const uint16_t st = sec.blocks[PaddedSection::index(px, static_cast<int>(y) + 1, static_cast<int>(z) + 1)];
-                const uint16_t nst = sec.blocks[PaddedSection::index(px + 1, static_cast<int>(y) + 1, static_cast<int>(z) + 1)];
-                eval_face(st, nst, mask_op[z * 16u + y], mask_tr[z * 16u + y], any_op, any_tr);
+    for (int py = 0; py < 18; ++py) {
+        const bool in_y = (py >= 1 && py <= 16);
+        for (int pz = 0; pz < 18; ++pz) {
+            const uint16_t* row_ptr = &sec.blocks[PaddedSection::index(0, py, pz)];
+            uint32_t op_bits = 0u;
+            uint32_t tr_bits = 0u;
+            for (int px = 0; px < 18; ++px) {
+                const uint8_t k = pal.kind_for_state(row_ptr[px]);
+                const uint32_t bit = 1u << static_cast<uint32_t>(px);
+                if (k == BLK_KIND_OPAQUE) op_bits |= bit;
+                else if (k == BLK_KIND_TRANSLUCENT) tr_bits |= bit;
+            }
+            op_occ[py][pz] = op_bits;
+            tr_occ[py][pz] = tr_bits;
+            if (in_y && pz >= 1 && pz <= 16) {
+                any_interior_op |= (op_bits & kInteriorBits);
+                any_interior_tr |= (tr_bits & kInteriorBits);
             }
         }
-        if (any_op) emit_greedy_mask_world(mask_op, x, FACE_POS_X, out_opaque);
-        if (any_tr) emit_greedy_mask_world(mask_tr, x, FACE_POS_X, out_translucent);
+    }
+    if (any_interior_op == 0u && any_interior_tr == 0u) return;
 
-        any_op = false; any_tr = false;
+    uint32_t mask[16 * 16];
+    uint16_t active[16];
+
+    // 1. Bit-parallel opaque meshing
+    if (any_interior_op != 0u) {
+        uint16_t exp_px[16][16]{};
+        uint16_t exp_nx[16][16]{};
+        uint16_t px_slices = 0u;
+        uint16_t nx_slices = 0u;
         for (uint32_t y = 0; y < 16u; ++y) {
+            const int py = static_cast<int>(y) + 1;
+            const uint16_t y_bit = static_cast<uint16_t>(1u << y);
             for (uint32_t z = 0; z < 16u; ++z) {
-                const uint16_t st = sec.blocks[PaddedSection::index(px, static_cast<int>(y) + 1, static_cast<int>(z) + 1)];
-                const uint16_t nst = sec.blocks[PaddedSection::index(px - 1, static_cast<int>(y) + 1, static_cast<int>(z) + 1)];
-                eval_face(st, nst, mask_op[y * 16u + z], mask_tr[y * 16u + z], any_op, any_tr);
+                const uint32_t row = op_occ[py][static_cast<int>(z) + 1];
+                uint32_t pos = ((row & ~(row >> 1)) & kInteriorBits) >> 1;
+                while (pos != 0u) {
+                    const uint32_t x = static_cast<uint32_t>(std::countr_zero(pos));
+                    pos &= pos - 1u;
+                    exp_px[x][z] |= y_bit;
+                    px_slices |= static_cast<uint16_t>(1u << x);
+                }
+                uint32_t neg = ((row & ~(row << 1)) & kInteriorBits) >> 1;
+                const uint16_t z_bit = static_cast<uint16_t>(1u << z);
+                while (neg != 0u) {
+                    const uint32_t x = static_cast<uint32_t>(std::countr_zero(neg));
+                    neg &= neg - 1u;
+                    exp_nx[x][y] |= z_bit;
+                    nx_slices |= static_cast<uint16_t>(1u << x);
+                }
             }
         }
-        if (any_op) emit_greedy_mask_world(mask_op, x, FACE_NEG_X, out_opaque);
-        if (any_tr) emit_greedy_mask_world(mask_tr, x, FACE_NEG_X, out_translucent);
+        while (px_slices != 0u) {
+            const uint32_t x = static_cast<uint32_t>(std::countr_zero(px_slices));
+            px_slices &= px_slices - 1u;
+            const int px = static_cast<int>(x) + 1;
+            for (uint32_t z = 0; z < 16u; ++z) {
+                uint16_t yb = exp_px[x][z];
+                uint16_t act = 0u;
+                while (yb != 0u) {
+                    const uint32_t y = static_cast<uint32_t>(std::countr_zero(yb));
+                    yb &= yb - 1u;
+                    const uint32_t c = pal.color_for_state(
+                        sec.blocks[PaddedSection::index(px, static_cast<int>(y) + 1, static_cast<int>(z) + 1)]);
+                    if (c != 0u) {
+                        mask[z * 16u + y] = c;
+                        act |= static_cast<uint16_t>(1u << y);
+                    }
+                }
+                active[z] = act;
+            }
+            emit_greedy_mask_bits_world(mask, active, x, FACE_POS_X, out_opaque);
+        }
+        while (nx_slices != 0u) {
+            const uint32_t x = static_cast<uint32_t>(std::countr_zero(nx_slices));
+            nx_slices &= nx_slices - 1u;
+            const int px = static_cast<int>(x) + 1;
+            for (uint32_t y = 0; y < 16u; ++y) {
+                uint16_t zb = exp_nx[x][y];
+                uint16_t act = 0u;
+                while (zb != 0u) {
+                    const uint32_t z = static_cast<uint32_t>(std::countr_zero(zb));
+                    zb &= zb - 1u;
+                    const uint32_t c = pal.color_for_state(
+                        sec.blocks[PaddedSection::index(px, static_cast<int>(y) + 1, static_cast<int>(z) + 1)]);
+                    if (c != 0u) {
+                        mask[y * 16u + z] = c;
+                        act |= static_cast<uint16_t>(1u << z);
+                    }
+                }
+                active[y] = act;
+            }
+            emit_greedy_mask_bits_world(mask, active, x, FACE_NEG_X, out_opaque);
+        }
+
+        // +Y / -Y
+        for (uint32_t y = 0; y < 16u; ++y) {
+            const int py = static_cast<int>(y) + 1;
+            uint16_t active_py[16]{};
+            bool any_py = false;
+            for (uint32_t z = 0; z < 16u; ++z) {
+                const int pz = static_cast<int>(z) + 1;
+                uint32_t bits = ((op_occ[py][pz] & ~op_occ[py + 1][pz]) & kInteriorBits) >> 1;
+                if (bits == 0u) continue;
+                const uint16_t z_bit = static_cast<uint16_t>(1u << z);
+                const uint16_t* row_ptr = &sec.blocks[PaddedSection::index(1, py, pz)];
+                while (bits != 0u) {
+                    const uint32_t x = static_cast<uint32_t>(std::countr_zero(bits));
+                    bits &= bits - 1u;
+                    const uint32_t c = pal.color_for_state(row_ptr[x]);
+                    if (c != 0u) {
+                        mask[x * 16u + z] = c;
+                        active_py[x] |= z_bit;
+                        any_py = true;
+                    }
+                }
+            }
+            if (any_py) emit_greedy_mask_bits_world(mask, active_py, y, FACE_POS_Y, out_opaque);
+
+            bool any_ny = false;
+            for (uint32_t z = 0; z < 16u; ++z) {
+                const int pz = static_cast<int>(z) + 1;
+                uint32_t bits = ((op_occ[py][pz] & ~op_occ[py - 1][pz]) & kInteriorBits) >> 1;
+                uint16_t act = 0u;
+                if (bits != 0u) {
+                    const uint16_t* row_ptr = &sec.blocks[PaddedSection::index(1, py, pz)];
+                    while (bits != 0u) {
+                        const uint32_t x = static_cast<uint32_t>(std::countr_zero(bits));
+                        bits &= bits - 1u;
+                        const uint32_t c = pal.color_for_state(row_ptr[x]);
+                        if (c != 0u) {
+                            mask[z * 16u + x] = c;
+                            act |= static_cast<uint16_t>(1u << x);
+                            any_ny = true;
+                        }
+                    }
+                }
+                active[z] = act;
+            }
+            if (any_ny) emit_greedy_mask_bits_world(mask, active, y, FACE_NEG_Y, out_opaque);
+        }
+
+        // +Z / -Z
+        for (uint32_t z = 0; z < 16u; ++z) {
+            const int pz = static_cast<int>(z) + 1;
+            bool any_pz = false;
+            for (uint32_t y = 0; y < 16u; ++y) {
+                const int py = static_cast<int>(y) + 1;
+                uint32_t bits = ((op_occ[py][pz] & ~op_occ[py][pz + 1]) & kInteriorBits) >> 1;
+                uint16_t act = 0u;
+                if (bits != 0u) {
+                    const uint16_t* row_ptr = &sec.blocks[PaddedSection::index(1, py, pz)];
+                    while (bits != 0u) {
+                        const uint32_t x = static_cast<uint32_t>(std::countr_zero(bits));
+                        bits &= bits - 1u;
+                        const uint32_t c = pal.color_for_state(row_ptr[x]);
+                        if (c != 0u) {
+                            mask[y * 16u + x] = c;
+                            act |= static_cast<uint16_t>(1u << x);
+                            any_pz = true;
+                        }
+                    }
+                }
+                active[y] = act;
+            }
+            if (any_pz) emit_greedy_mask_bits_world(mask, active, z, FACE_POS_Z, out_opaque);
+
+            uint16_t active_nz[16]{};
+            bool any_nz = false;
+            for (uint32_t y = 0; y < 16u; ++y) {
+                const int py = static_cast<int>(y) + 1;
+                uint32_t bits = ((op_occ[py][pz] & ~op_occ[py][pz - 1]) & kInteriorBits) >> 1;
+                if (bits == 0u) continue;
+                const uint16_t y_bit = static_cast<uint16_t>(1u << y);
+                const uint16_t* row_ptr = &sec.blocks[PaddedSection::index(1, py, pz)];
+                while (bits != 0u) {
+                    const uint32_t x = static_cast<uint32_t>(std::countr_zero(bits));
+                    bits &= bits - 1u;
+                    const uint32_t c = pal.color_for_state(row_ptr[x]);
+                    if (c != 0u) {
+                        mask[x * 16u + y] = c;
+                        active_nz[x] |= y_bit;
+                        any_nz = true;
+                    }
+                }
+            }
+            if (any_nz) emit_greedy_mask_bits_world(mask, active_nz, z, FACE_NEG_Z, out_opaque);
+        }
     }
 
-    // +Y / -Y
-    for (uint32_t y = 0; y < 16u; ++y) {
-        const int py = static_cast<int>(y) + 1;
-        bool any_op = false, any_tr = false;
-        for (uint32_t x = 0; x < 16u; ++x) {
-            for (uint32_t z = 0; z < 16u; ++z) {
-                const uint16_t st = sec.blocks[PaddedSection::index(static_cast<int>(x) + 1, py, static_cast<int>(z) + 1)];
-                const uint16_t nst = sec.blocks[PaddedSection::index(static_cast<int>(x) + 1, py + 1, static_cast<int>(z) + 1)];
-                eval_face(st, nst, mask_op[x * 16u + z], mask_tr[x * 16u + z], any_op, any_tr);
-            }
-        }
-        if (any_op) emit_greedy_mask_world(mask_op, y, FACE_POS_Y, out_opaque);
-        if (any_tr) emit_greedy_mask_world(mask_tr, y, FACE_POS_Y, out_translucent);
-
-        any_op = false; any_tr = false;
-        for (uint32_t z = 0; z < 16u; ++z) {
-            for (uint32_t x = 0; x < 16u; ++x) {
-                const uint16_t st = sec.blocks[PaddedSection::index(static_cast<int>(x) + 1, py, static_cast<int>(z) + 1)];
-                const uint16_t nst = sec.blocks[PaddedSection::index(static_cast<int>(x) + 1, py - 1, static_cast<int>(z) + 1)];
-                eval_face(st, nst, mask_op[z * 16u + x], mask_tr[z * 16u + x], any_op, any_tr);
-            }
-        }
-        if (any_op) emit_greedy_mask_world(mask_op, y, FACE_NEG_Y, out_opaque);
-        if (any_tr) emit_greedy_mask_world(mask_tr, y, FACE_NEG_Y, out_translucent);
-    }
-
-    // +Z / -Z
-    for (uint32_t z = 0; z < 16u; ++z) {
-        const int pz = static_cast<int>(z) + 1;
-        bool any_op = false, any_tr = false;
+    // 2. Translucent meshing (only executed when the section contains translucent blocks)
+    if (any_interior_tr != 0u) {
+        uint16_t exp_px[16][16]{};
+        uint16_t exp_nx[16][16]{};
+        uint16_t px_slices = 0u;
+        uint16_t nx_slices = 0u;
         for (uint32_t y = 0; y < 16u; ++y) {
-            for (uint32_t x = 0; x < 16u; ++x) {
-                const uint16_t st = sec.blocks[PaddedSection::index(static_cast<int>(x) + 1, static_cast<int>(y) + 1, pz)];
-                const uint16_t nst = sec.blocks[PaddedSection::index(static_cast<int>(x) + 1, static_cast<int>(y) + 1, pz + 1)];
-                eval_face(st, nst, mask_op[y * 16u + x], mask_tr[y * 16u + x], any_op, any_tr);
+            const int py = static_cast<int>(y) + 1;
+            const uint16_t y_bit = static_cast<uint16_t>(1u << y);
+            for (uint32_t z = 0; z < 16u; ++z) {
+                const int pz = static_cast<int>(z) + 1;
+                const uint32_t tr_row = tr_occ[py][pz];
+                if ((tr_row & kInteriorBits) == 0u) continue;
+                const uint32_t op_row = op_occ[py][pz];
+                uint32_t pos = ((tr_row & ~(op_row >> 1)) & kInteriorBits) >> 1;
+                while (pos != 0u) {
+                    const uint32_t x = static_cast<uint32_t>(std::countr_zero(pos));
+                    pos &= pos - 1u;
+                    exp_px[x][z] |= y_bit;
+                    px_slices |= static_cast<uint16_t>(1u << x);
+                }
+                uint32_t neg = ((tr_row & ~(op_row << 1)) & kInteriorBits) >> 1;
+                const uint16_t z_bit = static_cast<uint16_t>(1u << z);
+                while (neg != 0u) {
+                    const uint32_t x = static_cast<uint32_t>(std::countr_zero(neg));
+                    neg &= neg - 1u;
+                    exp_nx[x][y] |= z_bit;
+                    nx_slices |= static_cast<uint16_t>(1u << x);
+                }
             }
         }
-        if (any_op) emit_greedy_mask_world(mask_op, z, FACE_POS_Z, out_opaque);
-        if (any_tr) emit_greedy_mask_world(mask_tr, z, FACE_POS_Z, out_translucent);
-
-        any_op = false; any_tr = false;
-        for (uint32_t x = 0; x < 16u; ++x) {
+        while (px_slices != 0u) {
+            const uint32_t x = static_cast<uint32_t>(std::countr_zero(px_slices));
+            px_slices &= px_slices - 1u;
+            const int px = static_cast<int>(x) + 1;
+            bool any = false;
+            for (uint32_t z = 0; z < 16u; ++z) {
+                uint16_t yb = exp_px[x][z];
+                uint16_t act = 0u;
+                while (yb != 0u) {
+                    const uint32_t y = static_cast<uint32_t>(std::countr_zero(yb));
+                    yb &= yb - 1u;
+                    const uint16_t st = sec.blocks[PaddedSection::index(px, static_cast<int>(y) + 1, static_cast<int>(z) + 1)];
+                    const uint16_t nst = sec.blocks[PaddedSection::index(px + 1, static_cast<int>(y) + 1, static_cast<int>(z) + 1)];
+                    if (translucent_face_visible(st, nst, pal)) {
+                        const uint32_t c = pal.color_for_state(st);
+                        if (c != 0u) {
+                            mask[z * 16u + y] = c;
+                            act |= static_cast<uint16_t>(1u << y);
+                            any = true;
+                        }
+                    }
+                }
+                active[z] = act;
+            }
+            if (any) emit_greedy_mask_bits_world(mask, active, x, FACE_POS_X, out_translucent);
+        }
+        while (nx_slices != 0u) {
+            const uint32_t x = static_cast<uint32_t>(std::countr_zero(nx_slices));
+            nx_slices &= nx_slices - 1u;
+            const int px = static_cast<int>(x) + 1;
+            bool any = false;
             for (uint32_t y = 0; y < 16u; ++y) {
-                const uint16_t st = sec.blocks[PaddedSection::index(static_cast<int>(x) + 1, static_cast<int>(y) + 1, pz)];
-                const uint16_t nst = sec.blocks[PaddedSection::index(static_cast<int>(x) + 1, static_cast<int>(y) + 1, pz - 1)];
-                eval_face(st, nst, mask_op[x * 16u + y], mask_tr[x * 16u + y], any_op, any_tr);
+                uint16_t zb = exp_nx[x][y];
+                uint16_t act = 0u;
+                while (zb != 0u) {
+                    const uint32_t z = static_cast<uint32_t>(std::countr_zero(zb));
+                    zb &= zb - 1u;
+                    const uint16_t st = sec.blocks[PaddedSection::index(px, static_cast<int>(y) + 1, static_cast<int>(z) + 1)];
+                    const uint16_t nst = sec.blocks[PaddedSection::index(px - 1, static_cast<int>(y) + 1, static_cast<int>(z) + 1)];
+                    if (translucent_face_visible(st, nst, pal)) {
+                        const uint32_t c = pal.color_for_state(st);
+                        if (c != 0u) {
+                            mask[y * 16u + z] = c;
+                            act |= static_cast<uint16_t>(1u << z);
+                            any = true;
+                        }
+                    }
+                }
+                active[y] = act;
             }
+            if (any) emit_greedy_mask_bits_world(mask, active, x, FACE_NEG_X, out_translucent);
         }
-        if (any_op) emit_greedy_mask_world(mask_op, z, FACE_NEG_Z, out_opaque);
-        if (any_tr) emit_greedy_mask_world(mask_tr, z, FACE_NEG_Z, out_translucent);
+
+        // +Y / -Y
+        for (uint32_t y = 0; y < 16u; ++y) {
+            const int py = static_cast<int>(y) + 1;
+            uint16_t active_py[16]{};
+            bool any_py = false;
+            for (uint32_t z = 0; z < 16u; ++z) {
+                const int pz = static_cast<int>(z) + 1;
+                uint32_t bits = ((tr_occ[py][pz] & ~op_occ[py + 1][pz]) & kInteriorBits) >> 1;
+                if (bits == 0u) continue;
+                const uint16_t z_bit = static_cast<uint16_t>(1u << z);
+                const uint16_t* row_ptr = &sec.blocks[PaddedSection::index(1, py, pz)];
+                const uint16_t* nb_ptr = &sec.blocks[PaddedSection::index(1, py + 1, pz)];
+                while (bits != 0u) {
+                    const uint32_t x = static_cast<uint32_t>(std::countr_zero(bits));
+                    bits &= bits - 1u;
+                    const uint16_t st = row_ptr[x];
+                    if (translucent_face_visible(st, nb_ptr[x], pal)) {
+                        const uint32_t c = pal.color_for_state(st);
+                        if (c != 0u) {
+                            mask[x * 16u + z] = c;
+                            active_py[x] |= z_bit;
+                            any_py = true;
+                        }
+                    }
+                }
+            }
+            if (any_py) emit_greedy_mask_bits_world(mask, active_py, y, FACE_POS_Y, out_translucent);
+
+            bool any_ny = false;
+            for (uint32_t z = 0; z < 16u; ++z) {
+                const int pz = static_cast<int>(z) + 1;
+                uint32_t bits = ((tr_occ[py][pz] & ~op_occ[py - 1][pz]) & kInteriorBits) >> 1;
+                uint16_t act = 0u;
+                if (bits != 0u) {
+                    const uint16_t* row_ptr = &sec.blocks[PaddedSection::index(1, py, pz)];
+                    const uint16_t* nb_ptr = &sec.blocks[PaddedSection::index(1, py - 1, pz)];
+                    while (bits != 0u) {
+                        const uint32_t x = static_cast<uint32_t>(std::countr_zero(bits));
+                        bits &= bits - 1u;
+                        const uint16_t st = row_ptr[x];
+                        if (translucent_face_visible(st, nb_ptr[x], pal)) {
+                            const uint32_t c = pal.color_for_state(st);
+                            if (c != 0u) {
+                                mask[z * 16u + x] = c;
+                                act |= static_cast<uint16_t>(1u << x);
+                                any_ny = true;
+                            }
+                        }
+                    }
+                }
+                active[z] = act;
+            }
+            if (any_ny) emit_greedy_mask_bits_world(mask, active, y, FACE_NEG_Y, out_translucent);
+        }
+
+        // +Z / -Z
+        for (uint32_t z = 0; z < 16u; ++z) {
+            const int pz = static_cast<int>(z) + 1;
+            bool any_pz = false;
+            for (uint32_t y = 0; y < 16u; ++y) {
+                const int py = static_cast<int>(y) + 1;
+                uint32_t bits = ((tr_occ[py][pz] & ~op_occ[py][pz + 1]) & kInteriorBits) >> 1;
+                uint16_t act = 0u;
+                if (bits != 0u) {
+                    const uint16_t* row_ptr = &sec.blocks[PaddedSection::index(1, py, pz)];
+                    const uint16_t* nb_ptr = &sec.blocks[PaddedSection::index(1, py, pz + 1)];
+                    while (bits != 0u) {
+                        const uint32_t x = static_cast<uint32_t>(std::countr_zero(bits));
+                        bits &= bits - 1u;
+                        const uint16_t st = row_ptr[x];
+                        if (translucent_face_visible(st, nb_ptr[x], pal)) {
+                            const uint32_t c = pal.color_for_state(st);
+                            if (c != 0u) {
+                                mask[y * 16u + x] = c;
+                                act |= static_cast<uint16_t>(1u << x);
+                                any_pz = true;
+                            }
+                        }
+                    }
+                }
+                active[y] = act;
+            }
+            if (any_pz) emit_greedy_mask_bits_world(mask, active, z, FACE_POS_Z, out_translucent);
+
+            uint16_t active_nz[16]{};
+            bool any_nz = false;
+            for (uint32_t y = 0; y < 16u; ++y) {
+                const int py = static_cast<int>(y) + 1;
+                uint32_t bits = ((tr_occ[py][pz] & ~op_occ[py][pz - 1]) & kInteriorBits) >> 1;
+                if (bits == 0u) continue;
+                const uint16_t y_bit = static_cast<uint16_t>(1u << y);
+                const uint16_t* row_ptr = &sec.blocks[PaddedSection::index(1, py, pz)];
+                const uint16_t* nb_ptr = &sec.blocks[PaddedSection::index(1, py, pz - 1)];
+                while (bits != 0u) {
+                    const uint32_t x = static_cast<uint32_t>(std::countr_zero(bits));
+                    bits &= bits - 1u;
+                    const uint16_t st = row_ptr[x];
+                    if (translucent_face_visible(st, nb_ptr[x], pal)) {
+                        const uint32_t c = pal.color_for_state(st);
+                        if (c != 0u) {
+                            mask[x * 16u + y] = c;
+                            active_nz[x] |= y_bit;
+                            any_nz = true;
+                        }
+                    }
+                }
+            }
+            if (any_nz) emit_greedy_mask_bits_world(mask, active_nz, z, FACE_NEG_Z, out_translucent);
+        }
     }
 }
 

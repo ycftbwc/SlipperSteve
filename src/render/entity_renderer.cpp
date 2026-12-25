@@ -1,4 +1,5 @@
 #include "render/entity_renderer.hpp"
+#include "game/combat.hpp"
 #include "game/inventory.hpp"
 #include "render/gl_loader.hpp"
 #include "render/shader_cache.hpp"
@@ -254,8 +255,11 @@ void EntityRenderer::destroy() {
 }
 
 void EntityRenderer::render(
-    const Mat4& view_proj, const Frustum& frustum, const EntityManager& entities,
-    double alpha, bool blobbies, int32_t self_eid, uint32_t frame_slot) {
+    const Mat4& view_proj, const Frustum& frustum, const Vec3& eye,
+    EntityManager& entities, double alpha, bool blobbies,
+    int32_t self_eid, uint32_t frame_slot,
+    const ChunkWorld* world, const BlockPalette* pal,
+    bool entity_culling, int render_distance) {
     last_box_count_ = 0;
     if (!ring_ptr_) return;
 
@@ -263,16 +267,34 @@ void EntityRenderer::render(
     EntityBoxGPU* out = ring_ptr_ + static_cast<size_t>(slot) * kMaxBoxes;
     uint32_t count = 0;
 
-    for (const auto& [eid, e] : entities.entities) {
+    const float player_max_d = std::max(64.0f, static_cast<float>(render_distance) * 16.0f + 8.0f);
+    const float player_max_d2 = player_max_d * player_max_d;
+    constexpr float kMobMaxD2 = 48.0f * 48.0f;
+    constexpr float kSmallMaxD2 = 32.0f * 32.0f;
+
+    for (auto& [eid, e] : entities.entities) {
         if (eid == self_eid) continue;
         if (e.dead || e.spectator || e.armor_stand_marker) continue;
         if (e.invisible && (e.kind != Entity::Kind::PLAYER || e.equipment_id[0] <= 0)) continue;
         if (count + 8u >= kMaxBoxes) break;
 
         const Vec3 p = e.interpolated_pos(alpha);
+        const float dx = p.x - eye.x;
+        const float dy = p.y - eye.y;
+        const float dz = p.z - eye.z;
+        const float d2 = dx * dx + dy * dy + dz * dz;
+        const float max_d2 = (e.kind == Entity::Kind::PLAYER)
+            ? player_max_d2
+            : ((e.kind == Entity::Kind::ITEM || e.kind == Entity::Kind::ARMOR_STAND) ? kSmallMaxD2 : kMobMaxD2);
+        if (d2 > max_d2) continue;
+
         const float pad = std::max(e.half_width, 0.5f) + 0.4f;
         if (!frustum.aabb_visible(p.x - pad, p.y - 0.1f, p.z - pad,
                                   p.x + pad, p.y + e.height + 0.2f, p.z + pad)) {
+            continue;
+        }
+        if (entity_culling && world && pal &&
+            !check_entity_occluded_cached(e, eye, alpha, *world, *pal)) {
             continue;
         }
 

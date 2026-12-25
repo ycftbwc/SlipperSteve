@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/types.hpp"
+#include "render/frustum.hpp"
 #include "world/chunk_world.hpp"
 
 #include <cstdint>
@@ -63,11 +64,16 @@ public:
     void wait_next_frame_slot();
     void wait_next_frame_slot(void (*on_wait_slice)(void*), void* ctx);
     uint32_t current_slot() const { return frame_index_ % kInFlight; }
-    RenderFrameMetrics begin_world_pass(const Vec3& eye, const Mat4& view_proj, bool occlusion_culling = true, uint64_t* out_t_start = nullptr);
+    RenderFrameMetrics begin_world_pass(
+        const Vec3& eye, const Mat4& view_proj, bool occlusion_culling = true,
+        uint64_t* out_t_start = nullptr, float max_render_dist_blocks = 0.0f);
     bool end_world_pass(RenderFrameMetrics& metrics, uint64_t t_start, bool keep_2d_state = false);
     void mark_frame_complete();
-    RenderFrameMetrics render_frame(const Vec3& eye, const Mat4& view_proj, bool occlusion_culling = true);
+    RenderFrameMetrics render_frame(
+        const Vec3& eye, const Mat4& view_proj, bool occlusion_culling = true,
+        float max_render_dist_blocks = 0.0f);
 
+    const Frustum& last_frustum() const { return last_frustum_; }
     uint64_t total_quads() const { return total_quads_; }
     uint32_t total_sections() const { return active_sections_; }
 
@@ -75,7 +81,7 @@ private:
     struct FaceBuckets {
         uint32_t first[6]{};
         uint32_t count[6]{};
-        int32_t plane[6]{};  // +X/+Y/+Z: min world plane; -X/-Y/-Z: max world plane
+        float plane[6]{};  // +X/+Y/+Z: min world plane; -X/-Y/-Z: max world plane
         float min_x = 0.0f, min_y = 0.0f, min_z = 0.0f;
         float max_x = 0.0f, max_y = 0.0f, max_z = 0.0f;
     };
@@ -97,10 +103,15 @@ private:
     };
 
     struct SectionCullHot {
-        float min_x = 0.0f, min_y = 0.0f, min_z = 0.0f;
-        float max_x = 0.0f, max_y = 0.0f, max_z = 0.0f;
-        float cx = 0.0f, cy = 0.0f, cz = 0.0f;
+        float bx = 0.0f, by = 0.0f, bz = 0.0f;  // tight AABB center
+        float ex = 0.0f, ey = 0.0f, ez = 0.0f;  // tight AABB half-extents
+        float cx = 0.0f, cy = 0.0f, cz = 0.0f;  // section center (ox+8, oy+8, oz+8)
         uint32_t flags = 0u;  // bit 0 = has_opaque, bit 1 = has_translucent
+    };
+
+    struct SortEntry {
+        uint32_t sec_idx;
+        uint8_t bucket;
     };
 
     struct BfsNode {
@@ -156,7 +167,9 @@ private:
     std::vector<uint32_t> free_section_slots_;
     std::unordered_map<SectionKey, uint32_t, SectionKeyHash> section_map_;
 
-    std::vector<uint64_t> visible_keys_;
+    Frustum last_frustum_{};
+    std::vector<SortEntry> visible_unsorted_;
+    std::vector<uint32_t> visible_sorted_;
     std::vector<uint64_t> translucent_keys_;
     std::vector<uint8_t> bfs_visited_;
     std::vector<BfsNode> bfs_queue_;

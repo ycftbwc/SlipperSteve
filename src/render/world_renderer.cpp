@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <cfloat>
 #include <climits>
 #include <cmath>
 #include <cstdio>
@@ -163,12 +164,12 @@ inline void build_face_buckets(
         prefix += counts[bk];
     }
 
-    out.plane[0] = INT32_MAX;
-    out.plane[1] = INT32_MIN;
-    out.plane[2] = INT32_MAX;
-    out.plane[3] = INT32_MIN;
-    out.plane[4] = INT32_MAX;
-    out.plane[5] = INT32_MIN;
+    out.plane[0] = FLT_MAX;
+    out.plane[1] = -FLT_MAX;
+    out.plane[2] = FLT_MAX;
+    out.plane[3] = -FLT_MAX;
+    out.plane[4] = FLT_MAX;
+    out.plane[5] = -FLT_MAX;
 
     int32_t lx_min = 16, ly_min = 16, lz_min = 16;
     int32_t lx_max = 0, ly_max = 0, lz_max = 0;
@@ -198,27 +199,27 @@ inline void build_face_buckets(
         int32_t x0 = x, x1 = x, y0 = y, y1 = y, z0 = z, z1 = z;
         switch (f) {
             case FACE_POS_X:
-                out.plane[0] = std::min(out.plane[0], ox + x + 1);
+                out.plane[0] = std::min(out.plane[0], static_cast<float>(ox + x + 1));
                 x0 = x + 1; x1 = x + 1; y0 = y; y1 = y + w; z0 = z; z1 = z + h;
                 break;
             case FACE_NEG_X:
-                out.plane[1] = std::max(out.plane[1], ox + x);
+                out.plane[1] = std::max(out.plane[1], static_cast<float>(ox + x));
                 x0 = x; x1 = x; y0 = y; y1 = y + h; z0 = z; z1 = z + w;
                 break;
             case FACE_POS_Y:
-                out.plane[2] = std::min(out.plane[2], oy + y + 1);
+                out.plane[2] = std::min(out.plane[2], static_cast<float>(oy + y + 1));
                 x0 = x; x1 = x + h; y0 = y + 1; y1 = y + 1; z0 = z; z1 = z + w;
                 break;
             case FACE_NEG_Y:
-                out.plane[3] = std::max(out.plane[3], oy + y);
+                out.plane[3] = std::max(out.plane[3], static_cast<float>(oy + y));
                 x0 = x; x1 = x + w; y0 = y; y1 = y; z0 = z; z1 = z + h;
                 break;
             case FACE_POS_Z:
-                out.plane[4] = std::min(out.plane[4], oz + z + 1);
+                out.plane[4] = std::min(out.plane[4], static_cast<float>(oz + z + 1));
                 x0 = x; x1 = x + w; y0 = y; y1 = y + h; z0 = z + 1; z1 = z + 1;
                 break;
             case FACE_NEG_Z:
-                out.plane[5] = std::max(out.plane[5], oz + z);
+                out.plane[5] = std::max(out.plane[5], static_cast<float>(oz + z));
                 x0 = x; x1 = x + h; y0 = y; y1 = y + w; z0 = z; z1 = z;
                 break;
             default:
@@ -349,7 +350,8 @@ bool WorldRenderer::init(uint32_t win_w, uint32_t win_h, float render_scale, uin
     gl::glFrontFace(GL_CCW);
     gl::glClearColor(0.52f, 0.72f, 0.96f, 1.0f);
 
-    visible_keys_.reserve(max_sections_);
+    visible_unsorted_.reserve(max_sections_);
+    visible_sorted_.reserve(max_sections_);
     translucent_keys_.reserve(max_sections_);
     sections_.reserve(streaming_pool_ ? 4096u : max_sections_);
     cull_hot_.reserve(streaming_pool_ ? 4096u : max_sections_);
@@ -392,8 +394,12 @@ void WorldRenderer::upload_static_world(const std::vector<PackedQuad>& quads, co
                 r.op_quads.data(),
                 r.op_buckets);
             cull_hot_[i] = {
-                r.op_buckets.min_x, r.op_buckets.min_y, r.op_buckets.min_z,
-                r.op_buckets.max_x, r.op_buckets.max_y, r.op_buckets.max_z,
+                (r.op_buckets.min_x + r.op_buckets.max_x) * 0.5f,
+                (r.op_buckets.min_y + r.op_buckets.max_y) * 0.5f,
+                (r.op_buckets.min_z + r.op_buckets.max_z) * 0.5f,
+                (r.op_buckets.max_x - r.op_buckets.min_x) * 0.5f,
+                (r.op_buckets.max_y - r.op_buckets.min_y) * 0.5f,
+                (r.op_buckets.max_z - r.op_buckets.min_z) * 0.5f,
                 static_cast<float>(r.origin_x) + 8.0f,
                 static_cast<float>(r.origin_y) + 8.0f,
                 static_cast<float>(r.origin_z) + 8.0f,
@@ -515,18 +521,32 @@ void WorldRenderer::upsert_section(
     const uint32_t fl = (r.opaque_quad_count > 0u ? 1u : 0u) | (r.translucent_quad_count > 0u ? 2u : 0u);
     ch.flags = fl;
     if (fl == 1u) {
-        ch.min_x = r.op_buckets.min_x; ch.min_y = r.op_buckets.min_y; ch.min_z = r.op_buckets.min_z;
-        ch.max_x = r.op_buckets.max_x; ch.max_y = r.op_buckets.max_y; ch.max_z = r.op_buckets.max_z;
+        ch.bx = (r.op_buckets.min_x + r.op_buckets.max_x) * 0.5f;
+        ch.by = (r.op_buckets.min_y + r.op_buckets.max_y) * 0.5f;
+        ch.bz = (r.op_buckets.min_z + r.op_buckets.max_z) * 0.5f;
+        ch.ex = (r.op_buckets.max_x - r.op_buckets.min_x) * 0.5f;
+        ch.ey = (r.op_buckets.max_y - r.op_buckets.min_y) * 0.5f;
+        ch.ez = (r.op_buckets.max_z - r.op_buckets.min_z) * 0.5f;
     } else if (fl == 2u) {
-        ch.min_x = r.tr_buckets.min_x; ch.min_y = r.tr_buckets.min_y; ch.min_z = r.tr_buckets.min_z;
-        ch.max_x = r.tr_buckets.max_x; ch.max_y = r.tr_buckets.max_y; ch.max_z = r.tr_buckets.max_z;
+        ch.bx = (r.tr_buckets.min_x + r.tr_buckets.max_x) * 0.5f;
+        ch.by = (r.tr_buckets.min_y + r.tr_buckets.max_y) * 0.5f;
+        ch.bz = (r.tr_buckets.min_z + r.tr_buckets.max_z) * 0.5f;
+        ch.ex = (r.tr_buckets.max_x - r.tr_buckets.min_x) * 0.5f;
+        ch.ey = (r.tr_buckets.max_y - r.tr_buckets.min_y) * 0.5f;
+        ch.ez = (r.tr_buckets.max_z - r.tr_buckets.min_z) * 0.5f;
     } else if (fl == 3u) {
-        ch.min_x = std::min(r.op_buckets.min_x, r.tr_buckets.min_x);
-        ch.min_y = std::min(r.op_buckets.min_y, r.tr_buckets.min_y);
-        ch.min_z = std::min(r.op_buckets.min_z, r.tr_buckets.min_z);
-        ch.max_x = std::max(r.op_buckets.max_x, r.tr_buckets.max_x);
-        ch.max_y = std::max(r.op_buckets.max_y, r.tr_buckets.max_y);
-        ch.max_z = std::max(r.op_buckets.max_z, r.tr_buckets.max_z);
+        const float min_x = std::min(r.op_buckets.min_x, r.tr_buckets.min_x);
+        const float min_y = std::min(r.op_buckets.min_y, r.tr_buckets.min_y);
+        const float min_z = std::min(r.op_buckets.min_z, r.tr_buckets.min_z);
+        const float max_x = std::max(r.op_buckets.max_x, r.tr_buckets.max_x);
+        const float max_y = std::max(r.op_buckets.max_y, r.tr_buckets.max_y);
+        const float max_z = std::max(r.op_buckets.max_z, r.tr_buckets.max_z);
+        ch.bx = (min_x + max_x) * 0.5f;
+        ch.by = (min_y + max_y) * 0.5f;
+        ch.bz = (min_z + max_z) * 0.5f;
+        ch.ex = (max_x - min_x) * 0.5f;
+        ch.ey = (max_y - min_y) * 0.5f;
+        ch.ez = (max_z - min_z) * 0.5f;
     }
 }
 
@@ -600,7 +620,9 @@ void WorldRenderer::wait_next_frame_slot(void (*on_wait_slice)(void*), void* ctx
     fences_[slot] = nullptr;
 }
 
-RenderFrameMetrics WorldRenderer::begin_world_pass(const Vec3& eye, const Mat4& view_proj, bool occlusion_culling, uint64_t* out_t_start) {
+RenderFrameMetrics WorldRenderer::begin_world_pass(
+    const Vec3& eye, const Mat4& view_proj, bool occlusion_culling,
+    uint64_t* out_t_start, float max_render_dist_blocks) {
     const uint64_t t_start = now_ns();
     if (out_t_start) *out_t_start = t_start;
     RenderFrameMetrics out{};
@@ -632,11 +654,21 @@ RenderFrameMetrics WorldRenderer::begin_world_pass(const Vec3& eye, const Mat4& 
     }
     gl::glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
-    visible_keys_.clear();
+    visible_unsorted_.clear();
     translucent_keys_.clear();
+    last_frustum_ = Frustum::from_view_proj(view_proj);
+
+    const bool use_sphere_cull = (max_render_dist_blocks > 0.0f);
+    const float max_horiz_r2 = use_sphere_cull ? (max_render_dist_blocks * max_render_dist_blocks) : 0.0f;
+    const float max_vert_d = use_sphere_cull ? std::max(max_render_dist_blocks, 128.0f) : 0.0f;
+
+    auto dist_bucket = [](float d2) -> uint8_t {
+        const uint32_t d_bits = std::bit_cast<uint32_t>(d2);
+        return static_cast<uint8_t>(std::clamp<int>(static_cast<int>(d_bits >> 20) - (124 << 3), 0, 255));
+    };
 
     if (!sections_.empty() && frame_ptr_) {
-        const Frustum frustum = Frustum::from_view_proj(view_proj);
+        const Frustum& frustum = last_frustum_;
         bool used_bfs = false;
 
         if (streaming_pool_ && occlusion_culling) {
@@ -661,22 +693,30 @@ RenderFrameMetrics WorldRenderer::begin_world_pass(const Vec3& eye, const Mat4& 
                 while (qh < bfs_queue_.size()) {
                     const BfsNode cur = bfs_queue_[qh++];
                     const SectionRecord& s = sections_[cur.sec_idx];
+                    const SectionCullHot& ch = cull_hot_[cur.sec_idx];
 
-                    const bool vis_op = (s.opaque_quad_count > 0u) &&
-                                        frustum.aabb_visible(s.op_buckets.min_x, s.op_buckets.min_y, s.op_buckets.min_z,
-                                                             s.op_buckets.max_x, s.op_buckets.max_y, s.op_buckets.max_z);
-                    const bool vis_tr = (s.translucent_quad_count > 0u) &&
-                                        frustum.aabb_visible(s.tr_buckets.min_x, s.tr_buckets.min_y, s.tr_buckets.min_z,
-                                                             s.tr_buckets.max_x, s.tr_buckets.max_y, s.tr_buckets.max_z);
+                    bool vis_op = false;
+                    bool vis_tr = false;
+                    if (ch.flags == 1u) {
+                        vis_op = frustum.aabb_center_extent_visible(ch.bx, ch.by, ch.bz, ch.ex, ch.ey, ch.ez);
+                    } else if (ch.flags != 0u) {
+                        vis_op = (s.opaque_quad_count > 0u) &&
+                                 frustum.aabb_visible(s.op_buckets.min_x, s.op_buckets.min_y, s.op_buckets.min_z,
+                                                      s.op_buckets.max_x, s.op_buckets.max_y, s.op_buckets.max_z);
+                        vis_tr = (s.translucent_quad_count > 0u) &&
+                                 frustum.aabb_visible(s.tr_buckets.min_x, s.tr_buckets.min_y, s.tr_buckets.min_z,
+                                                      s.tr_buckets.max_x, s.tr_buckets.max_y, s.tr_buckets.max_z);
+                    }
                     if (vis_op || vis_tr) {
-                        const float dx = (static_cast<float>(s.origin_x) + 8.0f) - eye.x;
-                        const float dy = (static_cast<float>(s.origin_y) + 8.0f) - eye.y;
-                        const float dz = (static_cast<float>(s.origin_z) + 8.0f) - eye.z;
-                        const uint32_t d_bits = std::bit_cast<uint32_t>(dx * dx + dy * dy + dz * dz);
+                        const float dx = ch.cx - eye.x;
+                        const float dy = ch.cy - eye.y;
+                        const float dz = ch.cz - eye.z;
+                        const float d2 = dx * dx + dy * dy + dz * dz;
                         if (vis_op) {
-                            visible_keys_.push_back((static_cast<uint64_t>(d_bits) << 32) | cur.sec_idx);
+                            visible_unsorted_.push_back({cur.sec_idx, dist_bucket(d2)});
                         }
                         if (vis_tr) {
+                            const uint32_t d_bits = std::bit_cast<uint32_t>(d2);
                             translucent_keys_.push_back((static_cast<uint64_t>(d_bits) << 32) | cur.sec_idx);
                         }
                     }
@@ -693,6 +733,15 @@ RenderFrameMetrics WorldRenderer::begin_world_pass(const Vec3& eye, const Mat4& 
                         if (bfs_visited_[nb]) continue;
                         const SectionRecord& ns = sections_[nb];
                         if (!ns.active) continue;
+                        const SectionCullHot& nch = cull_hot_[nb];
+                        if (use_sphere_cull) {
+                            const float hdx = nch.cx - eye.x;
+                            const float hdz = nch.cz - eye.z;
+                            if (hdx * hdx + hdz * hdz > max_horiz_r2 ||
+                                std::fabs(nch.cy - eye.y) > max_vert_d) {
+                                continue;
+                            }
+                        }
                         const float mx = static_cast<float>(ns.origin_x);
                         const float my = static_cast<float>(ns.origin_y);
                         const float mz = static_cast<float>(ns.origin_z);
@@ -712,38 +761,65 @@ RenderFrameMetrics WorldRenderer::begin_world_pass(const Vec3& eye, const Mat4& 
             for (size_t i = 0; i < n; ++i) {
                 const SectionCullHot& c = cull_hot_[i];
                 if (c.flags == 0u) continue;
-                if (!frustum.aabb_visible(c.min_x, c.min_y, c.min_z, c.max_x, c.max_y, c.max_z)) {
-                    continue;
-                }
                 const float dx = c.cx - eye.x;
                 const float dy = c.cy - eye.y;
                 const float dz = c.cz - eye.z;
-                const uint32_t d_bits = std::bit_cast<uint32_t>(dx * dx + dy * dy + dz * dz);
+                if (use_sphere_cull &&
+                    (dx * dx + dz * dz > max_horiz_r2 || std::fabs(dy) > max_vert_d)) {
+                    continue;
+                }
+                if (!frustum.aabb_center_extent_visible(c.bx, c.by, c.bz, c.ex, c.ey, c.ez)) {
+                    continue;
+                }
+                const float d2 = dx * dx + dy * dy + dz * dz;
                 if (c.flags == 1u) {
-                    visible_keys_.push_back((static_cast<uint64_t>(d_bits) << 32) | static_cast<uint64_t>(i));
+                    visible_unsorted_.push_back({static_cast<uint32_t>(i), dist_bucket(d2)});
                 } else {
                     const SectionRecord& s = sections_[i];
                     if (s.opaque_quad_count > 0u &&
                         frustum.aabb_visible(s.op_buckets.min_x, s.op_buckets.min_y, s.op_buckets.min_z,
                                              s.op_buckets.max_x, s.op_buckets.max_y, s.op_buckets.max_z)) {
-                        visible_keys_.push_back((static_cast<uint64_t>(d_bits) << 32) | static_cast<uint64_t>(i));
+                        visible_unsorted_.push_back({static_cast<uint32_t>(i), dist_bucket(d2)});
                     }
                     if (s.translucent_quad_count > 0u &&
                         frustum.aabb_visible(s.tr_buckets.min_x, s.tr_buckets.min_y, s.tr_buckets.min_z,
                                              s.tr_buckets.max_x, s.tr_buckets.max_y, s.tr_buckets.max_z)) {
+                        const uint32_t d_bits = std::bit_cast<uint32_t>(d2);
                         translucent_keys_.push_back((static_cast<uint64_t>(d_bits) << 32) | static_cast<uint64_t>(i));
                     }
                 }
             }
         }
 
-        std::sort(visible_keys_.begin(), visible_keys_.end());
+        // O(N) 256-bucket logarithmic front-to-back counting sort for opaque sections
+        const size_t n_op = visible_unsorted_.size();
+        visible_sorted_.resize(n_op);
+        if (n_op > 1u) {
+            uint32_t counts[256]{};
+            for (size_t i = 0; i < n_op; ++i) {
+                ++counts[visible_unsorted_[i].bucket];
+            }
+            uint32_t offset = 0u;
+            uint32_t offsets[256];
+            for (int b = 0; b < 256; ++b) {
+                offsets[b] = offset;
+                offset += counts[b];
+            }
+            for (size_t i = 0; i < n_op; ++i) {
+                const SortEntry e = visible_unsorted_[i];
+                visible_sorted_[offsets[e.bucket]++] = e.sec_idx;
+            }
+        } else if (n_op == 1u) {
+            visible_sorted_[0] = visible_unsorted_[0].sec_idx;
+        }
         if (!translucent_keys_.empty()) {
             std::sort(translucent_keys_.begin(), translucent_keys_.end(), std::greater<uint64_t>());
         }
+    } else {
+        visible_sorted_.clear();
     }
 
-    const uint32_t op_vis = std::min<uint32_t>(static_cast<uint32_t>(visible_keys_.size()), max_sections_);
+    const uint32_t op_vis = std::min<uint32_t>(static_cast<uint32_t>(visible_sorted_.size()), max_sections_);
     const uint32_t tr_vis = streaming_pool_
         ? std::min<uint32_t>(static_cast<uint32_t>(translucent_keys_.size()), max_sections_)
         : 0u;
@@ -751,12 +827,12 @@ RenderFrameMetrics WorldRenderer::begin_world_pass(const Vec3& eye, const Mat4& 
     auto copy_buckets = [&](const std::vector<GpuQuad>& src_q, const FaceBuckets& b,
                             GpuQuad* out_ptr, uint32_t& written, uint32_t cap) {
         const bool bucket_vis[6] = {
-            eye.x > static_cast<float>(b.plane[0]),  // +X
-            eye.y > static_cast<float>(b.plane[2]),  // +Y
-            eye.z > static_cast<float>(b.plane[4]),  // +Z
-            eye.x < static_cast<float>(b.plane[1]),  // -X
-            eye.y < static_cast<float>(b.plane[3]),  // -Y
-            eye.z < static_cast<float>(b.plane[5])   // -Z
+            eye.x > b.plane[0],  // +X
+            eye.y > b.plane[2],  // +Y
+            eye.z > b.plane[4],  // +Z
+            eye.x < b.plane[1],  // -X
+            eye.y < b.plane[3],  // -Y
+            eye.z < b.plane[5]   // -Z
         };
         uint32_t run_first = 0u;
         uint32_t run_cnt = 0u;
@@ -793,7 +869,7 @@ RenderFrameMetrics WorldRenderer::begin_world_pass(const Vec3& eye, const Mat4& 
 
         if (op_vis > 0u) {
             for (uint32_t i = 0; i < op_vis && op_written < kMaxFrameQuads; ++i) {
-                const SectionRecord& s = sections_[static_cast<uint32_t>(visible_keys_[i] & 0xFFFFFFFFu)];
+                const SectionRecord& s = sections_[visible_sorted_[i]];
                 copy_buckets(s.op_quads, s.op_buckets, dst, op_written, kMaxFrameQuads);
             }
             if (op_written > 0u) {
@@ -877,9 +953,10 @@ void WorldRenderer::mark_frame_complete() {
     ++frame_index_;
 }
 
-RenderFrameMetrics WorldRenderer::render_frame(const Vec3& eye, const Mat4& view_proj, bool occlusion_culling) {
+RenderFrameMetrics WorldRenderer::render_frame(
+    const Vec3& eye, const Mat4& view_proj, bool occlusion_culling, float max_render_dist_blocks) {
     uint64_t t_start = 0;
-    RenderFrameMetrics out = begin_world_pass(eye, view_proj, occlusion_culling, &t_start);
+    RenderFrameMetrics out = begin_world_pass(eye, view_proj, occlusion_culling, &t_start, max_render_dist_blocks);
     end_world_pass(out, t_start);
     mark_frame_complete();
     return out;

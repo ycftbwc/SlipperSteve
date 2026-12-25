@@ -3,6 +3,7 @@
 #include "core/types.hpp"
 #include "physics/collision.hpp"
 
+#include <climits>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -70,6 +71,17 @@ struct Entity {
     uint32_t equipment_rgba[5]{0, 0, 0, 0, 0};  // 0xAARRGGBB dyed leather color if non-zero
     uint8_t equipment_enchant_mask = 0;          // bit `slot` set if item in slot 0..4 is enchanted
     uint32_t team_rgba = 0;
+
+    // Cached formatted nametag & voxel-DDA entity occlusion result
+    std::string cached_nametag;
+    int32_t occ_eye_bx = INT32_MIN;
+    int32_t occ_eye_by = INT32_MIN;
+    int32_t occ_eye_bz = INT32_MIN;
+    int32_t occ_ent_bx = INT32_MIN;
+    int32_t occ_ent_by = INT32_MIN;
+    int32_t occ_ent_bz = INT32_MIN;
+    uint32_t occ_world_ver = 0;
+    bool occ_visible = true;
 
     Vec3 interpolated_pos(double alpha) const {
         return {

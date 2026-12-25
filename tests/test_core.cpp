@@ -1747,6 +1747,290 @@ void test_hud_state_and_audio() {
     std::printf("[PASS] test_hud_state_and_audio\n");
 }
 
+void test_optimizations_and_autotool() {
+    // 1. CLI flags & defaults for new optimizations + --autotool
+    auto run_cli = [](std::initializer_list<const char*> args, ss::Config& out) -> ss::CliParseStatus {
+        std::vector<std::string> storage;
+        storage.reserve(args.size());
+        for (const char* a : args) storage.emplace_back(a);
+        std::vector<char*> argv;
+        argv.reserve(storage.size());
+        for (std::string& s : storage) argv.push_back(s.data());
+        return ss::parse_cli(static_cast<int>(argv.size()), argv.data(), out);
+    };
+    {
+        ss::Config c;
+        SS_CHECK(!c.auto_tool && c.spherical_culling && c.entity_culling &&
+                 c.dynamic_fps && c.unfocused_fps == 15 && c.fps_limit == 0);
+        SS_CHECK(run_cli({"slippersteve", "--autotool", "--no-spherical-cull",
+                          "--no-entity-cull", "--no-dynamic-fps",
+                          "--unfocused-fps=10", "--fps-limit=120"}, c) == ss::CliParseStatus::Ok);
+        SS_CHECK(c.auto_tool && !c.spherical_culling && !c.entity_culling &&
+                 !c.dynamic_fps && c.unfocused_fps == 10 && c.fps_limit == 120);
+        SS_CHECK(run_cli({"slippersteve", "--no-autotool"}, c) == ss::CliParseStatus::Ok);
+        SS_CHECK(!c.auto_tool);
+    }
+
+    // 2. Bit-parallel greedy_mesh_section & greedy_mesh_section_world face-area parity vs brute-force oracle
+    {
+        ss::PaddedSection psec;
+        psec.clear();
+        uint32_t rng = 0x12345678u;
+        auto next_u32 = [&]() {
+            rng ^= rng << 13;
+            rng ^= rng >> 17;
+            rng ^= rng << 5;
+            return rng;
+        };
+        for (int py = 0; py < 18; ++py) {
+            for (int pz = 0; pz < 18; ++pz) {
+                for (int px = 0; px < 18; ++px) {
+                    const uint32_t r = next_u32() % 10u;
+                    psec.set_padded(px, py, pz, (r < 4u) ? static_cast<uint16_t>((r % 3u) + 1u) : 0u);
+                }
+            }
+        }
+        uint32_t ref_area[6]{};
+        static constexpr int kDx[6] = {1, -1, 0, 0, 0, 0};
+        static constexpr int kDy[6] = {0, 0, 1, -1, 0, 0};
+        static constexpr int kDz[6] = {0, 0, 0, 0, 1, -1};
+        for (int y = 0; y < 16; ++y) {
+            for (int z = 0; z < 16; ++z) {
+                for (int x = 0; x < 16; ++x) {
+                    if (psec.get_local(x, y, z) == 0u) continue;
+                    for (int f = 0; f < 6; ++f) {
+                        if (psec.blocks[ss::PaddedSection::index(x + 1 + kDx[f], y + 1 + kDy[f], z + 1 + kDz[f])] == 0u) {
+                            ++ref_area[f];
+                        }
+                    }
+                }
+            }
+        }
+        std::vector<ss::PackedQuad> quads;
+        ss::greedy_mesh_section(psec, kTestPalette, 4, quads);
+        uint32_t got_area[6]{};
+        for (const auto& q : quads) {
+            got_area[ss::quad_face(q)] += ss::quad_w(q) * ss::quad_h(q);
+        }
+        for (int f = 0; f < 6; ++f) {
+            SS_CHECK(got_area[f] == ref_area[f]);
+        }
+
+        ss::BlockPalette pal;
+        pal.init_defaults(true);
+        ss::PaddedSection wsec;
+        wsec.clear();
+        for (int py = 0; py < 18; ++py) {
+            for (int pz = 0; pz < 18; ++pz) {
+                for (int px = 0; px < 18; ++px) {
+                    const uint32_t r = next_u32() % 12u;
+                    uint16_t st = 0u;
+                    if (r == 0 || r == 1) st = 1u << 4;         // stone (opaque)
+                    else if (r == 2) st = (35u << 4) | 14u;     // red wool (opaque)
+                    else if (r == 3) st = 20u << 4;             // glass (translucent)
+                    else if (r == 4) st = 9u << 4;              // water (translucent)
+                    wsec.set_padded(px, py, pz, st);
+                }
+            }
+        }
+        uint32_t ref_op[6]{}, ref_tr[6]{};
+        for (int y = 0; y < 16; ++y) {
+            for (int z = 0; z < 16; ++z) {
+                for (int x = 0; x < 16; ++x) {
+                    const uint16_t st = wsec.get_local(x, y, z);
+                    const uint8_t k = pal.kind_for_state(st);
+                    if (k == ss::BLK_KIND_AIR) continue;
+                    for (int f = 0; f < 6; ++f) {
+                        const uint16_t nst = wsec.blocks[ss::PaddedSection::index(x + 1 + kDx[f], y + 1 + kDy[f], z + 1 + kDz[f])];
+                        const uint8_t nk = pal.kind_for_state(nst);
+                        if (k == ss::BLK_KIND_OPAQUE) {
+                            if (nk != ss::BLK_KIND_OPAQUE && pal.color_for_state(st) != 0u) ++ref_op[f];
+                        } else if ((nk == ss::BLK_KIND_AIR || (nk == ss::BLK_KIND_TRANSLUCENT && (st >> 4) != (nst >> 4))) &&
+                                   pal.color_for_state(st) != 0u) {
+                            ++ref_tr[f];
+                        }
+                    }
+                }
+            }
+        }
+        std::vector<ss::PackedQuad> op_q, tr_q;
+        ss::greedy_mesh_section_world(wsec, pal, op_q, tr_q);
+        uint32_t got_op[6]{}, got_tr[6]{};
+        for (const auto& q : op_q) got_op[ss::quad_face(q)] += ss::quad_w(q) * ss::quad_h(q);
+        for (const auto& q : tr_q) got_tr[ss::quad_face(q)] += ss::quad_w(q) * ss::quad_h(q);
+        for (int f = 0; f < 6; ++f) {
+            SS_CHECK(got_op[f] == ref_op[f]);
+            SS_CHECK(got_tr[f] == ref_tr[f]);
+        }
+
+        // Fast visibility shortcuts
+        ss::PaddedSection vsec;
+        vsec.clear();
+        SS_CHECK(ss::compute_section_visibility(vsec, pal) == 0xFFFFFFFFFULL);
+        for (int x = 0; x < 16; ++x)
+            for (int z = 0; z < 10; ++z)
+                vsec.set_local(x, 0, z, 1u << 4);  // 160 < 256 opaque blocks
+        SS_CHECK(ss::compute_section_visibility(vsec, pal) == 0xFFFFFFFFFULL);
+        vsec.clear();
+        for (int y = 0; y < 16; ++y)
+            for (int z = 0; z < 16; ++z)
+                for (int x = 0; x < 16; ++x)
+                    vsec.set_local(x, y, z, 1u << 4);  // 4096 solid
+        SS_CHECK(ss::compute_section_visibility(vsec, pal) == 0ULL);
+    }
+
+    // 3. ChunkWorld all-air reclamation, camera-distance priority & edit-priority popping
+    {
+        auto send_s21 = [](ss::ChunkWorld& w, int32_t cx, int32_t cz, bool empty_sec) {
+            ss::ByteWriter b;
+            b.write_i32(cx); b.write_i32(cz); b.write_bool(true);
+            b.write_u16(1u << 4);
+            b.write_varint(8192 + 2048 + 2048 + 256);
+            std::vector<uint8_t> sec(8192, 0);
+            if (!empty_sec) sec[0] = static_cast<uint8_t>((1u << 4) & 0xFFu);
+            b.write_bytes(sec.data(), sec.size());
+            b.buf.resize(b.buf.size() + 2048 + 2048 + 256, 0xFFu);
+            SS_CHECK(w.apply_map_chunk(b.buf.data(), b.buf.size()));
+        };
+        ss::ChunkWorld w;
+        send_s21(w, 5, 0, false);
+        send_s21(w, 2, 0, true);   // all-air section must NOT allocate
+        send_s21(w, 1, 0, false);
+        send_s21(w, 0, 0, false);
+        SS_CHECK(w.find_chunk(2, 0) != nullptr && w.find_chunk(2, 0)->sections[4] == nullptr);
+
+        std::vector<ss::ChunkWorld::DirtySnapshot> snaps;
+        w.pop_dirty_snapshots(1, snaps, 0, 4, 0);
+        SS_CHECK(snaps.size() == 1 && snaps[0].key.cx == 0);
+        w.pop_dirty_snapshots(1, snaps, 0, 4, 0);
+        SS_CHECK(snaps.size() == 1 && snaps[0].key.cx == 1);
+        w.pop_dirty_snapshots(1, snaps, 0, 4, 0);
+        SS_CHECK(snaps.size() == 1 && snaps[0].key.cx == 5);
+
+        // Edit priority beats closer non-edited dirty section
+        send_s21(w, 0, 0, false);
+        send_s21(w, 5, 0, false);
+        const uint32_t ver0 = w.edit_version();
+        SS_CHECK(w.set_block_state(5 * 16 + 1, 64, 1, 1u << 4));
+        SS_CHECK(w.edit_version() > ver0);
+        w.pop_dirty_snapshots(1, snaps, 0, 4, 0);
+        SS_CHECK(snaps.size() == 1 && snaps[0].key.cx == 5);
+
+        // Breaking last block frees section memory and emits unload notification
+        send_s21(w, 6, 0, false);
+        w.clear_unloaded_sections();
+        SS_CHECK(w.find_chunk(6, 0)->sections[4] != nullptr);
+        SS_CHECK(w.set_block_state(6 * 16, 64, 0, 0u));
+        SS_CHECK(w.find_chunk(6, 0)->sections[4] == nullptr);
+        bool saw_unload = false;
+        for (const auto& k : w.take_unloaded_sections()) {
+            if (k.cx == 6 && k.sy == 4 && k.cz == 0) saw_unload = true;
+        }
+        SS_CHECK(saw_unload);
+    }
+
+    // 4. Voxel DDA entity occlusion culling & edit_version cache invalidation
+    {
+        ss::BlockPalette pal;
+        pal.init_defaults(true);
+        SS_CHECK(pal.occludes_for_state(1u << 4));
+        SS_CHECK(!pal.occludes_for_state(20u << 4));  // glass
+        SS_CHECK(!pal.occludes_for_state(44u << 4));  // slab
+
+        ss::ChunkWorld w;
+        ss::ByteWriter b;
+        b.write_i32(0); b.write_i32(0); b.write_bool(true);
+        b.write_u16(1u << 4);
+        b.write_varint(8192 + 2048 + 2048 + 256);
+        std::vector<uint8_t> sec(8192, 0);
+        b.write_bytes(sec.data(), sec.size());
+        b.buf.resize(b.buf.size() + 2048 + 2048 + 256, 0xFFu);
+        SS_CHECK(w.apply_map_chunk(b.buf.data(), b.buf.size()));
+
+        for (int y = 64; y <= 66; ++y) {
+            for (int x = 7; x <= 9; ++x) {
+                SS_CHECK(w.set_block_state(x, y, 6, 1u << 4));
+            }
+        }
+        ss::Entity ent;
+        ent.id = 99;
+        ent.kind = ss::Entity::Kind::PLAYER;
+        ent.pos_x = ent.prev_x = 8.5;
+        ent.pos_y = ent.prev_y = 64.0;
+        ent.pos_z = ent.prev_z = 12.5;
+        const ss::Vec3 eye{8.5f, 65.6f, 0.5f};
+        SS_CHECK(!ss::is_aabb_visible_from_eye(eye, ent.bounding_box_at(1.0), w, pal, 6.0f));
+        SS_CHECK(!ss::check_entity_occluded_cached(ent, eye, 1.0, w, pal));
+        SS_CHECK(!ss::check_entity_occluded_cached(ent, eye, 1.0, w, pal));  // cache hit
+
+        // Replacing center wall block with Glass invalidates cache & exposes entity
+        SS_CHECK(w.set_block_state(8, 65, 6, 20u << 4));
+        SS_CHECK(ss::check_entity_occluded_cached(ent, eye, 1.0, w, pal));
+        SS_CHECK(w.set_block_state(8, 65, 6, 44u << 4));
+        SS_CHECK(ss::check_entity_occluded_cached(ent, eye, 1.0, w, pal));
+
+        // Solid wall restored, entity within close combat radius (< 6.0) stays visible
+        SS_CHECK(w.set_block_state(8, 65, 6, 1u << 4));
+        SS_CHECK(!ss::check_entity_occluded_cached(ent, eye, 1.0, w, pal));
+        ent.pos_z = ent.prev_z = 8.5;
+        const ss::Vec3 near_eye{8.5f, 65.6f, 4.5f};
+        SS_CHECK(ss::is_aabb_visible_from_eye(near_eye, ent.bounding_box_at(1.0), w, pal, 6.0f));
+    }
+
+    // 5. AutoTool hotbar selection & tie preservation
+    {
+        ss::InventoryState inv;
+        auto put = [&](int slot, int16_t id, uint8_t eff = 0) {
+            inv.player_slots[static_cast<size_t>(36 + slot)].id = id;
+            inv.player_slots[static_cast<size_t>(36 + slot)].count = 1;
+            inv.player_slots[static_cast<size_t>(36 + slot)].efficiency_level = eff;
+        };
+        put(0, 276);      // Diamond sword
+        put(1, 278);      // Diamond pickaxe
+        put(2, 359);      // Shears
+        put(3, 257);      // Iron pickaxe
+        put(4, 257, 4);   // Efficiency IV Iron pickaxe
+        put(5, 258);      // Iron axe
+        put(6, 359);      // Second Shears (tie check)
+
+        SS_CHECK(ss::select_best_hotbar_tool(35, inv, 0, true, false, -1, -1) == 2);  // wool -> shears
+        SS_CHECK(ss::select_best_hotbar_tool(49, inv, 0, true, false, -1, -1) == 1);  // obsidian -> diamond pick beats Eff IV iron (divisor 30 vs 100)
+        SS_CHECK(ss::select_best_hotbar_tool(1, inv, 0, true, false, -1, -1) == 4);   // stone -> Eff IV iron beats diamond pick
+        SS_CHECK(ss::select_best_hotbar_tool(5, inv, 0, true, false, -1, -1) == 5);   // planks -> iron axe
+        SS_CHECK(ss::select_best_hotbar_tool(7, inv, 0, true, false, -1, -1) == 0);   // bedrock -> keep current
+        SS_CHECK(ss::select_best_hotbar_tool(46, inv, 0, true, false, -1, -1) == 0);  // TNT instant -> keep current
+        SS_CHECK(ss::select_best_hotbar_tool(35, inv, 6, true, false, -1, -1) == 6);  // tie with held -> keep 6
+    }
+
+    // 6. HUD version counters & ItemStack::label_view()
+    {
+        ss::HudState hs;
+        const uint64_t sb0 = hs.sidebar_version;
+        const uint64_t tb0 = hs.tab_version;
+        ss::ByteWriter obj;
+        obj.write_string("o"); obj.write_i8(0); obj.write_string("Title"); obj.write_string("integer");
+        SS_CHECK(hs.handle_packet(0x3B, obj.buf.data(), obj.buf.size(), 1000));
+        SS_CHECK(hs.sidebar_version > sb0);
+        ss::ByteWriter disp;
+        disp.write_i8(1); disp.write_string("o");
+        const uint64_t sb1 = hs.sidebar_version;
+        SS_CHECK(hs.handle_packet(0x3D, disp.buf.data(), disp.buf.size(), 1000));
+        SS_CHECK(hs.sidebar_version > sb1);
+        ss::ByteWriter tab_rm;
+        tab_rm.write_varint(4); tab_rm.write_varint(0);
+        SS_CHECK(hs.handle_packet(0x38, tab_rm.buf.data(), tab_rm.buf.size(), 1000));
+        SS_CHECK(hs.tab_version > tb0);
+
+        ss::ItemStack it;
+        it.id = 276; it.count = 1;
+        SS_CHECK(it.label_view() == it.label());
+        it.display_name = "Custom Blade";
+        SS_CHECK(it.label_view() == "Custom Blade" && it.label_view() == it.label());
+    }
+
+    std::printf("[PASS] test_optimizations_and_autotool\n");
+}
+
 }  // namespace
 
 int main() {
@@ -1761,6 +2045,7 @@ int main() {
     test_inventory_and_servers_dat();
     test_entities_and_combat();
     test_hud_state_and_audio();
+    test_optimizations_and_autotool();
     std::printf("All SlipperSteve M1-M7 tests passed.\n");
     return 0;
 }

@@ -61,23 +61,17 @@ struct Frustum {
             return p;
         };
 
-        f.planes[0] = norm(add(r3, r0));  // Left
-        f.planes[1] = norm(sub(r3, r0));  // Right
-        f.planes[2] = norm(add(r3, r1));  // Bottom
-        f.planes[3] = norm(sub(r3, r1));  // Top
-        f.planes[4] = norm(r2);           // Far (z_clip >= 0)
-        f.planes[5] = norm(sub(r3, r2));  // Near (z_clip <= w_clip)
+        f.planes[0] = norm(sub(r3, r2));  // Near (rejects behind-camera first)
+        f.planes[1] = norm(add(r3, r0));  // Left
+        f.planes[2] = norm(sub(r3, r0));  // Right
+        f.planes[3] = norm(add(r3, r1));  // Bottom
+        f.planes[4] = norm(sub(r3, r1));  // Top
+        f.planes[5] = norm(r2);           // Far (z_clip >= 0)
         return f;
     }
 
-    bool aabb_visible(float min_x, float min_y, float min_z,
-                      float max_x, float max_y, float max_z) const {
-        const float cx = (min_x + max_x) * 0.5f;
-        const float cy = (min_y + max_y) * 0.5f;
-        const float cz = (min_z + max_z) * 0.5f;
-        const float ex = (max_x - min_x) * 0.5f;
-        const float ey = (max_y - min_y) * 0.5f;
-        const float ez = (max_z - min_z) * 0.5f;
+    bool aabb_center_extent_visible(float cx, float cy, float cz,
+                                    float ex, float ey, float ez) const {
         for (int i = 0; i < 6; ++i) {
             const Plane& p = planes[i];
             if ((p.a * cx + p.b * cy + p.c * cz + p.d) +
@@ -86,6 +80,13 @@ struct Frustum {
             }
         }
         return true;
+    }
+
+    bool aabb_visible(float min_x, float min_y, float min_z,
+                      float max_x, float max_y, float max_z) const {
+        return aabb_center_extent_visible(
+            (min_x + max_x) * 0.5f, (min_y + max_y) * 0.5f, (min_z + max_z) * 0.5f,
+            (max_x - min_x) * 0.5f, (max_y - min_y) * 0.5f, (max_z - min_z) * 0.5f);
     }
 
     bool section16_visible(float ox, float oy, float oz) const {

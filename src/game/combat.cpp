@@ -254,6 +254,17 @@ RaycastResult raycast_combat_d(
             continue;
         }
 
+        // Fast coarse AABB range reject (Accelerated Recoiling style)
+        const double rpad = block_limit + static_cast<double>(std::max(e.half_width, e.height)) + 2.0;
+        const double min_ex = std::min(e.pos_x, e.prev_x), max_ex = std::max(e.pos_x, e.prev_x);
+        const double min_ey = std::min(e.pos_y, e.prev_y), max_ey = std::max(e.pos_y, e.prev_y);
+        const double min_ez = std::min(e.pos_z, e.prev_z), max_ez = std::max(e.pos_z, e.prev_z);
+        if (ex < min_ex - rpad || ex > max_ex + rpad ||
+            ey < min_ey - rpad || ey > max_ey + rpad ||
+            ez < min_ez - rpad || ez > max_ez + rpad) {
+            continue;
+        }
+
         const bool is_invis_stand = is_armor_stand && e.invisible;
         RaycastResult& dst_hit = is_invis_stand ? invis_stand_hit : primary_hit;
         bool& dst_found = is_invis_stand ? found_invis_stand : found_primary;
@@ -529,6 +540,192 @@ float block_break_damage_per_tick(
     const bool can_harvest = spec.hand_harvestable || (effective && held_tier >= spec.min_tier);
     const float divisor = can_harvest ? 30.0f : 100.0f;
     return speed / spec.hardness / divisor;
+}
+
+uint8_t select_best_hotbar_tool(
+    uint16_t block_id, const InventoryState& inv, uint8_t current_slot,
+    bool on_ground, bool in_water,
+    int haste_amp, int mining_fatigue_amp) {
+    current_slot = (current_slot < 9u) ? current_slot : 0u;
+    const float cur_dmg = block_break_damage_per_tick(
+        block_id, inv.player_slots[36u + current_slot],
+        on_ground, in_water, haste_amp, mining_fatigue_amp);
+    if (cur_dmg >= 1.0f) return current_slot;
+
+    uint8_t best_slot = current_slot;
+    float best_eff = -1.0f;
+    bool best_is_sword = true;
+    uint8_t best_tier = 255u;
+
+    for (uint8_t s = 0; s < 9u; ++s) {
+        const ItemStack& st = inv.player_slots[36u + s];
+        const float dmg = block_break_damage_per_tick(
+            block_id, st, on_ground, in_water, haste_amp, mining_fatigue_amp);
+        const float eff = std::min(dmg, 1.0f);
+        ToolCat cat = ToolCat::NONE;
+        uint8_t tier = 0u;
+        float sp = 1.0f;
+        if (!st.empty()) {
+            classify_held_tool(st.id, cat, tier, sp);
+        }
+        const bool is_sword = (cat == ToolCat::SWORD);
+
+        bool take = false;
+        if (eff > best_eff + 1e-5f) {
+            take = true;
+        } else if (std::fabs(eff - best_eff) <= 1e-5f) {
+            if (!is_sword && best_is_sword) {
+                take = true;
+            } else if (is_sword == best_is_sword && eff >= 1.0f && tier < best_tier) {
+                take = true;
+            }
+        }
+        if (take) {
+            best_slot = s;
+            best_eff = eff;
+            best_is_sword = is_sword;
+            best_tier = tier;
+        }
+    }
+
+    if (best_eff <= 0.0f) return current_slot;
+    if (std::min(cur_dmg, 1.0f) + 1e-5f >= best_eff) return current_slot;
+    return best_slot;
+}
+
+bool ray_unoccluded_voxel_dda(
+    double ox, double oy, double oz,
+    double tx, double ty, double tz,
+    const ChunkWorld& world, const BlockPalette& pal) {
+    int32_t bx = static_cast<int32_t>(std::floor(ox));
+    int32_t by = static_cast<int32_t>(std::floor(oy));
+    int32_t bz = static_cast<int32_t>(std::floor(oz));
+    const int32_t ex = static_cast<int32_t>(std::floor(tx));
+    const int32_t ey = static_cast<int32_t>(std::floor(ty));
+    const int32_t ez = static_cast<int32_t>(std::floor(tz));
+    if (bx == ex && by == ey && bz == ez) return true;
+
+    const double dx = tx - ox;
+    const double dy = ty - oy;
+    const double dz = tz - oz;
+
+    const int32_t step_x = (dx >= 0.0) ? 1 : -1;
+    const int32_t step_y = (dy >= 0.0) ? 1 : -1;
+    const int32_t step_z = (dz >= 0.0) ? 1 : -1;
+
+    auto init_tmax = [](double o, double d, int32_t b, int32_t step) -> double {
+        if (std::abs(d) < 1e-9) return 1e30;
+        const double next_b = static_cast<double>(b + (step > 0 ? 1 : 0));
+        return (next_b - o) / d;
+    };
+    double tmax_x = init_tmax(ox, dx, bx, step_x);
+    double tmax_y = init_tmax(oy, dy, by, step_y);
+    double tmax_z = init_tmax(oz, dz, bz, step_z);
+
+    const double tdelta_x = (std::abs(dx) < 1e-9) ? 1e30 : std::abs(1.0 / dx);
+    const double tdelta_y = (std::abs(dy) < 1e-9) ? 1e30 : std::abs(1.0 / dy);
+    const double tdelta_z = (std::abs(dz) < 1e-9) ? 1e30 : std::abs(1.0 / dz);
+
+    for (int iter = 0; iter < 128; ++iter) {
+        double cur_t = 0.0;
+        if (tmax_x < tmax_y && tmax_x < tmax_z) {
+            cur_t = tmax_x;
+            bx += step_x;
+            tmax_x += tdelta_x;
+        } else if (tmax_y < tmax_z) {
+            cur_t = tmax_y;
+            by += step_y;
+            tmax_y += tdelta_y;
+        } else {
+            cur_t = tmax_z;
+            bz += step_z;
+            tmax_z += tdelta_z;
+        }
+        if (cur_t >= 1.0) return true;
+        if (bx == ex && by == ey && bz == ez) return true;
+        if (pal.occludes_for_state(world.get_block_state(bx, by, bz))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool is_aabb_visible_from_eye(
+    const Vec3& eye, const AABB& box,
+    const ChunkWorld& world, const BlockPalette& pal,
+    float force_visible_radius) {
+    const double ex = static_cast<double>(eye.x);
+    const double ey = static_cast<double>(eye.y);
+    const double ez = static_cast<double>(eye.z);
+
+    const double cx = (box.min_x + box.max_x) * 0.5;
+    const double cy = (box.min_y + box.max_y) * 0.5;
+    const double cz = (box.min_z + box.max_z) * 0.5;
+    const double dx = cx - ex, dy = cy - ey, dz = cz - ez;
+    const double r = static_cast<double>(force_visible_radius);
+    if (dx * dx + dy * dy + dz * dz <= r * r) return true;
+
+    if (ex >= box.min_x - 0.5 && ex <= box.max_x + 0.5 &&
+        ey >= box.min_y - 0.5 && ey <= box.max_y + 0.5 &&
+        ez >= box.min_z - 0.5 && ez <= box.max_z + 0.5) {
+        return true;
+    }
+
+    const double upper_y = box.min_y + (box.max_y - box.min_y) * 0.75;
+    const double pts[6][3] = {
+        {cx, box.max_y + 0.15, cz},
+        {cx, cy, cz},
+        {box.min_x - 0.25, upper_y, box.min_z - 0.25},
+        {box.max_x + 0.25, upper_y, box.min_z - 0.25},
+        {box.min_x - 0.25, upper_y, box.max_z + 0.25},
+        {box.max_x + 0.25, upper_y, box.max_z + 0.25},
+    };
+    for (int i = 0; i < 6; ++i) {
+        if (ray_unoccluded_voxel_dda(ex, ey, ez, pts[i][0], pts[i][1], pts[i][2], world, pal)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool check_entity_occluded_cached(
+    Entity& ent, const Vec3& eye, double alpha,
+    const ChunkWorld& world, const BlockPalette& pal) {
+    const Vec3 ep = ent.interpolated_pos(alpha);
+    const int32_t eye_bx = static_cast<int32_t>(std::floor(eye.x));
+    const int32_t eye_by = static_cast<int32_t>(std::floor(eye.y));
+    const int32_t eye_bz = static_cast<int32_t>(std::floor(eye.z));
+    const int32_t ent_bx = static_cast<int32_t>(std::floor(ep.x));
+    const int32_t ent_by = static_cast<int32_t>(std::floor(ep.y));
+    const int32_t ent_bz = static_cast<int32_t>(std::floor(ep.z));
+    const uint32_t wver = world.edit_version();
+
+    if (ent.occ_world_ver == wver &&
+        ent.occ_eye_bx == eye_bx && ent.occ_eye_by == eye_by && ent.occ_eye_bz == eye_bz &&
+        ent.occ_ent_bx == ent_bx && ent.occ_ent_by == ent_by && ent.occ_ent_bz == ent_bz) {
+        return ent.occ_visible;
+    }
+
+    AABB box{};
+    if (ent.kind == Entity::Kind::ARMOR_STAND && ent.armor_stand_marker) {
+        box = {
+            static_cast<double>(ep.x) - 0.15, static_cast<double>(ep.y) + 0.10, static_cast<double>(ep.z) - 0.15,
+            static_cast<double>(ep.x) + 0.15, static_cast<double>(ep.y) + 0.40, static_cast<double>(ep.z) + 0.15
+        };
+    } else {
+        box = ent.bounding_box_at(alpha);
+    }
+
+    const bool vis = is_aabb_visible_from_eye(eye, box, world, pal, 6.0f);
+    ent.occ_eye_bx = eye_bx;
+    ent.occ_eye_by = eye_by;
+    ent.occ_eye_bz = eye_bz;
+    ent.occ_ent_bx = ent_bx;
+    ent.occ_ent_by = ent_by;
+    ent.occ_ent_bz = ent_bz;
+    ent.occ_world_ver = wver;
+    ent.occ_visible = vis;
+    return vis;
 }
 
 bool is_replaceable_block(uint16_t state) {

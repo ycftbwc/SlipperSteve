@@ -73,6 +73,8 @@ public:
     std::string subtitle_text;
     uint64_t title_until_ns = 0;
     int32_t title_stay_ticks = 70;
+    uint64_t sidebar_version = 1;
+    uint64_t tab_version = 1;
 
     void clear();
     void on_respawn();

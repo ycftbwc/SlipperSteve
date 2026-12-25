@@ -8,15 +8,32 @@
 
 namespace ss {
 
-void ChunkColumn16::set_state(int lx, int wy, int lz, uint16_t state) {
-    if (wy < 0 || wy >= 256) return;
+bool ChunkColumn16::set_state(int lx, int wy, int lz, uint16_t state) {
+    if (wy < 0 || wy >= 256) return false;
     const int sy = wy >> 4;
     if (!sections[sy]) {
-        if (state == 0u) return;
+        if (state == 0u) return false;
         sections[sy] = std::make_unique<uint16_t[]>(4096);
+        non_air_count[sy] = 0u;
     }
-    sections[sy][idx(lx, wy & 15, lz)] = state;
+    uint16_t& cell = sections[sy][idx(lx, wy & 15, lz)];
+    const uint16_t old = cell;
+    if (old == state) return false;
+    cell = state;
+    if (old == 0u && state != 0u) {
+        ++non_air_count[sy];
+    } else if (old != 0u && state == 0u && non_air_count[sy] > 0u) {
+        --non_air_count[sy];
+        if (non_air_count[sy] == 0u) {
+            sections[sy].reset();
+            const uint16_t bit = static_cast<uint16_t>(1u << sy);
+            dirty_mask &= static_cast<uint16_t>(~bit);
+            priority_dirty_mask &= static_cast<uint16_t>(~bit);
+            return true;
+        }
+    }
     dirty_mask |= static_cast<uint16_t>(1u << sy);
+    return false;
 }
 
 void ChunkWorld::clear() {
@@ -24,7 +41,9 @@ void ChunkWorld::clear() {
     invalidate_chunk_cache();
     unloaded_sections_.clear();
     air_sections_.clear();
+    dirty_candidates_.clear();
     ++generation_;
+    ++edit_version_;
 }
 
 const ChunkColumn16* ChunkWorld::find_chunk(int32_t cx, int32_t cz) const {
@@ -61,6 +80,7 @@ void ChunkWorld::unload_chunk(int32_t cx, int32_t cz) {
         }
     }
     chunks_.erase(it);
+    ++edit_version_;
 }
 
 void ChunkWorld::mark_dirty_with_neighbors(int32_t cx, int32_t sy, int32_t cz) {
@@ -134,10 +154,25 @@ uint16_t ChunkWorld::get_block_state(int wx, int wy, int wz) const {
 
 bool ChunkWorld::set_block_state(int wx, int wy, int wz, uint16_t state) {
     if (wy < 0 || wy >= 256) return false;
-    auto it = chunks_.find({wx >> 4, wz >> 4});
+    const int32_t cx = wx >> 4;
+    const int32_t cz = wz >> 4;
+    const int32_t sy = wy >> 4;
+    auto it = chunks_.find({cx, cz});
     if (it == chunks_.end()) return false;
-    it->second.set_state(wx & 15, wy, wz & 15, state);
+    const bool emptied = it->second.set_state(wx & 15, wy, wz & 15, state);
+    if (emptied) {
+        unloaded_sections_.push_back({cx, sy, cz});
+        air_sections_.push_back({cx, sy, cz});
+    } else if (it->second.sections[sy]) {
+        it->second.priority_dirty_mask |= static_cast<uint16_t>(1u << sy);
+    }
     mark_block_dirty(wx, wy, wz);
+    if (emptied) {
+        const uint16_t bit = static_cast<uint16_t>(1u << sy);
+        it->second.dirty_mask &= static_cast<uint16_t>(~bit);
+        it->second.priority_dirty_mask &= static_cast<uint16_t>(~bit);
+    }
+    ++edit_version_;
     return true;
 }
 
@@ -158,22 +193,48 @@ bool ChunkWorld::parse_chunk_column_payload(
     size_t offset = 0;
     for (int sy = 0; sy < 16; ++sy) {
         if (bitmask & (1u << sy)) {
-            if (!col.sections[sy]) {
-                col.sections[sy] = std::make_unique<uint16_t[]>(4096);
-            }
-            // Little-endian uint16 array in Protocol 47 (matches x86_64 host order)
-            std::memcpy(col.sections[sy].get(), ptr + offset, 8192u);
+            const uint8_t* sec_src = ptr + offset;
             offset += 8192u;
-            mark_dirty_with_neighbors(col.cx, sy, col.cz);
+            uint16_t non_air = 0u;
+            uint16_t tmp_vals[4096];
+            std::memcpy(tmp_vals, sec_src, 8192u);
+            for (int i = 0; i < 4096; ++i) {
+                non_air = static_cast<uint16_t>(non_air + (tmp_vals[i] != 0u ? 1u : 0u));
+            }
+            if (non_air == 0u) {
+                const uint16_t bit = static_cast<uint16_t>(1u << sy);
+                if (col.sections[sy]) {
+                    col.sections[sy].reset();
+                    col.non_air_count[sy] = 0u;
+                    unloaded_sections_.push_back({col.cx, sy, col.cz});
+                }
+                col.dirty_mask &= static_cast<uint16_t>(~bit);
+                col.priority_dirty_mask &= static_cast<uint16_t>(~bit);
+                air_sections_.push_back({col.cx, sy, col.cz});
+                mark_dirty_with_neighbors(col.cx, sy, col.cz);
+                col.dirty_mask &= static_cast<uint16_t>(~bit);
+            } else {
+                if (!col.sections[sy]) {
+                    col.sections[sy] = std::make_unique<uint16_t[]>(4096);
+                }
+                std::memcpy(col.sections[sy].get(), tmp_vals, 8192u);
+                col.non_air_count[sy] = non_air;
+                mark_dirty_with_neighbors(col.cx, sy, col.cz);
+            }
         } else if (continuous) {
             if (col.sections[sy]) {
                 col.sections[sy].reset();
+                col.non_air_count[sy] = 0u;
                 unloaded_sections_.push_back({col.cx, sy, col.cz});
             }
+            const uint16_t bit = static_cast<uint16_t>(1u << sy);
+            col.dirty_mask &= static_cast<uint16_t>(~bit);
+            col.priority_dirty_mask &= static_cast<uint16_t>(~bit);
             air_sections_.push_back({col.cx, sy, col.cz});
         }
     }
     consumed = needed;
+    ++edit_version_;
     return true;
 }
 
@@ -267,9 +328,22 @@ bool ChunkWorld::apply_multi_block_change(const uint8_t* data, size_t size) {
         }
         const int lx = (horiz >> 4) & 0xF;
         const int lz = horiz & 0xF;
-        col.set_state(lx, static_cast<int>(wy), lz, static_cast<uint16_t>(block_state));
+        const int32_t sy = static_cast<int32_t>(wy) >> 4;
+        const bool emptied = col.set_state(lx, static_cast<int>(wy), lz, static_cast<uint16_t>(block_state));
+        if (emptied) {
+            unloaded_sections_.push_back({cx, sy, cz});
+            air_sections_.push_back({cx, sy, cz});
+        } else if (col.sections[sy]) {
+            col.priority_dirty_mask |= static_cast<uint16_t>(1u << sy);
+        }
         mark_block_dirty((cx << 4) + lx, static_cast<int>(wy), (cz << 4) + lz);
+        if (emptied) {
+            const uint16_t bit = static_cast<uint16_t>(1u << sy);
+            col.dirty_mask &= static_cast<uint16_t>(~bit);
+            col.priority_dirty_mask &= static_cast<uint16_t>(~bit);
+        }
     }
+    ++edit_version_;
     return true;
 }
 
@@ -280,9 +354,24 @@ bool ChunkWorld::apply_block_change(const uint8_t* data, size_t size) {
         return false;
     }
     if (wy < 0 || wy >= 256) return true;
-    ChunkColumn16& col = get_or_create(wx >> 4, wz >> 4);
-    col.set_state(wx & 15, wy, wz & 15, static_cast<uint16_t>(block_state));
+    const int32_t cx = wx >> 4;
+    const int32_t cz = wz >> 4;
+    const int32_t sy = wy >> 4;
+    ChunkColumn16& col = get_or_create(cx, cz);
+    const bool emptied = col.set_state(wx & 15, wy, wz & 15, static_cast<uint16_t>(block_state));
+    if (emptied) {
+        unloaded_sections_.push_back({cx, sy, cz});
+        air_sections_.push_back({cx, sy, cz});
+    } else if (col.sections[sy]) {
+        col.priority_dirty_mask |= static_cast<uint16_t>(1u << sy);
+    }
     mark_block_dirty(wx, wy, wz);
+    if (emptied) {
+        const uint16_t bit = static_cast<uint16_t>(1u << sy);
+        col.dirty_mask &= static_cast<uint16_t>(~bit);
+        col.priority_dirty_mask &= static_cast<uint16_t>(~bit);
+    }
+    ++edit_version_;
     return true;
 }
 
@@ -296,73 +385,111 @@ bool ChunkWorld::handle_packet(int32_t packet_id, const uint8_t* data, size_t si
     }
 }
 
-void ChunkWorld::pop_dirty_snapshots(size_t max_jobs, std::vector<DirtySnapshot>& out) {
+void ChunkWorld::pop_dirty_snapshots(
+    size_t max_jobs, std::vector<DirtySnapshot>& out,
+    int32_t cam_cx, int32_t cam_sy, int32_t cam_cz) {
     out.clear();
-    for (auto& [coord, col] : chunks_) {
-        if (col.dirty_mask == 0u) continue;
-        for (int sy = 0; sy < 16; ++sy) {
-            if ((col.dirty_mask & (1u << sy)) == 0u) continue;
-            col.dirty_mask &= static_cast<uint16_t>(~(1u << sy));
+    if (max_jobs == 0u) return;
 
+    dirty_candidates_.clear();
+    for (auto& [coord, col] : chunks_) {
+        uint16_t dm = col.dirty_mask;
+        if (dm == 0u) continue;
+        const int64_t dx = static_cast<int64_t>(coord.cx) - cam_cx;
+        const int64_t dz = static_cast<int64_t>(coord.cz) - cam_cz;
+        const int64_t horiz_d2 = dx * dx + dz * dz;
+        while (dm != 0u) {
+            const int sy = __builtin_ctz(static_cast<unsigned>(dm));
+            const uint16_t bit = static_cast<uint16_t>(1u << sy);
+            dm &= static_cast<uint16_t>(~bit);
             if (!col.sections[sy]) {
+                col.dirty_mask &= static_cast<uint16_t>(~bit);
+                col.priority_dirty_mask &= static_cast<uint16_t>(~bit);
                 unloaded_sections_.push_back({coord.cx, sy, coord.cz});
                 continue;
             }
-
-            DirtySnapshot snap;
-            snap.key = {coord.cx, sy, coord.cz};
-            snap.padded.clear();
-
-            const uint16_t* cur = col.sections[sy].get();
-            for (int ly = 0; ly < 16; ++ly) {
-                for (int lz = 0; lz < 16; ++lz) {
-                    std::memcpy(
-                        &snap.padded.blocks[PaddedSection::index(1, ly + 1, lz + 1)],
-                        &cur[ChunkColumn16::idx(0, ly, lz)],
-                        16u * sizeof(uint16_t));
-                }
-            }
-
-            if (const ChunkColumn16* px = find_chunk(coord.cx + 1, coord.cz); px && px->sections[sy]) {
-                const uint16_t* p = px->sections[sy].get();
-                for (int ly = 0; ly < 16; ++ly)
-                    for (int lz = 0; lz < 16; ++lz)
-                        snap.padded.set_padded(17, ly + 1, lz + 1, p[ChunkColumn16::idx(0, ly, lz)]);
-            }
-            if (const ChunkColumn16* nx = find_chunk(coord.cx - 1, coord.cz); nx && nx->sections[sy]) {
-                const uint16_t* p = nx->sections[sy].get();
-                for (int ly = 0; ly < 16; ++ly)
-                    for (int lz = 0; lz < 16; ++lz)
-                        snap.padded.set_padded(0, ly + 1, lz + 1, p[ChunkColumn16::idx(15, ly, lz)]);
-            }
-            if (sy < 15 && col.sections[sy + 1]) {
-                const uint16_t* p = col.sections[sy + 1].get();
-                for (int lz = 0; lz < 16; ++lz)
-                    std::memcpy(&snap.padded.blocks[PaddedSection::index(1, 17, lz + 1)],
-                                &p[ChunkColumn16::idx(0, 0, lz)], 16u * sizeof(uint16_t));
-            }
-            if (sy > 0 && col.sections[sy - 1]) {
-                const uint16_t* p = col.sections[sy - 1].get();
-                for (int lz = 0; lz < 16; ++lz)
-                    std::memcpy(&snap.padded.blocks[PaddedSection::index(1, 0, lz + 1)],
-                                &p[ChunkColumn16::idx(0, 15, lz)], 16u * sizeof(uint16_t));
-            }
-            if (const ChunkColumn16* pz = find_chunk(coord.cx, coord.cz + 1); pz && pz->sections[sy]) {
-                const uint16_t* p = pz->sections[sy].get();
-                for (int ly = 0; ly < 16; ++ly)
-                    std::memcpy(&snap.padded.blocks[PaddedSection::index(1, ly + 1, 17)],
-                                &p[ChunkColumn16::idx(0, ly, 0)], 16u * sizeof(uint16_t));
-            }
-            if (const ChunkColumn16* nz = find_chunk(coord.cx, coord.cz - 1); nz && nz->sections[sy]) {
-                const uint16_t* p = nz->sections[sy].get();
-                for (int ly = 0; ly < 16; ++ly)
-                    std::memcpy(&snap.padded.blocks[PaddedSection::index(1, ly + 1, 0)],
-                                &p[ChunkColumn16::idx(0, ly, 15)], 16u * sizeof(uint16_t));
-            }
-
-            out.push_back(std::move(snap));
-            if (out.size() >= max_jobs) return;
+            const int64_t dy = static_cast<int64_t>(sy) - cam_sy;
+            const uint32_t d2 = static_cast<uint32_t>(
+                std::min<int64_t>(horiz_d2 + dy * dy, 0xFFFFFFFFLL));
+            const bool prio = (col.priority_dirty_mask & bit) != 0u;
+            const uint64_t key = (prio ? 0ULL : (1ULL << 32)) | static_cast<uint64_t>(d2);
+            dirty_candidates_.push_back({key, &col, sy});
         }
+    }
+    if (dirty_candidates_.empty()) return;
+
+    const size_t take = std::min(max_jobs, dirty_candidates_.size());
+    auto cmp = [](const DirtyCandidate& a, const DirtyCandidate& b) {
+        return a.priority_key < b.priority_key;
+    };
+    if (dirty_candidates_.size() > take) {
+        std::nth_element(dirty_candidates_.begin(),
+                         dirty_candidates_.begin() + static_cast<ptrdiff_t>(take),
+                         dirty_candidates_.end(), cmp);
+    }
+    std::sort(dirty_candidates_.begin(),
+              dirty_candidates_.begin() + static_cast<ptrdiff_t>(take), cmp);
+
+    out.reserve(take);
+    for (size_t i = 0; i < take; ++i) {
+        ChunkColumn16& col = *dirty_candidates_[i].col;
+        const int sy = dirty_candidates_[i].sy;
+        const uint16_t bit = static_cast<uint16_t>(1u << sy);
+        col.dirty_mask &= static_cast<uint16_t>(~bit);
+        col.priority_dirty_mask &= static_cast<uint16_t>(~bit);
+
+        DirtySnapshot snap;
+        snap.key = {col.cx, sy, col.cz};
+        snap.padded.clear();
+
+        const uint16_t* cur = col.sections[sy].get();
+        for (int ly = 0; ly < 16; ++ly) {
+            for (int lz = 0; lz < 16; ++lz) {
+                std::memcpy(
+                    &snap.padded.blocks[PaddedSection::index(1, ly + 1, lz + 1)],
+                    &cur[ChunkColumn16::idx(0, ly, lz)],
+                    16u * sizeof(uint16_t));
+            }
+        }
+
+        if (const ChunkColumn16* px = find_chunk(col.cx + 1, col.cz); px && px->sections[sy]) {
+            const uint16_t* p = px->sections[sy].get();
+            for (int ly = 0; ly < 16; ++ly)
+                for (int lz = 0; lz < 16; ++lz)
+                    snap.padded.set_padded(17, ly + 1, lz + 1, p[ChunkColumn16::idx(0, ly, lz)]);
+        }
+        if (const ChunkColumn16* nx = find_chunk(col.cx - 1, col.cz); nx && nx->sections[sy]) {
+            const uint16_t* p = nx->sections[sy].get();
+            for (int ly = 0; ly < 16; ++ly)
+                for (int lz = 0; lz < 16; ++lz)
+                    snap.padded.set_padded(0, ly + 1, lz + 1, p[ChunkColumn16::idx(15, ly, lz)]);
+        }
+        if (sy < 15 && col.sections[sy + 1]) {
+            const uint16_t* p = col.sections[sy + 1].get();
+            for (int lz = 0; lz < 16; ++lz)
+                std::memcpy(&snap.padded.blocks[PaddedSection::index(1, 17, lz + 1)],
+                            &p[ChunkColumn16::idx(0, 0, lz)], 16u * sizeof(uint16_t));
+        }
+        if (sy > 0 && col.sections[sy - 1]) {
+            const uint16_t* p = col.sections[sy - 1].get();
+            for (int lz = 0; lz < 16; ++lz)
+                std::memcpy(&snap.padded.blocks[PaddedSection::index(1, 0, lz + 1)],
+                            &p[ChunkColumn16::idx(0, 15, lz)], 16u * sizeof(uint16_t));
+        }
+        if (const ChunkColumn16* pz = find_chunk(col.cx, col.cz + 1); pz && pz->sections[sy]) {
+            const uint16_t* p = pz->sections[sy].get();
+            for (int ly = 0; ly < 16; ++ly)
+                std::memcpy(&snap.padded.blocks[PaddedSection::index(1, ly + 1, 17)],
+                            &p[ChunkColumn16::idx(0, ly, 0)], 16u * sizeof(uint16_t));
+        }
+        if (const ChunkColumn16* nz = find_chunk(col.cx, col.cz - 1); nz && nz->sections[sy]) {
+            const uint16_t* p = nz->sections[sy].get();
+            for (int ly = 0; ly < 16; ++ly)
+                std::memcpy(&snap.padded.blocks[PaddedSection::index(1, ly + 1, 0)],
+                            &p[ChunkColumn16::idx(0, ly, 15)], 16u * sizeof(uint16_t));
+        }
+
+        out.push_back(std::move(snap));
     }
 }
 

@@ -3,6 +3,7 @@
 #include "core/types.hpp"
 #include "game/entities.hpp"
 #include "game/inventory.hpp"
+#include "world/block_palette.hpp"
 #include "world/chunk_world.hpp"
 
 #include <cstdint>
@@ -62,6 +63,29 @@ float block_break_damage_per_tick(
     uint16_t block_id, const ItemStack& held,
     bool on_ground, bool in_water,
     int haste_amp, int mining_fatigue_amp);
+
+/// Selects the fastest hotbar slot (0..8) for breaking `block_id`, preserving `current_slot` on ties/instant/unbreakable.
+uint8_t select_best_hotbar_tool(
+    uint16_t block_id, const InventoryState& inv, uint8_t current_slot,
+    bool on_ground, bool in_water,
+    int haste_amp, int mining_fatigue_amp);
+
+/// 3D Amanatides-Woo integer voxel DDA line-of-sight check (skips start and target voxels; unloaded = transparent).
+bool ray_unoccluded_voxel_dda(
+    double ox, double oy, double oz,
+    double tx, double ty, double tz,
+    const ChunkWorld& world, const BlockPalette& pal);
+
+/// Conservative 6-ray silhouette visibility test with close-range combat safety radius.
+bool is_aabb_visible_from_eye(
+    const Vec3& eye, const AABB& box,
+    const ChunkWorld& world, const BlockPalette& pal,
+    float force_visible_radius = 6.0f);
+
+/// Cached per-entity voxel DDA occlusion query keyed on eye voxel, entity voxel, and world edit_version.
+bool check_entity_occluded_cached(
+    Entity& ent, const Vec3& eye, double alpha,
+    const ChunkWorld& world, const BlockPalette& pal);
 
 /// True for air, fluids, tallgrass, deadbush, fire, 0-layer snow, vines, double_plant.
 bool is_replaceable_block(uint16_t state);

@@ -142,6 +142,8 @@ void HudState::clear() {
     subtitle_text.clear();
     title_until_ns = 0;
     title_stay_ticks = 70;
+    ++sidebar_version;
+    ++tab_version;
 }
 
 void HudState::on_respawn() {
@@ -151,6 +153,8 @@ void HudState::on_respawn() {
     subtitle_text.clear();
     title_until_ns = 0;
     title_stay_ticks = 70;
+    ++sidebar_version;
+    ++tab_version;
 }
 
 void HudState::set_actionbar(std::string_view text, uint64_t now_ns_val) {
@@ -238,6 +242,7 @@ bool HudState::handle_packet(int32_t id, const uint8_t* data, size_t size, uint6
                     return true;
                 }
             }
+            ++tab_version;
             return true;
         }
         case p47::kS_PlayerListHeaderFooter: {
@@ -245,6 +250,7 @@ bool HudState::handle_packet(int32_t id, const uint8_t* data, size_t size, uint6
             if (r.read_string(hdr) && r.read_string(ftr)) {
                 tab_header = decode_chat_or_plain(hdr);
                 tab_footer = decode_chat_or_plain(ftr);
+                ++tab_version;
             }
             return true;
         }
@@ -255,12 +261,14 @@ bool HudState::handle_packet(int32_t id, const uint8_t* data, size_t size, uint6
             if (action == 1) {
                 objectives.erase(name);
                 if (sidebar_objective == name) sidebar_objective.clear();
+                ++sidebar_version;
             } else if (action == 0 || action == 2) {
                 std::string disp, type;
                 if (r.read_string(disp) && r.read_string(type)) {
                     auto& obj = objectives[name];
                     obj.name = name;
                     obj.display_text = decode_chat_or_plain(disp);
+                    ++sidebar_version;
                 }
             }
             return true;
@@ -278,11 +286,13 @@ bool HudState::handle_packet(int32_t id, const uint8_t* data, size_t size, uint6
                 } else if (auto it = objectives.find(obj_name); it != objectives.end()) {
                     it->second.scores.erase(item);
                 }
+                ++sidebar_version;
             } else if (r.read_varint(val)) {
                 if (!obj_name.empty()) {
                     auto& obj = objectives[obj_name];
                     if (obj.name.empty()) obj.name = obj_name;
                     obj.scores[item] = val;
+                    ++sidebar_version;
                 }
             }
             return true;
@@ -291,7 +301,10 @@ bool HudState::handle_packet(int32_t id, const uint8_t* data, size_t size, uint6
             int8_t pos = 0;
             std::string obj_name;
             if (r.read_i8(pos) && r.read_string(obj_name)) {
-                if (pos == 1) sidebar_objective = obj_name;
+                if (pos == 1) {
+                    sidebar_objective = obj_name;
+                    ++sidebar_version;
+                }
             }
             return true;
         }
@@ -308,6 +321,7 @@ bool HudState::handle_packet(int32_t id, const uint8_t* data, size_t size, uint6
                     }
                     teams.erase(it);
                 }
+                ++sidebar_version;
                 return true;
             }
             ScoreboardTeam& tm = teams[tname];
@@ -329,6 +343,7 @@ bool HudState::handle_packet(int32_t id, const uint8_t* data, size_t size, uint6
                 } else {
                     tm.color = -1;
                 }
+                ++sidebar_version;
             }
             if (mode == 0 || mode == 3 || mode == 4) {
                 int32_t cnt = 0;
@@ -353,6 +368,7 @@ bool HudState::handle_packet(int32_t id, const uint8_t* data, size_t size, uint6
                         member_to_team[m] = tname;
                     }
                 }
+                ++sidebar_version;
             }
             return true;
         }

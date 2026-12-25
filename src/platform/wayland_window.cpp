@@ -42,8 +42,19 @@ void xdg_surf_configure(void* data, xdg_surface* surf, uint32_t serial) {
 }
 const xdg_surface_listener kXdgSurfaceListener = {xdg_surf_configure};
 
-void xdg_top_configure(void* data, xdg_toplevel*, int32_t w, int32_t h, wl_array*) {
-    static_cast<WaylandWindow*>(data)->handle_xdg_toplevel_configure(w, h);
+void xdg_top_configure(void* data, xdg_toplevel*, int32_t w, int32_t h, wl_array* states) {
+    bool activated = false;
+    if (states) {
+        const auto* begin = static_cast<const uint32_t*>(states->data);
+        const size_t n = states->size / sizeof(uint32_t);
+        for (size_t i = 0; i < n; ++i) {
+            if (begin[i] == XDG_TOPLEVEL_STATE_ACTIVATED) {
+                activated = true;
+                break;
+            }
+        }
+    }
+    static_cast<WaylandWindow*>(data)->handle_xdg_toplevel_configure(w, h, activated, states != nullptr);
 }
 void xdg_top_close(void* data, xdg_toplevel*) {
     static_cast<WaylandWindow*>(data)->handle_xdg_toplevel_close();
@@ -189,10 +200,14 @@ void WaylandWindow::handle_seat_capabilities(uint32_t caps) {
     }
 }
 
-void WaylandWindow::handle_xdg_toplevel_configure(int32_t w, int32_t h) {
+void WaylandWindow::handle_xdg_toplevel_configure(int32_t w, int32_t h, bool activated, bool has_states) {
     if (w > 0 && h > 0) {
         pending_width_ = w;
         pending_height_ = h;
+    }
+    if (has_states && configured_) {
+        toplevel_activated_ = activated;
+        focus_known_ = true;
     }
 }
 
@@ -245,9 +260,14 @@ void WaylandWindow::handle_keyboard_keymap(uint32_t format, int32_t fd, uint32_t
     xkb_state_ = st;
 }
 
-void WaylandWindow::handle_keyboard_enter() {}
+void WaylandWindow::handle_keyboard_enter() {
+    keyboard_focused_ = true;
+    focus_known_ = true;
+}
 
 void WaylandWindow::handle_keyboard_leave() {
+    keyboard_focused_ = false;
+    focus_known_ = true;
     std::memset(keys_down_, 0, sizeof(keys_down_));
 }
 
@@ -620,6 +640,25 @@ void WaylandWindow::poll_events() {
             wl_display_cancel_read(display_);
         }
         wl_display_dispatch_pending(display_);
+    }
+}
+
+void WaylandWindow::wait_events_timeout_ms(int timeout_ms) {
+    if (!display_) return;
+    wl_display_flush(display_);
+    wl_display_dispatch_pending(display_);
+
+    struct pollfd pfd{};
+    pfd.fd = wl_display_get_fd(display_);
+    pfd.events = POLLIN;
+    while (wl_display_prepare_read(display_) != 0) {
+        wl_display_dispatch_pending(display_);
+    }
+    if (poll(&pfd, 1, timeout_ms) > 0 && (pfd.revents & POLLIN)) {
+        wl_display_read_events(display_);
+        wl_display_dispatch_pending(display_);
+    } else {
+        wl_display_cancel_read(display_);
     }
 }
 

@@ -3,6 +3,8 @@
 #include "core/types.hpp"
 #include "game/entities.hpp"
 #include "render/frustum.hpp"
+#include "world/block_palette.hpp"
+#include "world/chunk_world.hpp"
 
 #include <cstdint>
 
@@ -28,8 +30,11 @@ public:
     void destroy();
 
     void render(
-        const Mat4& view_proj, const Frustum& frustum, const EntityManager& entities,
-        double alpha, bool blobbies, int32_t self_eid, uint32_t frame_slot);
+        const Mat4& view_proj, const Frustum& frustum, const Vec3& eye,
+        EntityManager& entities, double alpha, bool blobbies,
+        int32_t self_eid, uint32_t frame_slot,
+        const ChunkWorld* world = nullptr, const BlockPalette* pal = nullptr,
+        bool entity_culling = true, int render_distance = 8);
 
     uint32_t last_box_count() const { return last_box_count_; }
 

@@ -274,6 +274,39 @@ void BlockPalette::init_defaults(bool remove_ground_foliage) {
             state_kind[st] = BLK_KIND_AIR;
         }
     }
+    rebuild_occludes();
+}
+
+void BlockPalette::rebuild_occludes() {
+    auto is_full_occluder_id = [](uint16_t id) -> bool {
+        switch (id) {
+            case 18: case 161:                              // leaves
+            case 26:                                        // bed
+            case 44: case 126: case 182:                    // slabs
+            case 53: case 67: case 108: case 109: case 114:
+            case 128: case 134: case 135: case 136: case 156:
+            case 163: case 164: case 180:                   // stairs
+            case 54: case 130: case 146:                    // chests
+            case 60:                                        // farmland
+            case 64: case 71: case 96: case 167:
+            case 193: case 194: case 195: case 196: case 197: // doors/trapdoors
+            case 78:                                        // snow layer
+            case 81:                                        // cactus
+            case 85: case 107: case 113: case 139:
+            case 183: case 184: case 185: case 186: case 187:
+            case 188: case 189: case 190: case 191: case 192: // fences/walls/gates
+            case 88:                                        // soul sand
+            case 92:                                        // cake
+            case 116: case 117: case 118: case 120: case 122:
+            case 138: case 145: case 151: case 154: case 178: // utility partial blocks
+                return false;
+            default:
+                return true;
+        }
+    };
+    for (uint16_t st = 0; st < 4096u; ++st) {
+        state_occludes[st] = (state_kind[st] == BLK_KIND_OPAQUE && is_full_occluder_id(st >> 4)) ? 1u : 0u;
+    }
 }
 
 void BlockPalette::load_from_local_packs(const std::string& pack_dir, const std::string& jar_path, bool remove_ground_foliage) {
@@ -309,6 +342,7 @@ void BlockPalette::load_from_local_packs(const std::string& pack_dir, const std:
             std::memcpy(state_color, cached.data() + sizeof(hdr), sizeof(state_color));
             std::memcpy(state_kind, cached.data() + sizeof(hdr) + sizeof(state_color), sizeof(state_kind));
             loaded_pack_textures = hdr.loaded_textures;
+            rebuild_occludes();
             return;
         }
     }
@@ -451,6 +485,7 @@ void BlockPalette::load_from_local_packs(const std::string& pack_dir, const std:
         std::memcpy(out.data() + sizeof(hdr) + sizeof(state_color), state_kind, sizeof(state_kind));
         atomic_write_file(cache_path, out.data(), out.size());
     }
+    rebuild_occludes();
 }
 
 }  // namespace ss

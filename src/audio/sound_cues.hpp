@@ -46,6 +46,7 @@ private:
     std::atomic<uint8_t> ring_[kRingSize]{};
 
     std::vector<int16_t> pcm_[4];
+    uint64_t last_cue_ns_[4]{};
     std::mutex wake_mu_;
     std::condition_variable wake_cv_;
     std::thread worker_;

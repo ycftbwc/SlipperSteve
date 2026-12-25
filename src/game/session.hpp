@@ -69,6 +69,7 @@ public:
     bool is_chat_open() const { return chat_open_; }
     const std::string& chat_input() const { return chat_input_; }
     const std::deque<std::string>& chat_log() const { return chat_log_; }
+    uint64_t chat_version() const { return chat_version_; }
     NetStats net_stats() const { return net_.stats(); }
     NetState net_state() const { return net_.state(); }
     int32_t net_tcp_rtt_ms() const { return net_.tcp_rtt_ms(); }
@@ -160,7 +161,7 @@ private:
     void handle_packet(int32_t pkt_id, const uint8_t* payload, size_t payload_len, const Config& cfg);
     void push_chat_line(const std::string& line);
     void sync_entity_hud_meta();
-    bool start_digging_block(const RaycastResult& hit, ChunkWorld& world);
+    bool start_digging_block(const RaycastResult& hit, ChunkWorld& world, bool auto_tool = false);
     void predict_block_change(ChunkWorld& world, int32_t x, int32_t y, int32_t z, uint16_t new_state);
     void reconcile_block_packet(int32_t id, const uint8_t* data, size_t size);
     RaycastResult perform_left_click_impl(
@@ -182,6 +183,7 @@ private:
     bool chat_open_ = false;
     std::string chat_input_;
     std::deque<std::string> chat_log_;
+    uint64_t chat_version_ = 1;
     std::vector<std::string> pending_auto_cmds_;
     size_t next_auto_cmd_ = 0;
     uint64_t spawn_time_ns_ = 0;

@@ -27,6 +27,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <thread>
 #include <vector>
 
@@ -465,7 +466,18 @@ int main(int argc, char** argv) {
     std::vector<ss::MouseEvent> mouse_events;
     std::vector<UiSlotRect> ui_slots;
     std::vector<std::string> wrapped_chat;
+    uint64_t cached_chat_ver = 0;
+    size_t cached_chat_cols = 0;
+    std::string cached_sb_title;
+    std::vector<ss::SidebarLine> cached_sb_lines;
+    uint64_t cached_sb_ver = 0;
+    int32_t cached_tab_ping = -1;
+    uint64_t cached_tab_ver = 0;
     int exit_code = 0;
+
+    const bool allow_dynamic_fps =
+        cfg.dynamic_fps && !cfg.benchmark && cfg.auto_quit_seconds <= 0.0 &&
+        cfg.auto_walk_seconds <= 0.0 && !cfg.auto_menu_test && !cfg.auto_combat_test;
 
     bool toggle_sprint = cfg.always_sprint;
     bool scoreboard_visible = cfg.show_scoreboard;
@@ -818,7 +830,10 @@ int main(int argc, char** argv) {
             }
 
             const size_t snap_budget = (renderer.total_quads() == 0u) ? 64u : 24u;
-            world.pop_dirty_snapshots(snap_budget, dirty_snaps);
+            const int32_t cam_cx = static_cast<int32_t>(std::floor(eye.x)) >> 4;
+            const int32_t cam_sy = std::clamp(static_cast<int32_t>(std::floor(eye.y)) >> 4, 0, 15);
+            const int32_t cam_cz = static_cast<int32_t>(std::floor(eye.z)) >> 4;
+            world.pop_dirty_snapshots(snap_budget, dirty_snaps, cam_cx, cam_sy, cam_cz);
             const uint32_t gen = world.generation();
             for (auto& snap : dirty_snaps) {
                 ss::MeshJob job;
@@ -936,7 +951,11 @@ int main(int argc, char** argv) {
 
         const ss::Mat4 vp = build_view_proj(eye, yaw_deg, pitch_deg);
         uint64_t world_pass_t0 = 0;
-        ss::RenderFrameMetrics rm = renderer.begin_world_pass(eye, vp, cfg.occlusion_culling, &world_pass_t0);
+        const float max_rd_blocks = (streaming_mode && cfg.spherical_culling)
+            ? ((static_cast<float>(cfg.render_distance) + 0.5f) * 16.0f)
+            : 0.0f;
+        ss::RenderFrameMetrics rm = renderer.begin_world_pass(
+            eye, vp, cfg.occlusion_culling, &world_pass_t0, max_rd_blocks);
         if (rm.draw_calls > last_draw_calls) last_draw_calls = rm.draw_calls;
         if (rm.gpu_elapsed_ns > 0) {
             live_gpu_ms = static_cast<double>(rm.gpu_elapsed_ns) * 1e-6;
@@ -944,8 +963,10 @@ int main(int argc, char** argv) {
 
         const double frame_alpha = online_mode ? session.tick_alpha() : 0.0;
         if (online_mode) {
-            const ss::Frustum entity_frustum = ss::Frustum::from_view_proj(vp);
-            entity_renderer.render(vp, entity_frustum, session.entities, frame_alpha, cfg.blobbies, session.entity_id, renderer.current_slot());
+            entity_renderer.render(
+                vp, renderer.last_frustum(), eye, session.entities, frame_alpha,
+                cfg.blobbies, session.entity_id, renderer.current_slot(),
+                &world, &palette, cfg.entity_culling, cfg.render_distance);
         }
         const bool draw_hud = (!offline_bench || cfg.show_hud_in_bench || online_mode || switcher_open);
         const bool hud_2d_state = renderer.end_world_pass(rm, world_pass_t0, draw_hud);
@@ -1042,11 +1063,12 @@ int main(int argc, char** argv) {
                 };
 
                 int nametags_drawn = 0;
-                for (const auto& [eid, ent] : session.entities.entities) {
+                char fallback_tag[24]{};
+                for (auto& [eid, ent] : session.entities.entities) {
                     if (nametags_drawn >= 48) break;
                     if (eid == session.entity_id || ent.dead || ent.spectator) continue;
 
-                    std::string tag;
+                    std::string_view tag;
                     float y_off = ent.height + 0.35f;
                     float max_dist2 = 32.0f * 32.0f;
                     uint32_t bg_col = 0x77000000u;
@@ -1055,15 +1077,13 @@ int main(int argc, char** argv) {
 
                     if (ent.kind == ss::Entity::Kind::PLAYER) {
                         if (ent.invisible) continue;
-                        if (ent.name.empty()) {
-                            tag = "P#" + std::to_string(eid);
+                        if (!ent.cached_nametag.empty()) {
+                            tag = ent.cached_nametag;
+                        } else if (!ent.name.empty()) {
+                            tag = ent.name;
                         } else {
-                            const std::string pfx = session.hud_state.team_prefix_for(ent.name);
-                            if (!pfx.empty() && !ent.name.starts_with(pfx)) {
-                                tag = pfx + ent.name;
-                            } else {
-                                tag = ent.name;
-                            }
+                            std::snprintf(fallback_tag, sizeof(fallback_tag), "P#%d", eid);
+                            tag = fallback_tag;
                         }
                         tag_argb = ent.team_rgba;
                         if (tag_argb == 0) {
@@ -1104,6 +1124,10 @@ int main(int argc, char** argv) {
                     const float cx = (vp.m[0] * nx + vp.m[4] * ny + vp.m[8] * nz + vp.m[12]) / cw;
                     const float cy = (vp.m[1] * nx + vp.m[5] * ny + vp.m[9] * nz + vp.m[13]) / cw;
                     if (std::abs(cx) < 0.98f && std::abs(cy) < 0.98f) {
+                        if (cfg.entity_culling &&
+                            !ss::check_entity_occluded_cached(ent, eye, frame_alpha, world, palette)) {
+                            continue;
+                        }
                         const float bar_pad = (tag_argb != 0) ? 3.0f : 0.0f;
                         const float tw = static_cast<float>(tag.size()) * 8.0f + 8.0f + bar_pad;
                         const float center_x = (cx * 0.5f + 0.5f) * static_cast<float>(window.width());
@@ -1140,7 +1164,11 @@ int main(int argc, char** argv) {
 
             const bool need_status_text = (online_mode && !cfg.show_pvp_hud);
             const ss::NetStats ns = need_status_text ? session.net_stats() : ss::NetStats{};
-            int32_t self_ping = online_mode ? session.hud_state.lookup_self_ping(cfg.username) : 0;
+            if (online_mode && session.hud_state.tab_version != cached_tab_ver) {
+                cached_tab_ver = session.hud_state.tab_version;
+                cached_tab_ping = session.hud_state.lookup_self_ping(cfg.username);
+            }
+            int32_t self_ping = online_mode ? cached_tab_ping : 0;
             if (online_mode && self_ping < 0) {
                 self_ping = need_status_text ? ns.tcp_rtt_ms : session.net_tcp_rtt_ms();
             }
@@ -1253,9 +1281,12 @@ int main(int argc, char** argv) {
 
                     // Compact Scoreboard Sidebar (disabled by default; toggle with F7 or --scoreboard)
                     if (scoreboard_visible) {
-                        std::string sb_title;
-                        std::vector<ss::SidebarLine> sb_lines;
-                        session.hud_state.build_sidebar(sb_title, sb_lines);
+                        if (session.hud_state.sidebar_version != cached_sb_ver) {
+                            cached_sb_ver = session.hud_state.sidebar_version;
+                            session.hud_state.build_sidebar(cached_sb_title, cached_sb_lines);
+                        }
+                        const std::string& sb_title = cached_sb_title;
+                        const std::vector<ss::SidebarLine>& sb_lines = cached_sb_lines;
                         if (!sb_lines.empty()) {
                             const float sc = 0.75f;
                             const float adv = 8.0f * sc;
@@ -1343,7 +1374,11 @@ int main(int argc, char** argv) {
                 // Transparent chat bounded strictly left of 1st hotbar slot
                 const float chat_max_w = std::max(120.0f, hb_x - 16.0f);
                 const size_t chat_max_cols = std::max<size_t>(12u, static_cast<size_t>(chat_max_w / 8.0f));
-                wrap_chat_lines(session.chat_log(), chat_max_cols, 10u, wrapped_chat);
+                if (session.chat_version() != cached_chat_ver || chat_max_cols != cached_chat_cols) {
+                    cached_chat_ver = session.chat_version();
+                    cached_chat_cols = chat_max_cols;
+                    wrap_chat_lines(session.chat_log(), chat_max_cols, 10u, wrapped_chat);
+                }
                 const float chat_bottom = static_cast<float>(window.height()) - 38.0f;
                 const float row_h = 11.0f;
                 for (size_t row = 0; row < wrapped_chat.size(); ++row) {
@@ -1353,11 +1388,15 @@ int main(int argc, char** argv) {
                 }
                 if (session.is_chat_open()) {
                     const float iy = static_cast<float>(window.height()) - 24.0f;
-                    std::string prompt = "> " + session.chat_input() + "_";
-                    if (prompt.size() > chat_max_cols) prompt = prompt.substr(prompt.size() - chat_max_cols);
+                    char prompt_buf[128];
+                    const int pn = std::snprintf(prompt_buf, sizeof(prompt_buf), "> %s_", session.chat_input().c_str());
+                    std::string_view prompt_sv(prompt_buf, pn > 0 ? static_cast<size_t>(std::min<int>(pn, 127)) : 0u);
+                    if (prompt_sv.size() > chat_max_cols) {
+                        prompt_sv.remove_prefix(prompt_sv.size() - chat_max_cols);
+                    }
                     hud.push_rect(8.0f, iy + 11.0f, chat_max_w, 2.0f, 0xAA88FF88u);
-                    hud.push_text(9.0f, iy + 2.0f, 1.0f, 0xCC000000u, prompt);
-                    hud.push_text(8.0f, iy + 1.0f, 1.0f, 0xFF88FF88u, prompt);
+                    hud.push_text(9.0f, iy + 2.0f, 1.0f, 0xCC000000u, prompt_sv);
+                    hud.push_text(8.0f, iy + 1.0f, 1.0f, 0xFF88FF88u, prompt_sv);
                 }
 
                 // Bottom-center 9-slot Hotbar + Health/Armor/Food bars
@@ -1390,7 +1429,7 @@ int main(int argc, char** argv) {
                 }
                 const ss::ItemStack& held = session.inv.held_item();
                 if (!held.empty()) {
-                    const std::string lbl = held.label();
+                    const std::string_view lbl = held.label_view();
                     const float lw = static_cast<float>(lbl.size()) * 8.0f;
                     const float lx = std::floor((static_cast<float>(window.width()) - lw) * 0.5f);
                     hud.push_text(lx, hb_y - 40.0f, 1.0f, 0xFFFFFFFFu, lbl);
@@ -1484,6 +1523,40 @@ int main(int argc, char** argv) {
             session.drain_rx_only(t_frame_end, cfg);
         }
 
+        // Dynamic FPS unfocused throttling & optional focused --fps-limit (keeps network & 20 TPS ticks alive)
+        const bool is_unfocused_throttle = (allow_dynamic_fps && !window.is_focused());
+        const int target_fps = is_unfocused_throttle ? cfg.unfocused_fps : cfg.fps_limit;
+        if (target_fps > 0) {
+            const uint64_t target_end = t_frame_start + (1000000000ULL / static_cast<uint64_t>(target_fps));
+            for (;;) {
+                const uint64_t now = ss::now_ns();
+                if (now >= target_end || window.should_close()) break;
+                const uint64_t rem_ns = target_end - now;
+                if (is_unfocused_throttle) {
+                    const int wait_ms = static_cast<int>(std::clamp<uint64_t>(rem_ns / 1000000ULL, 1ULL, 8ULL));
+                    window.wait_events_timeout_ms(wait_ms);
+                    if (online_mode) {
+                        session.update(ss::now_ns(), cfg, ss::PlayerInput{}, &world);
+                    }
+                    if (window.is_focused()) break;
+                } else if (rem_ns > 1500000ULL) {
+                    const uint64_t sleep_ns = online_mode
+                        ? std::min<uint64_t>(rem_ns - 1000000ULL, 4000000ULL)
+                        : (rem_ns - 1000000ULL);
+                    struct timespec ts{
+                        static_cast<time_t>(sleep_ns / 1000000000ULL),
+                        static_cast<long>(sleep_ns % 1000000000ULL)
+                    };
+                    nanosleep(&ts, nullptr);
+                    if (online_mode && session.has_incoming()) {
+                        session.drain_rx_only(ss::now_ns(), cfg);
+                    }
+                } else {
+                    std::this_thread::yield();
+                }
+            }
+        }
+
         const uint64_t frame_dt_ns = t_frame_end - t_frame_start;
         const uint64_t swap_ns = t_frame_end - t_before_swap;
 
@@ -1558,7 +1631,7 @@ int main(int argc, char** argv) {
                 static_cast<unsigned long long>(session.block_digs_sent),
                 static_cast<unsigned long long>(session.block_places_sent),
                 session.hud_state.tab_players.size(), sb_lines.size(), self_ping,
-                ns.tcp_rtt_us, ns.tcp_min_rtt_us, audio_ready ? 1 : 0,
+                ns.tcp_rtt_us, ns.tcp_min_rtt_us, audio.is_ready() ? 1 : 0,
                 world.chunk_count(),
                 static_cast<unsigned long long>(renderer.total_quads()),
                 session.physics.pos_x, session.physics.pos_y, session.physics.pos_z);

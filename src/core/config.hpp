@@ -29,6 +29,7 @@ struct Config {
     bool hit_delay_fix = false;                 // Default strict vanilla (leftClickCounter=10 on miss)
     bool item_scroller = true;                  // Configurable ItemScroller
     int item_scroller_ticks_per_click = 1;      // Vanilla-safe C0E rate limit (1 click/tick)
+    bool auto_tool = false;                     // Auto-switch to fastest hotbar tool when digging (--autotool)
 
     // PvP clarity defaults
     bool no_hurt_cam = true;
@@ -43,6 +44,13 @@ struct Config {
     bool scoreboard_numbers = false;           // Disabled by default (--scoreboard-numbers to show)
     bool always_sprint = true;                 // Always Sprint ON by default (F toggles, Ctrl holds)
     bool show_coords = false;                  // XYZ coordinates hidden by default (--coords to enable)
+
+    // Performance, culling & frame pacing
+    bool spherical_culling = true;             // Circular horizontal + vertical chunk culling (--no-spherical-cull)
+    bool entity_culling = true;                // Voxel DDA entity & nametag occlusion culling (--no-entity-cull)
+    bool dynamic_fps = true;                   // Throttle render rate when window is unfocused (--no-dynamic-fps)
+    int unfocused_fps = 15;                    // Target FPS when unfocused (1..60)
+    int fps_limit = 0;                         // Optional focused FPS cap (0 = uncapped, 1..1000)
 
     // Offline identity & connection (Q4: randomized default)
     std::string username;
@@ -166,6 +174,16 @@ inline CliParseStatus parse_cli(int argc, char** argv, Config& cfg) {
         {"--no-hit-delay-fix", &Config::hit_delay_fix, false},
         {"--item-scroller", &Config::item_scroller, true},
         {"--no-item-scroller", &Config::item_scroller, false},
+        {"--autotool", &Config::auto_tool, true},
+        {"--auto-tool", &Config::auto_tool, true},
+        {"--no-autotool", &Config::auto_tool, false},
+        {"--no-auto-tool", &Config::auto_tool, false},
+        {"--spherical-cull", &Config::spherical_culling, true},
+        {"--no-spherical-cull", &Config::spherical_culling, false},
+        {"--entity-cull", &Config::entity_culling, true},
+        {"--no-entity-cull", &Config::entity_culling, false},
+        {"--dynamic-fps", &Config::dynamic_fps, true},
+        {"--no-dynamic-fps", &Config::dynamic_fps, false},
         {"--blobbies", &Config::blobbies, true},
         {"--no-blobbies", &Config::blobbies, false},
         {"--audio", &Config::enable_audio, true},
@@ -240,6 +258,8 @@ inline CliParseStatus parse_cli(int argc, char** argv, Config& cfg) {
                 "  --hit-delay-fix         Enable 1.7-style hit delay fix (default off)\n"
                 "  --item-scroller-ticks N ItemScroller C0E ticks/click (default 1)\n"
                 "  --no-item-scroller      Disable Shift+Drag ItemScroller\n"
+                "  --autotool              Auto-switch to fastest hotbar tool when digging (default off)\n"
+                "  --no-autotool           Disable AutoTool (--auto-tool / --no-auto-tool)\n"
                 "  --armor-hud             Show worn armor icons/bar (default off)\n"
                 "  --keystrokes            Show WASD/LMB/RMB/SPACE keystrokes HUD (default off)\n"
                 "  --scoreboard            Show compact scoreboard sidebar (default off, F7)\n"
@@ -254,6 +274,11 @@ inline CliParseStatus parse_cli(int argc, char** argv, Config& cfg) {
                 "  --pack-dir PATH         Directory with local resource packs\n"
                 "  --jar-path PATH         Path to local 1.8.9 client jar\n"
                 "  --no-occlusion          Disable section BFS occlusion culling\n"
+                "  --no-spherical-cull     Disable circular horizontal/vertical chunk culling\n"
+                "  --no-entity-cull        Disable voxel DDA entity/nametag occlusion culling\n"
+                "  --no-dynamic-fps        Disable unfocused window FPS throttling\n"
+                "  --unfocused-fps N       Unfocused target FPS 1..60 (default 15)\n"
+                "  --fps-limit N           Optional focused FPS cap 0..1000 (default 0 = uncapped)\n"
                 "  --cmd STRING            Send chat/command after joining (repeatable)\n"
                 "  --auto-quit N           Exit cleanly after N seconds\n"
                 "  --auto-walk N           Automated walk/sprint/jump test for N sec\n"
@@ -320,6 +345,14 @@ inline CliParseStatus parse_cli(int argc, char** argv, Config& cfg) {
             const char* v = need_val(key.c_str());
             if (!v) return CliParseStatus::Error;
             cfg.item_scroller_ticks_per_click = std::clamp(static_cast<int>(std::strtol(v, nullptr, 10)), 1, 20);
+        } else if (key == "--unfocused-fps") {
+            const char* v = need_val(key.c_str());
+            if (!v) return CliParseStatus::Error;
+            cfg.unfocused_fps = std::clamp(static_cast<int>(std::strtol(v, nullptr, 10)), 1, 60);
+        } else if (key == "--fps-limit") {
+            const char* v = need_val(key.c_str());
+            if (!v) return CliParseStatus::Error;
+            cfg.fps_limit = std::clamp(static_cast<int>(std::strtol(v, nullptr, 10)), 0, 1000);
         } else if (key == "--servers-dat") {
             const char* v = need_val(key.c_str(), true);
             if (!v) return CliParseStatus::Error;

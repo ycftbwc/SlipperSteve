@@ -80,6 +80,11 @@ struct ItemStack {
         return display_name.empty() ? std::string(item_meta_for(id, damage).name) : display_name;
     }
 
+    std::string_view label_view() const {
+        if (empty()) return {};
+        return display_name.empty() ? std::string_view(item_meta_for(id, damage).name) : std::string_view(display_name);
+    }
+
     bool can_stack_with(const ItemStack& o) const;
     void write_wire(ByteWriter& w) const;
     void encode_wire_into(p47::SmallBytes& out) const;

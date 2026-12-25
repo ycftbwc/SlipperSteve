@@ -1,4 +1,5 @@
 #include "audio/sound_cues.hpp"
+#include "core/clock.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -90,19 +91,11 @@ bool SoundCueEngine::init(bool enabled) {
     destroy();
     if (!enabled) return false;
 
-    pcm_[0] = generate_cue_pcm(SoundCue::Hit);
-    pcm_[1] = generate_cue_pcm(SoundCue::Crit);
-    pcm_[2] = generate_cue_pcm(SoundCue::Hurt);
-    pcm_[3] = generate_cue_pcm(SoundCue::Block);
-
-    void* lib = dlopen("libpulse-simple.so.0", RTLD_LAZY | RTLD_LOCAL);
-    if (!lib) return false;
-    dlclose(lib);
-
+    for (uint64_t& t : last_cue_ns_) t = 0u;
     stop_.store(false, std::memory_order_release);
     write_idx_.store(0, std::memory_order_release);
     read_idx_.store(0, std::memory_order_release);
-    ready_.store(true, std::memory_order_release);
+    ready_.store(false, std::memory_order_release);
     worker_ = std::thread(&SoundCueEngine::worker_loop, this);
     return true;
 }
@@ -118,10 +111,17 @@ void SoundCueEngine::destroy() {
 
 void SoundCueEngine::play(SoundCue cue) {
     if (!ready_.load(std::memory_order_acquire)) return;
+    const uint8_t ci = std::min<uint8_t>(static_cast<uint8_t>(cue), 3u);
+    const uint64_t now = now_ns();
+    constexpr uint64_t kCooldownNs = 25000000ULL;
+    if (last_cue_ns_[ci] != 0u && now >= last_cue_ns_[ci] && (now - last_cue_ns_[ci]) < kCooldownNs) {
+        return;
+    }
     const uint32_t w = write_idx_.load(std::memory_order_relaxed);
     const uint32_t r = read_idx_.load(std::memory_order_acquire);
     if (w - r >= kRingSize) return;
-    ring_[w % kRingSize].store(static_cast<uint8_t>(cue), std::memory_order_relaxed);
+    last_cue_ns_[ci] = now;
+    ring_[w % kRingSize].store(ci, std::memory_order_relaxed);
     write_idx_.store(w + 1u, std::memory_order_release);
     if (wake_mu_.try_lock()) {
         wake_cv_.notify_one();
@@ -130,6 +130,13 @@ void SoundCueEngine::play(SoundCue cue) {
 }
 
 void SoundCueEngine::worker_loop() {
+    pcm_[0] = generate_cue_pcm(SoundCue::Hit);
+    pcm_[1] = generate_cue_pcm(SoundCue::Crit);
+    pcm_[2] = generate_cue_pcm(SoundCue::Hurt);
+    pcm_[3] = generate_cue_pcm(SoundCue::Block);
+
+    if (stop_.load(std::memory_order_acquire)) return;
+
     void* lib = dlopen("libpulse-simple.so.0", RTLD_LAZY | RTLD_LOCAL);
     if (!lib) {
         ready_.store(false, std::memory_order_release);
@@ -153,6 +160,7 @@ void SoundCueEngine::worker_loop() {
         ready_.store(false, std::memory_order_release);
         return;
     }
+    ready_.store(true, std::memory_order_release);
 
     while (!stop_.load(std::memory_order_acquire)) {
         const uint32_t r = read_idx_.load(std::memory_order_relaxed);

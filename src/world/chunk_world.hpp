@@ -49,7 +49,9 @@ struct ChunkColumn16 {
     int32_t cx = 0;
     int32_t cz = 0;
     std::unique_ptr<uint16_t[]> sections[16];  // 4096 uint16 block states (id<<4 | meta) when allocated
+    uint16_t non_air_count[16]{};
     uint16_t dirty_mask = 0;
+    uint16_t priority_dirty_mask = 0;
 
     static constexpr size_t idx(int lx, int ly, int lz) {
         return static_cast<size_t>((ly * 16 + lz) * 16 + lx);
@@ -62,13 +64,15 @@ struct ChunkColumn16 {
         return sections[sy][idx(lx, wy & 15, lz)];
     }
 
-    void set_state(int lx, int wy, int lz, uint16_t state);
+    // Returns true if the section became all-air and was freed.
+    bool set_state(int lx, int wy, int lz, uint16_t state);
 };
 
 class ChunkWorld {
 public:
     void clear();
     uint32_t generation() const { return generation_; }
+    uint32_t edit_version() const { return edit_version_; }
 
     bool apply_map_chunk(const uint8_t* data, size_t size);
     bool apply_map_chunk_bulk(const uint8_t* data, size_t size);
@@ -86,7 +90,12 @@ public:
         SectionKey key;
         PaddedSection padded;
     };
-    void pop_dirty_snapshots(size_t max_jobs, std::vector<DirtySnapshot>& out);
+    void pop_dirty_snapshots(
+        size_t max_jobs, std::vector<DirtySnapshot>& out,
+        int32_t cam_cx, int32_t cam_sy, int32_t cam_cz);
+    void pop_dirty_snapshots(size_t max_jobs, std::vector<DirtySnapshot>& out) {
+        pop_dirty_snapshots(max_jobs, out, 0, 4, 0);
+    }
 
     size_t chunk_count() const { return chunks_.size(); }
     const std::vector<SectionKey>& take_unloaded_sections() { return unloaded_sections_; }
@@ -113,11 +122,19 @@ private:
         bool valid = false;
     };
 
+    struct DirtyCandidate {
+        uint64_t priority_key = 0;
+        ChunkColumn16* col = nullptr;
+        int32_t sy = 0;
+    };
+
     uint32_t generation_ = 1;
+    uint32_t edit_version_ = 1;
     std::unordered_map<ChunkCoord, ChunkColumn16, ChunkCoordHash> chunks_;
     mutable ChunkCacheSlot chunk_cache_[4]{};
     std::vector<SectionKey> unloaded_sections_;
     std::vector<SectionKey> air_sections_;
+    std::vector<DirtyCandidate> dirty_candidates_;
 };
 
 }  // namespace ss
