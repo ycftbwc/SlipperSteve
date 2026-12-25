@@ -374,6 +374,16 @@ Current Milestone: **Hardware-Limit Render Latency & Throughput Push** (`54b6162
   - **Mock E2E (`tools/mock_server_189.py`)**: `--auto-combat` PASS (`1181.1 FPS`, `cpu=0.086 ms`, `setbacks=0`); `--auto-menu-test` PASS (`1185.2 FPS`, `cpu=0.065 ms`, `setbacks=0`); `--auto-walk 1.5` PASS (`1053.7 FPS`, `cpu=0.093 ms`, `setbacks=0`).
   - **Live `play.pika-network.net:25565`**: `state=3`, `entities=28`, `setbacks=0`, **1740.4 FPS avg**, `launch=113.65 ms`, `51.26 MiB` RSS.
 
+### AutoTool Switch-Back (`d02f137`, CI `51809614141`, `611,520` B)
+- **Changes**:
+  - **`AutoToolState` (`src/game/combat.hpp`)**: Added lightweight state machine remembering `prev_slot` (`-1` inactive, `0..8` original slot), preserving the original slot across chained multi-block mining (e.g., wool -> stone -> planks), switching back & clearing when sliding onto an instant-break/unbreakable/tied block where the original slot is optimal, and supporting manual override via `reset()`.
+  - **`GameSession` Integration (`src/game/session.hpp/.cpp`)**: Split internal `select_hotbar_slot_impl()` from manual `select_hotbar_slot()` (which resets `AutoToolState` before equality check so pressing any hotbar key or scrolling cancels switch-back); reset on `start()`, `S01 JoinGame`, `S07 Respawn`, and `S09 HeldItemSlot`; restored original slot **before** `C0A + C02` on entity attacks (so combat hits and knockback use the original slot), on right-click / held-RMB repeat, on inventory/container open (`E` / `S2D`), on LMB release, on swinging at air, and whenever `!is_digging` while not aiming at a diggable block (keeping the tool during 5-tick `dig_delay_ticks` only while holding LMB on another block to avoid flickering).
+  - **Unit Tests (`tests/test_core.cpp`)**: Extended `test_optimizations_and_autotool` covering switch & restore, chained multi-block preservation, sliding onto bedrock/TNT, and manual override.
+- **Verification (`d02f137`)**:
+  - **CI (`51809614141`)**: `test-asan` + `build-release` passed; `ldd` clean (`BAD_SONAME=0`), `AVX_COUNT=0`.
+  - **Mock E2E (`tools/mock_server_189.py`)**: `--auto-combat` PASS (`combat_seq=[('C0A',), ('C02', 200, 1)]`, `setbacks=0`, **1500.4 FPS avg**); `--auto-menu-test` PASS (`menu_clicks=[(1, 11, 0, 1, 0, 355)]`, `setbacks=0`, **2025.3 FPS avg**); `--autotool --auto-walk 1.5` PASS (`pos_moves=35`, `entity_actions=[3, 4]`, `setbacks=0`, **1793.8 FPS avg**).
+  - **Live `play.pika-network.net:25565 --autotool --auto-quit 3.0`**: `state=3`, `entities=28`, `setbacks=0`, **2414.7 FPS avg**, `launch=68.30 ms`, `51.20 MiB` RSS.
+
 ---
 
 ## 4. Verification Status
