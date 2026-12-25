@@ -51,6 +51,14 @@ struct Config {
     bool dynamic_fps = true;                   // Throttle render rate when window is unfocused (--no-dynamic-fps)
     int unfocused_fps = 15;                    // Target FPS when unfocused (1..60)
     int fps_limit = 0;                         // Optional focused FPS cap (0 = uncapped, 1..1000)
+    bool low_latency = false;                  // Minimize GPU queue depth (max_in_flight=1, disable glthread buffering)
+    int max_in_flight = 0;                     // 0 = auto (3 uncapped, 1 on --vsync or --low-latency), or explicit 1..3
+
+    uint32_t effective_max_in_flight() const {
+        if (max_in_flight >= 1 && max_in_flight <= 3) return static_cast<uint32_t>(max_in_flight);
+        if (low_latency || vsync) return 1u;
+        return 3u;
+    }
 
     // Offline identity & connection (Q4: randomized default)
     std::string username;
@@ -184,6 +192,8 @@ inline CliParseStatus parse_cli(int argc, char** argv, Config& cfg) {
         {"--no-entity-cull", &Config::entity_culling, false},
         {"--dynamic-fps", &Config::dynamic_fps, true},
         {"--no-dynamic-fps", &Config::dynamic_fps, false},
+        {"--low-latency", &Config::low_latency, true},
+        {"--no-low-latency", &Config::low_latency, false},
         {"--blobbies", &Config::blobbies, true},
         {"--no-blobbies", &Config::blobbies, false},
         {"--audio", &Config::enable_audio, true},
@@ -279,6 +289,8 @@ inline CliParseStatus parse_cli(int argc, char** argv, Config& cfg) {
                 "  --no-dynamic-fps        Disable unfocused window FPS throttling\n"
                 "  --unfocused-fps N       Unfocused target FPS 1..60 (default 15)\n"
                 "  --fps-limit N           Optional focused FPS cap 0..1000 (default 0 = uncapped)\n"
+                "  --low-latency           Minimize GPU queue depth (max-in-flight=1, no-glthread)\n"
+                "  --max-in-flight N       Explicit GPU frames-in-flight 1..3 (default auto)\n"
                 "  --cmd STRING            Send chat/command after joining (repeatable)\n"
                 "  --auto-quit N           Exit cleanly after N seconds\n"
                 "  --auto-walk N           Automated walk/sprint/jump test for N sec\n"
@@ -353,6 +365,16 @@ inline CliParseStatus parse_cli(int argc, char** argv, Config& cfg) {
             const char* v = need_val(key.c_str());
             if (!v) return CliParseStatus::Error;
             cfg.fps_limit = std::clamp(static_cast<int>(std::strtol(v, nullptr, 10)), 0, 1000);
+        } else if (key == "--max-in-flight") {
+            const char* v = need_val(key.c_str());
+            if (!v) return CliParseStatus::Error;
+            char* end = nullptr;
+            const long q = std::strtol(v, &end, 10);
+            if (end == v || *end != '\0' || q < 1 || q > 3) {
+                std::fprintf(stderr, "Invalid --max-in-flight '%s' (must be 1..3)\n", v);
+                return CliParseStatus::Error;
+            }
+            cfg.max_in_flight = static_cast<int>(q);
         } else if (key == "--servers-dat") {
             const char* v = need_val(key.c_str(), true);
             if (!v) return CliParseStatus::Error;
@@ -410,6 +432,9 @@ inline CliParseStatus parse_cli(int argc, char** argv, Config& cfg) {
             std::fprintf(stderr, "Unknown argument: %s (run with --help for options)\n", raw_a);
             return CliParseStatus::Error;
         }
+    }
+    if (cfg.low_latency) {
+        cfg.disable_glthread = true;
     }
     return CliParseStatus::Ok;
 }

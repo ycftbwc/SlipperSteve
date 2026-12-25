@@ -305,12 +305,14 @@ void WorldRenderer::destroy_render_scale_fbo() {
     fbo_h_ = 0;
 }
 
-bool WorldRenderer::init(uint32_t win_w, uint32_t win_h, float render_scale, uint32_t max_sections, bool streaming_pool) {
+bool WorldRenderer::init(uint32_t win_w, uint32_t win_h, float render_scale, uint32_t max_sections,
+                         bool streaming_pool, uint32_t max_in_flight) {
     win_w_ = win_w;
     win_h_ = win_h;
     render_scale_ = render_scale;
     max_sections_ = std::max(64u, max_sections);
     streaming_pool_ = streaming_pool;
+    wait_depth_ = std::clamp(max_in_flight, 1u, kInFlight);
 
     if (!create_shaders()) return false;
 
@@ -596,28 +598,28 @@ void WorldRenderer::clear_sections() {
 }
 
 void WorldRenderer::wait_next_frame_slot() {
-    const uint32_t slot = frame_index_ % kInFlight;
-    if (fences_[slot]) {
-        gl::glClientWaitSync(fences_[slot], GL_SYNC_FLUSH_COMMANDS_BIT, 1000000000ULL);
-        gl::glDeleteSync(fences_[slot]);
-        fences_[slot] = nullptr;
+    const uint32_t target = (frame_index_ + kInFlight - wait_depth_) % kInFlight;
+    if (fences_[target]) {
+        gl::glClientWaitSync(fences_[target], GL_SYNC_FLUSH_COMMANDS_BIT, 1000000000ULL);
+        gl::glDeleteSync(fences_[target]);
+        fences_[target] = nullptr;
     }
 }
 
 void WorldRenderer::wait_next_frame_slot(void (*on_wait_slice)(void*), void* ctx) {
-    const uint32_t slot = frame_index_ % kInFlight;
-    if (!fences_[slot]) return;
+    const uint32_t target = (frame_index_ + kInFlight - wait_depth_) % kInFlight;
+    if (!fences_[target]) return;
     if (!on_wait_slice) {
         wait_next_frame_slot();
         return;
     }
-    GLenum res = gl::glClientWaitSync(fences_[slot], GL_SYNC_FLUSH_COMMANDS_BIT, 200000ULL);
+    GLenum res = gl::glClientWaitSync(fences_[target], GL_SYNC_FLUSH_COMMANDS_BIT, 200000ULL);
     for (int i = 0; i < 5000 && res == GL_TIMEOUT_EXPIRED; ++i) {
         on_wait_slice(ctx);
-        res = gl::glClientWaitSync(fences_[slot], 0u, 200000ULL);
+        res = gl::glClientWaitSync(fences_[target], 0u, 200000ULL);
     }
-    gl::glDeleteSync(fences_[slot]);
-    fences_[slot] = nullptr;
+    gl::glDeleteSync(fences_[target]);
+    fences_[target] = nullptr;
 }
 
 RenderFrameMetrics WorldRenderer::begin_world_pass(
@@ -641,7 +643,7 @@ RenderFrameMetrics WorldRenderer::begin_world_pass(
         }
     }
 
-    if (!query_pending_ && (frame_index_ & 63u) == 0u) {
+    if (!query_pending_ && (frame_index_ & 255u) == 0u) {
         gl::glBeginQuery(GL_TIME_ELAPSED, gpu_query_);
         query_pending_ = true;
         query_active_ = true;
@@ -664,7 +666,7 @@ RenderFrameMetrics WorldRenderer::begin_world_pass(
 
     auto dist_bucket = [](float d2) -> uint8_t {
         const uint32_t d_bits = std::bit_cast<uint32_t>(d2);
-        return static_cast<uint8_t>(std::clamp<int>(static_cast<int>(d_bits >> 20) - (124 << 3), 0, 255));
+        return static_cast<uint8_t>(std::clamp<int>(static_cast<int>(d_bits >> 22) - (124 << 1), 0, 63));
     };
 
     if (!sections_.empty() && frame_ptr_) {
@@ -697,12 +699,23 @@ RenderFrameMetrics WorldRenderer::begin_world_pass(
 
                     bool vis_op = false;
                     bool vis_tr = false;
+                    uint8_t op_straddle = 0u;
                     if (ch.flags == 1u) {
-                        vis_op = frustum.aabb_center_extent_visible(ch.bx, ch.by, ch.bz, ch.ex, ch.ey, ch.ez);
+                        const int cls = frustum.classify_aabb_center_extent(ch.bx, ch.by, ch.bz, ch.ex, ch.ey, ch.ez);
+                        vis_op = (cls != 0);
+                        op_straddle = static_cast<uint8_t>(cls == 1);
                     } else if (ch.flags != 0u) {
-                        vis_op = (s.opaque_quad_count > 0u) &&
-                                 frustum.aabb_visible(s.op_buckets.min_x, s.op_buckets.min_y, s.op_buckets.min_z,
-                                                      s.op_buckets.max_x, s.op_buckets.max_y, s.op_buckets.max_z);
+                        if (s.opaque_quad_count > 0u) {
+                            const int cls = frustum.classify_aabb_center_extent(
+                                (s.op_buckets.min_x + s.op_buckets.max_x) * 0.5f,
+                                (s.op_buckets.min_y + s.op_buckets.max_y) * 0.5f,
+                                (s.op_buckets.min_z + s.op_buckets.max_z) * 0.5f,
+                                (s.op_buckets.max_x - s.op_buckets.min_x) * 0.5f,
+                                (s.op_buckets.max_y - s.op_buckets.min_y) * 0.5f,
+                                (s.op_buckets.max_z - s.op_buckets.min_z) * 0.5f);
+                            vis_op = (cls != 0);
+                            op_straddle = static_cast<uint8_t>(cls == 1);
+                        }
                         vis_tr = (s.translucent_quad_count > 0u) &&
                                  frustum.aabb_visible(s.tr_buckets.min_x, s.tr_buckets.min_y, s.tr_buckets.min_z,
                                                       s.tr_buckets.max_x, s.tr_buckets.max_y, s.tr_buckets.max_z);
@@ -713,7 +726,7 @@ RenderFrameMetrics WorldRenderer::begin_world_pass(
                         const float dz = ch.cz - eye.z;
                         const float d2 = dx * dx + dy * dy + dz * dz;
                         if (vis_op) {
-                            visible_unsorted_.push_back({cur.sec_idx, dist_bucket(d2)});
+                            visible_unsorted_.push_back({cur.sec_idx, dist_bucket(d2), op_straddle});
                         }
                         if (vis_tr) {
                             const uint32_t d_bits = std::bit_cast<uint32_t>(d2);
@@ -768,18 +781,26 @@ RenderFrameMetrics WorldRenderer::begin_world_pass(
                     (dx * dx + dz * dz > max_horiz_r2 || std::fabs(dy) > max_vert_d)) {
                     continue;
                 }
-                if (!frustum.aabb_center_extent_visible(c.bx, c.by, c.bz, c.ex, c.ey, c.ez)) {
+                const int cls = frustum.classify_aabb_center_extent(c.bx, c.by, c.bz, c.ex, c.ey, c.ez);
+                if (cls == 0) {
                     continue;
                 }
                 const float d2 = dx * dx + dy * dy + dz * dz;
                 if (c.flags == 1u) {
-                    visible_unsorted_.push_back({static_cast<uint32_t>(i), dist_bucket(d2)});
+                    visible_unsorted_.push_back({static_cast<uint32_t>(i), dist_bucket(d2), static_cast<uint8_t>(cls == 1)});
                 } else {
                     const SectionRecord& s = sections_[i];
-                    if (s.opaque_quad_count > 0u &&
-                        frustum.aabb_visible(s.op_buckets.min_x, s.op_buckets.min_y, s.op_buckets.min_z,
-                                             s.op_buckets.max_x, s.op_buckets.max_y, s.op_buckets.max_z)) {
-                        visible_unsorted_.push_back({static_cast<uint32_t>(i), dist_bucket(d2)});
+                    if (s.opaque_quad_count > 0u) {
+                        const int ocls = frustum.classify_aabb_center_extent(
+                            (s.op_buckets.min_x + s.op_buckets.max_x) * 0.5f,
+                            (s.op_buckets.min_y + s.op_buckets.max_y) * 0.5f,
+                            (s.op_buckets.min_z + s.op_buckets.max_z) * 0.5f,
+                            (s.op_buckets.max_x - s.op_buckets.min_x) * 0.5f,
+                            (s.op_buckets.max_y - s.op_buckets.min_y) * 0.5f,
+                            (s.op_buckets.max_z - s.op_buckets.min_z) * 0.5f);
+                        if (ocls != 0) {
+                            visible_unsorted_.push_back({static_cast<uint32_t>(i), dist_bucket(d2), static_cast<uint8_t>(ocls == 1)});
+                        }
                     }
                     if (s.translucent_quad_count > 0u &&
                         frustum.aabb_visible(s.tr_buckets.min_x, s.tr_buckets.min_y, s.tr_buckets.min_z,
@@ -791,26 +812,26 @@ RenderFrameMetrics WorldRenderer::begin_world_pass(
             }
         }
 
-        // O(N) 256-bucket logarithmic front-to-back counting sort for opaque sections
+        // O(N) 64-bucket logarithmic front-to-back counting sort for opaque sections
         const size_t n_op = visible_unsorted_.size();
         visible_sorted_.resize(n_op);
         if (n_op > 1u) {
-            uint32_t counts[256]{};
+            uint32_t counts[64]{};
             for (size_t i = 0; i < n_op; ++i) {
                 ++counts[visible_unsorted_[i].bucket];
             }
             uint32_t offset = 0u;
-            uint32_t offsets[256];
-            for (int b = 0; b < 256; ++b) {
+            uint32_t offsets[64];
+            for (int b = 0; b < 64; ++b) {
                 offsets[b] = offset;
                 offset += counts[b];
             }
             for (size_t i = 0; i < n_op; ++i) {
                 const SortEntry e = visible_unsorted_[i];
-                visible_sorted_[offsets[e.bucket]++] = e.sec_idx;
+                visible_sorted_[offsets[e.bucket]++] = {e.sec_idx, e.straddle};
             }
         } else if (n_op == 1u) {
-            visible_sorted_[0] = visible_unsorted_[0].sec_idx;
+            visible_sorted_[0] = {visible_unsorted_[0].sec_idx, visible_unsorted_[0].straddle};
         }
         if (!translucent_keys_.empty()) {
             std::sort(translucent_keys_.begin(), translucent_keys_.end(), std::greater<uint64_t>());
@@ -825,7 +846,7 @@ RenderFrameMetrics WorldRenderer::begin_world_pass(
         : 0u;
 
     auto copy_buckets = [&](const std::vector<GpuQuad>& src_q, const FaceBuckets& b,
-                            GpuQuad* out_ptr, uint32_t& written, uint32_t cap) {
+                            GpuQuad* out_ptr, uint32_t& written, uint32_t cap, bool check_bucket_frustum) {
         const bool bucket_vis[6] = {
             eye.x > b.plane[0],  // +X
             eye.y > b.plane[2],  // +Y
@@ -850,6 +871,22 @@ RenderFrameMetrics WorldRenderer::begin_world_pass(
         for (uint32_t bk = 0; bk < 6u; ++bk) {
             const uint32_t cnt = b.count[bk];
             if (cnt == 0u || !bucket_vis[bk]) continue;
+            if (check_bucket_frustum) {
+                float bmin_x = b.min_x, bmin_y = b.min_y, bmin_z = b.min_z;
+                float bmax_x = b.max_x, bmax_y = b.max_y, bmax_z = b.max_z;
+                switch (bk) {
+                    case 0u: bmin_x = b.plane[0]; break;
+                    case 1u: bmin_y = b.plane[2]; break;
+                    case 2u: bmin_z = b.plane[4]; break;
+                    case 3u: bmax_x = b.plane[1]; break;
+                    case 4u: bmax_y = b.plane[3]; break;
+                    case 5u: bmax_z = b.plane[5]; break;
+                    default: break;
+                }
+                if (!last_frustum_.aabb_visible(bmin_x, bmin_y, bmin_z, bmax_x, bmax_y, bmax_z)) {
+                    continue;
+                }
+            }
             const uint32_t first = b.first[bk];
             if (run_cnt > 0u && run_first + run_cnt == first) {
                 run_cnt += cnt;
@@ -869,8 +906,9 @@ RenderFrameMetrics WorldRenderer::begin_world_pass(
 
         if (op_vis > 0u) {
             for (uint32_t i = 0; i < op_vis && op_written < kMaxFrameQuads; ++i) {
-                const SectionRecord& s = sections_[visible_sorted_[i]];
-                copy_buckets(s.op_quads, s.op_buckets, dst, op_written, kMaxFrameQuads);
+                const SortedSection ss = visible_sorted_[i];
+                const SectionRecord& s = sections_[ss.sec_idx];
+                copy_buckets(s.op_quads, s.op_buckets, dst, op_written, kMaxFrameQuads, ss.straddle != 0u);
             }
             if (op_written > 0u) {
                 gl::glUseProgram(program_);
@@ -889,7 +927,7 @@ RenderFrameMetrics WorldRenderer::begin_world_pass(
             uint32_t tr_written = 0u;
             for (uint32_t i = 0; i < tr_vis && tr_written < tr_cap; ++i) {
                 const SectionRecord& s = sections_[static_cast<uint32_t>(translucent_keys_[i] & 0xFFFFFFFFu)];
-                copy_buckets(s.tr_quads, s.tr_buckets, tdst, tr_written, tr_cap);
+                copy_buckets(s.tr_quads, s.tr_buckets, tdst, tr_written, tr_cap, false);
             }
             if (tr_written > 0u) {
                 gl::glEnable(GL_BLEND);
@@ -949,6 +987,9 @@ bool WorldRenderer::end_world_pass(RenderFrameMetrics& metrics, uint64_t t_start
 
 void WorldRenderer::mark_frame_complete() {
     const uint32_t slot = frame_index_ % kInFlight;
+    if (fences_[slot]) {
+        gl::glDeleteSync(fences_[slot]);
+    }
     fences_[slot] = gl::glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
     ++frame_index_;
 }

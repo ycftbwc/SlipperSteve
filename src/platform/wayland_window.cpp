@@ -602,8 +602,18 @@ bool WaylandWindow::create(const Config& cfg) {
         return false;
     }
 
-    egl_surface_ = eglCreateWindowSurface(
-        egl_display_, egl_cfg, reinterpret_cast<EGLNativeWindowType>(egl_window_), nullptr);
+#ifndef EGL_PRESENT_OPAQUE_EXT
+#define EGL_PRESENT_OPAQUE_EXT 0x31DF
+#endif
+    if (has_extension(egl_exts, "EGL_EXT_present_opaque")) {
+        const EGLint surf_attrs[] = {EGL_PRESENT_OPAQUE_EXT, EGL_TRUE, EGL_NONE};
+        egl_surface_ = eglCreateWindowSurface(
+            egl_display_, egl_cfg, reinterpret_cast<EGLNativeWindowType>(egl_window_), surf_attrs);
+    }
+    if (!egl_surface_) {
+        egl_surface_ = eglCreateWindowSurface(
+            egl_display_, egl_cfg, reinterpret_cast<EGLNativeWindowType>(egl_window_), nullptr);
+    }
     if (!egl_surface_) {
         std::fprintf(stderr, "eglCreateWindowSurface failed: 0x%x\n", eglGetError());
         return false;

@@ -43,7 +43,8 @@ public:
     WorldRenderer(const WorldRenderer&) = delete;
     WorldRenderer& operator=(const WorldRenderer&) = delete;
 
-    bool init(uint32_t win_w, uint32_t win_h, float render_scale, uint32_t max_sections, bool streaming_pool = false);
+    bool init(uint32_t win_w, uint32_t win_h, float render_scale, uint32_t max_sections,
+              bool streaming_pool = false, uint32_t max_in_flight = 3);
     void destroy();
 
     void resize(uint32_t win_w, uint32_t win_h);
@@ -112,6 +113,12 @@ private:
     struct SortEntry {
         uint32_t sec_idx;
         uint8_t bucket;
+        uint8_t straddle;  // 0 = fully inside frustum, 1 = straddles a frustum plane
+    };
+
+    struct SortedSection {
+        uint32_t sec_idx;
+        uint8_t straddle;
     };
 
     struct BfsNode {
@@ -159,6 +166,7 @@ private:
     uint32_t max_sections_ = 16384;
     bool streaming_pool_ = false;
     uint32_t frame_index_ = 0;
+    uint32_t wait_depth_ = kInFlight;
     uint64_t total_quads_ = 0;
     uint32_t active_sections_ = 0;
 
@@ -169,7 +177,7 @@ private:
 
     Frustum last_frustum_{};
     std::vector<SortEntry> visible_unsorted_;
-    std::vector<uint32_t> visible_sorted_;
+    std::vector<SortedSection> visible_sorted_;
     std::vector<uint64_t> translucent_keys_;
     std::vector<uint8_t> bfs_visited_;
     std::vector<BfsNode> bfs_queue_;

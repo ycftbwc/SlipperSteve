@@ -303,7 +303,8 @@ int main(int argc, char** argv) {
         ? 16384u
         : std::max<uint32_t>(64u, static_cast<uint32_t>(arena.sections.size()) + 64u);
     ss::WorldRenderer renderer;
-    if (!renderer.init(window.width(), window.height(), cfg.render_scale, max_sections, streaming_mode)) {
+    if (!renderer.init(window.width(), window.height(), cfg.render_scale, max_sections,
+                       streaming_mode, cfg.effective_max_in_flight())) {
         return 1;
     }
 
@@ -829,7 +830,10 @@ int main(int argc, char** argv) {
                 world.clear_air_sections();
             }
 
-            const size_t snap_budget = (renderer.total_quads() == 0u) ? 64u : 24u;
+            const bool initial_load = (renderer.total_quads() == 0u);
+            const uint64_t stream_t0 = ss::now_ns();
+            const uint64_t stream_budget_ns = initial_load ? 4000000ULL : 400000ULL;
+            const size_t snap_budget = initial_load ? 64u : 8u;
             const int32_t cam_cx = static_cast<int32_t>(std::floor(eye.x)) >> 4;
             const int32_t cam_sy = std::clamp(static_cast<int32_t>(std::floor(eye.y)) >> 4, 0, 15);
             const int32_t cam_cz = static_cast<int32_t>(std::floor(eye.z)) >> 4;
@@ -843,11 +847,16 @@ int main(int argc, char** argv) {
                 mesher.enqueue(std::move(job));
             }
 
-            mesher.drain_completed(64u, done_meshes);
-            for (const auto& dm : done_meshes) {
-                if (dm.generation == gen) {
-                    renderer.upsert_section(dm.key, dm.opaque_quads, dm.translucent_quads, dm.vis_mask);
+            const size_t drain_step = initial_load ? 64u : 4u;
+            for (int iter = 0; iter < (initial_load ? 1 : 8); ++iter) {
+                mesher.drain_completed(drain_step, done_meshes);
+                if (done_meshes.empty()) break;
+                for (const auto& dm : done_meshes) {
+                    if (dm.generation == gen) {
+                        renderer.upsert_section(dm.key, dm.opaque_quads, dm.translucent_quads, dm.vis_mask);
+                    }
                 }
+                if (ss::now_ns() - stream_t0 >= stream_budget_ns) break;
             }
 
             if (session.has_spawned) {
@@ -947,6 +956,32 @@ int main(int argc, char** argv) {
             prev_join_count = joins_now;
             prev_respawn_count = respawns_now;
             prev_container_wid = session.inv.container_window_id;
+        }
+
+        if (!offline_bench && !prev_suppress_world_input && window.is_pointer_locked()) {
+            window.poll_events();
+            double late_dx = 0.0, late_dy = 0.0;
+            window.consume_mouse_delta(late_dx, late_dy);
+            if (late_dx != 0.0 || late_dy != 0.0) {
+                mouse_rem_x += late_dx;
+                mouse_rem_y += late_dy;
+                const double step_dx = std::trunc(mouse_rem_x);
+                const double step_dy = std::trunc(mouse_rem_y);
+                mouse_rem_x -= step_dx;
+                mouse_rem_y -= step_dy;
+                if (step_dx != 0.0 || step_dy != 0.0) {
+                    if (online_mode) {
+                        ss::apply_vanilla_mouse_delta(
+                            step_dx, step_dy, cfg.mouse_sensitivity,
+                            session.physics.yaw, session.physics.pitch);
+                        yaw_deg = session.physics.yaw;
+                        pitch_deg = session.physics.pitch;
+                    } else {
+                        ss::apply_vanilla_mouse_delta(
+                            step_dx, step_dy, cfg.mouse_sensitivity, yaw_deg, pitch_deg);
+                    }
+                }
+            }
         }
 
         const ss::Mat4 vp = build_view_proj(eye, yaw_deg, pitch_deg);

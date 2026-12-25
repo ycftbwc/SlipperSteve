@@ -82,6 +82,20 @@ struct Frustum {
         return true;
     }
 
+    // Returns 0 = outside frustum, 1 = intersects/straddles frustum, 2 = fully inside frustum.
+    int classify_aabb_center_extent(float cx, float cy, float cz,
+                                    float ex, float ey, float ez) const {
+        int inside = 2;
+        for (int i = 0; i < 6; ++i) {
+            const Plane& p = planes[i];
+            const float dist = p.a * cx + p.b * cy + p.c * cz + p.d;
+            const float rad = p.abs_a * ex + p.abs_b * ey + p.abs_c * ez;
+            if (dist + rad < 0.0f) return 0;
+            if (dist - rad < 0.0f) inside = 1;
+        }
+        return inside;
+    }
+
     bool aabb_visible(float min_x, float min_y, float min_z,
                       float max_x, float max_y, float max_z) const {
         return aabb_center_extent_visible(

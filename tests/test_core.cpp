@@ -142,6 +142,10 @@ void test_frustum() {
     SS_CHECK(f.section16_visible(0.0f, 0.0f, 16.0f));
     SS_CHECK(!f.section16_visible(0.0f, 0.0f, -32.0f));
     SS_CHECK(!f.section16_visible(100.0f, 0.0f, 16.0f));
+    SS_CHECK(f.classify_aabb_center_extent(0.0f, 0.0f, 11.0f, 1.0f, 1.0f, 1.0f) == 2);
+    SS_CHECK(f.classify_aabb_center_extent(0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f) == 1);
+    SS_CHECK(f.classify_aabb_center_extent(10.0f, 0.0f, 10.0f, 2.0f, 1.0f, 1.0f) == 1);
+    SS_CHECK(f.classify_aabb_center_extent(0.0f, 0.0f, -15.0f, 1.0f, 1.0f, 5.0f) == 0);
 
     std::printf("[PASS] test_frustum\n");
 }
@@ -193,6 +197,22 @@ void test_config_and_bench() {
         SS_CHECK(run_cli({"slippersteve", "--unknown-xyz"}, ce2) == ss::CliParseStatus::Error);
         ss::Config ch;
         SS_CHECK(run_cli({"slippersteve", "--help"}, ch) == ss::CliParseStatus::Help);
+    }
+    {
+        ss::Config cl_def;
+        SS_CHECK(cl_def.effective_max_in_flight() == 3u);
+        ss::Config cl_vs;
+        SS_CHECK(run_cli({"slippersteve", "--vsync"}, cl_vs) == ss::CliParseStatus::Ok);
+        SS_CHECK(cl_vs.effective_max_in_flight() == 1u);
+        ss::Config cl_ll;
+        SS_CHECK(run_cli({"slippersteve", "--low-latency"}, cl_ll) == ss::CliParseStatus::Ok);
+        SS_CHECK(cl_ll.low_latency && cl_ll.disable_glthread && cl_ll.effective_max_in_flight() == 1u);
+        ss::Config cl_mif;
+        SS_CHECK(run_cli({"slippersteve", "--vsync", "--max-in-flight", "2"}, cl_mif) == ss::CliParseStatus::Ok);
+        SS_CHECK(cl_mif.effective_max_in_flight() == 2u);
+        ss::Config cl_bad0, cl_bad4;
+        SS_CHECK(run_cli({"slippersteve", "--max-in-flight", "0"}, cl_bad0) == ss::CliParseStatus::Error);
+        SS_CHECK(run_cli({"slippersteve", "--max-in-flight", "4"}, cl_bad4) == ss::CliParseStatus::Error);
     }
 
     double dyaw = 0.0, dpitch = 0.0;
