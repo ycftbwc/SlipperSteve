@@ -384,6 +384,34 @@ Current Milestone: **Hardware-Limit Render Latency & Throughput Push** (`54b6162
   - **Mock E2E (`tools/mock_server_189.py`)**: `--auto-combat` PASS (`combat_seq=[('C0A',), ('C02', 200, 1)]`, `setbacks=0`, **1500.4 FPS avg**); `--auto-menu-test` PASS (`menu_clicks=[(1, 11, 0, 1, 0, 355)]`, `setbacks=0`, **2025.3 FPS avg**); `--autotool --auto-walk 1.5` PASS (`pos_moves=35`, `entity_actions=[3, 4]`, `setbacks=0`, **1793.8 FPS avg**).
   - **Live `play.pika-network.net:25565 --autotool --auto-quit 3.0`**: `state=3`, `entities=28`, `setbacks=0`, **2414.7 FPS avg**, `launch=68.30 ms`, `51.20 MiB` RSS.
 
+### Dirty Caches, State Elision, Reflex JIT VSync, `wp_viewporter` & `--output-mode` (`fe9af6a`, CI `51829956266`, `635,192` B)
+- **Additional Silicon/API Probes Ruled Out on `dwlnext`**:
+  - Zero-copy MDI without `OriginUBO`: `+45–65 µs` CS `MI_LOAD_REGISTER_MEM` overhead vs single draw (`4k mdi_zerocopy` `norm500=2224.9` vs `static_single` `2343.0`; `12k` `1292.1` vs `1340.6`).
+  - `glNamedBufferSubData` (`-8%`) and `GL_MAP_FLUSH_EXPLICIT_BIT` (`-11%`) vs persistent coherent `frame_vbo_`.
+  - Sky-after-world (`GL_EQUAL`) / `GL_GEQUAL` sky-first (`ren=980–1443 µs` vs `glClear(COLOR|DEPTH)` `ren=485.6 µs`).
+  - `wl_output` on `dwlnext`: exposes `1024x768 @ 76.94 Hz`; no `wp_viewporter` on `dwlnext`, while `zwlr_output_manager_v1 v4` is supported.
+- **Implemented (`fe9af6a`)**:
+  - **Zero-Copy Opaque Visibility Cache & GL State Elision** (`src/render/world_renderer.hpp/.cpp`): Expanded `frame_vbo_` to `4` opaque slots + isolated `3 × 16,384` translucent slots with per-slot `fence_frame_` tracking; caches visible opaque `(world_mesh_gen_, op_key, op_vis, expected_quads)` to skip per-frame CPU->WC `memcpy`; elides redundant `glBindVertexArray`/`glUseProgram` via `world_gl_bound_` + `invalidate_gl_state()`.
+  - **Staged/Cached `HudRenderer` (`gl_VertexID`)** (`src/render/hud_renderer.hpp/.cpp`): Removed `corner_vbo_` (`hud_v2` computes corners via `gl_VertexID`), staged quads in L1 RAM, hashed bytes with `memcmp` exact check, and skipped WC uploads across unchanged frames (`4` ring slots).
+  - **Precomputed-Rotation Single-Pass `EntityRenderer`** (`src/render/entity_renderer.hpp/.cpp`): Replaced per-instance float `yaw` with `pack_yaw_cs_snorm()` (`entity_v2` `unpackSnorm2x16`, zero VS `cos`/`sin`), L1-staged single `memcpy`, and exported `visible_nametags()` (including marker holograms) to eliminate duplicate map walk and DDA occlusion tests in `main.cpp`.
+  - **Cached Hover Raycast, Input-to-Submit Telemetry & Reflex JIT `--vsync` Pacer** (`src/core/bench.hpp`, `src/core/config.hpp`, `src/main.cpp`): Added `avg_lat_ms`/`lat_p50_ms` to `BenchStats`, cached `hover_hit` (re-raycast on `>= 4 ms` / edit / tick / aim change > `0.05°`), and added `--vsync-pace` (default ON) sleeping `period_ns - ewma_work_ns - 1.5 ms` in `<= 2 ms` RX-draining slices based on live `wl_output` refresh rate.
+  - **`wp_viewporter` & Opt-In `--output-mode WxH[@Hz]|list`** (`CMakeLists.txt`, `protocols/wlr-output-management-unstable-v1.xml`, `src/platform/wayland_window.hpp/.cpp`, `src/main.cpp`): Automatic `wp_viewporter` scaling when supported; opt-in `zwlr_output_manager_v1 v4` mode switching with unconditional original-mode restore on normal exit, `SIGINT`, and `SIGTERM`.
+- **Hardware Verification (`dwlnext`, Intel N5000 / UHD 605, `base_f9bc518` → `fe9af6a`)**:
+  - **`chunks8` (5-round interleaved median, `1024×768`)**: `norm500` `2471.0 → 2516.4` (**+1.83%**), raw FPS `942.9 → 956.7`, `avg_cpu_ms` `0.197 → 0.179 ms` (**-9.1%**), `lat_p50=0.159 ms` (steady R5 peak `1011.5 FPS`, `p50=0.965 ms`, `cpu=0.153 ms`, `lat_p50=0.150 ms`).
+  - **`chunks8 --hud` (3-round interleaved median, `1024×768`)**: `norm500` `2440.8 → 2468.1` (**+1.12%**), raw FPS `946.8 → 959.5`, `avg_cpu_ms` `0.184 → 0.173 ms` (**-6.0%**), `lat_p50=0.182 ms`.
+  - **`chunks12` (3-round interleaved median, `1024×768`)**: `norm500` `2375.4 → 2450.3` (**+3.15%**), raw FPS `912.0 → 920.0`, `avg_cpu_ms` `0.198 → 0.180 ms` (**-9.1%**), `lat_p50=0.168 ms`.
+  - **Reflex JIT `--vsync` (`76.94 Hz`)**: `--no-vsync-pace` `76.6 FPS` (`low1=72.3`, `swap=12.825 ms`) → `--vsync-pace` (default) **`76.6 FPS` (`low1=73.2`, `swap=1.986 ms`, 6.46× lower queue wait!)**.
+  - **`--low-latency`**: `chunks8` `732.2 FPS` (`swap=0.093 ms`, `lat_p50=0.096 ms`); `chunks0` `1315.9 FPS` (`swap=0.068 ms`, `lat_p50=0.035 ms`).
+  - **`--output-mode` Zero-Blit Display-Pipe Scaling** (auto-restored `1024x768 @ 76.940002 Hz` after every run + `SIGTERM`):
+    - `chunks8 --output-mode 800x600`: **`1212.5 FPS`** (`p50=0.700 ms`, `norm500=3544.7`, `+40.9%` clk-norm).
+    - `chunks8 --output-mode 640x480`: **`1612.4 FPS`** (`p50=0.538 ms`, `norm500=4553.2`, `+80.9%` clk-norm).
+    - `chunks0 --output-mode 640x480`: **`2002.0 FPS`** at `128.8 MHz` (`norm500=7773.3`, `gpu=0.028 ms`).
+  - **CI, ABI/ISA, Mock E2E & Live Pika**:
+    - CI (`51829956266`): all 12 unit test suites passed under ASan/UBSan + Release (added `parse_output_mode`, `--output-mode`/`--vsync-pace`, `pack_yaw_cs_snorm`, `BenchRecorder` latency stats); `BAD_SONAME=0`, `AVX_COUNT=0`.
+    - Mock E2E: `--auto-combat` PASS (`792.8 FPS`, `setbacks=0`), `--auto-menu-test` PASS (`1079.2 FPS`, `setbacks=0`), `--autotool --auto-walk 1.5` PASS (`1003.5 FPS`, `setbacks=0`), `--vsync` PASS (`76.6 FPS`, `swap=1.692 ms`, `keepalives=2`, `tx=1`, `setbacks=0`).
+    - `SIGTERM` `--output-mode 800x600` test: `rc=0`, `wlr-randr` verified `1024x768 px, 76.940002 Hz (current)`.
+    - Live `play.pika-network.net:25565` (5 s A/B): `base_f9bc518` `1262.8 FPS` (`cpu=0.151 ms`, `swap=0.551 ms`, `RSS=50.10 MiB`) → **`fe9af6a` `1446.3 FPS` (+14.5%, `cpu=0.128 ms` -15.2%, `swap=0.477 ms` -13.4%, `lat_p50=0.134 ms`, `RSS=49.22 MiB`, `setbacks=0`)**.
+
 ---
 
 ## 4. Verification Status
@@ -403,4 +431,4 @@ Current Milestone: **Hardware-Limit Render Latency & Throughput Push** (`54b6162
 - Fetch/download latest release binary built by CI: `python3 tools/ci_fetch.py`
 - Launch Server Switcher from `servers.dat`: `./bin/slippersteve --menu`
 - Connect directly: `./bin/slippersteve --connect play.pika-network.net:25565`
-- **Key flags**: `--user NAME`, `--fov 89`, `--sens 1.0`, `--hit-delay-fix`, `--autotool`, `--item-scroller-ticks N`, `--coords`, `--armor-hud`, `--keystrokes`, `--scoreboard`, `--scoreboard-numbers`, `--no-always-sprint`, `--no-blobbies`, `--no-audio`, `--no-pvp-hud`, `--no-occlusion`, `--no-spherical-cull`, `--no-entity-cull`, `--no-dynamic-fps`, `--unfocused-fps N`, `--fps-limit N`, `--low-latency`, `--max-in-flight N`, `--vsync`, `--windowed` (both `--flag VAL` and `--flag=VAL` supported).
+- **Key flags**: `--user NAME`, `--fov 89`, `--sens 1.0`, `--hit-delay-fix`, `--autotool`, `--item-scroller-ticks N`, `--coords`, `--armor-hud`, `--keystrokes`, `--scoreboard`, `--scoreboard-numbers`, `--no-always-sprint`, `--no-blobbies`, `--no-audio`, `--no-pvp-hud`, `--no-occlusion`, `--no-spherical-cull`, `--no-entity-cull`, `--no-dynamic-fps`, `--unfocused-fps N`, `--fps-limit N`, `--low-latency`, `--max-in-flight N`, `--vsync`, `--no-vsync-pace`, `--output-mode WxH[@Hz]|list`, `--windowed` (both `--flag VAL` and `--flag=VAL` supported).
