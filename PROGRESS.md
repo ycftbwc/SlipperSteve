@@ -2,7 +2,7 @@
 
 Last updated: 2026-12-18  
 Repository: https://github.com/ycftbwc/SlipperSteve  
-Current Milestone: **Nametags, Team Colors, Dyed Leather & KitPvP Armor/Kit Visuals** (`a9bc09d`, CI `50292220766`)
+Current Milestone: **Hardware-Limit Render Latency & Throughput Push** (`54b6162`, CI `51803965016`)
 
 ---
 
@@ -341,6 +341,39 @@ Current Milestone: **Nametags, Team Colors, Dyed Leather & KitPvP Armor/Kit Visu
     - `0224ef5` (`--no-entity-cull --no-spherical-cull`): `1531.6 FPS` avg | `205.4` 1% low | `91.4` 0.1% low | `launch=125.03 ms` | `RSS=50.82 MiB`.
   - **Audit**: `AVX_COUNT=0`, `BAD_SONAME=0`, all 12 unit test suites passing under ASan/UBSan + Release.
 
+### Hardware-Limit Render Latency & Throughput Push (`54b6162`, CI `51803965016`, `610,848` B)
+- **Measured Intel UHD 605 (`GLK 3`) Hardware Ceilings (`1024×768` fullscreen, tearing on, `dwlnext`)**:
+  - `Empty eglSwapBuffers (XR24 D24)`: **`16,192.2 FPS`** (`0.062 ms`, `gpu=0.000 ms`, `435.6 MHz`) — proves Wayland/EGL swap overhead is NOT what limits rendering.
+  - `Clear DEPTH only (XR24 D24)`: **`10,591.1 FPS`** (`0.094 ms`, `gpu=0.000 ms`, `498.9 MHz`).
+  - `Clear COLOR|DEPTH only (XR24 D24)`: **`4,101.1 FPS`** (`0.244 ms`, `gpu=0.011 ms`, `490.0 MHz`) — `CCS_E` fast-clear/resolve `RECTLIST`.
+  - `1 fullscreen quad (XR24 D24)`: **`2,411.1 FPS`** (`0.415 ms`, `gpu=0.359 ms`, `505.6 MHz`).
+  - `1 fullscreen quad NO color clear`: **`2,487.8 FPS`** (`0.402 ms`, `gpu=0.348 ms`, `504.4 MHz`).
+  - **Why 10K–20K FPS is physically impossible at `1024×768`**: Intel Gemini Lake UHD 605 (Gen9 LP) fills `1024×768 = 786,432` px in `~0.35 ms` at `500 MHz` (`~2.25 Gpx/s` sustained ROP/CCS fill rate), dropping to `~0.50–0.55 ms` at sustained `200–250 MHz` thermal steady-state — putting the true real-scene hardware wall at **`~1,000–1,120 FPS` sustained (`~1,650–1,700 FPS` cool-turbo)**.
+- **Probed & Ruled Out**:
+  - Vulkan `ANV` (`VK_PRESENT_MODE_IMMEDIATE_KHR`): `5,885 FPS` empty swap (`0.170 ms`), `1,875 FPS` clear (`0.533 ms`) — slower clear path than GL `iris` `CCS_E`.
+  - `RGB565 + D16`: `985.6 FPS` (`norm500=1,997.7`) vs `XR24 + D24` (`norm500=2,384.6`) — disables Gen9 `AUX_CCS_E` compression.
+  - `GL_GEQUAL` sky triangle / sky-first horizon draw: `norm250=916.4–1,048.6` vs baseline `glClear(COLOR|DEPTH)` (`1,054.8–1,075.7`).
+  - `16 B` HW-VF (`i16x4+u8x4+RGBA8`) and `8 B` compact `uvec2` `GpuQuad`: parity (`norm250=1,036–1,060` vs `1,038–1,052`).
+  - `texelFetch` / `glBlitNamedFramebuffer` at `render-scale=0.50`: `norm250=990.3` / `971.0` vs `textureLod` (`1,116.7`).
+  - Fence after `eglSwapBuffers`: `norm250=1,014.3–1,051.0` vs fence before swap (`1,054.8–1,075.7`).
+- **Implemented (`54b6162`)**:
+  - **`--low-latency` & `--max-in-flight N` (`1..3`)** (`src/core/config.hpp`, `src/render/world_renderer.hpp/.cpp`, `src/main.cpp`): Auto queue depth `3` uncapped, `1` under `--vsync` or `--low-latency` (which also disables `mesa_glthread` buffering); safe fence cleanup in `mark_frame_complete()`.
+  - **Late-Latching Camera Aim** (`src/main.cpp`): Re-polls Wayland raw pointer deltas immediately before `build_view_proj` so rotation uses the newest input sample before submission.
+  - **Time-Budgeted Chunk Streaming** (`src/main.cpp`): Caps live streaming `snap_budget=8` / `drain_step=4` with a `400 µs` budget (keeping `64` / `4 ms` on initial load) so zero completed meshes are dropped and frame pacing stays smooth.
+  - **Straddling-Section Per-Bucket Frustum Cull, 64-Bucket Sort & 256-Frame GPU Query Cadence** (`src/render/frustum.hpp`, `src/render/world_renderer.hpp/.cpp`): Added `Frustum::classify_aabb_center_extent()` (`0/1/2`) to run planar slab AABB culling only on buckets of frustum-straddling sections, trimmed counting sort from `256` to `64` buckets, and relaxed `GL_TIME_ELAPSED` polling to every `256` frames.
+  - **`EGL_PRESENT_OPAQUE`** (`src/platform/wayland_window.cpp`): Requests `EGL_PRESENT_OPAQUE_EXT=EGL_TRUE` when supported, with clean fallback.
+- **3-Round Interleaved Hardware A/B (`base_0224ef5` → `54b6162`, median, `dwlnext`)**:
+  - `chunks8`: `norm500` `2425.7 → 2461.7` (**+1.49%**), raw median `1115.8 → 1025.7 FPS` (`230.0 → 208.3 MHz`).
+  - `chunks8 --hud`: `norm500` `2378.4 → 2403.7` (**+1.06%**), raw median `1076.7 → 1076.7 FPS` (`p50=0.896 ms`).
+  - `chunks12`: `norm500` `2284.3 → 2326.2` (**+1.83%**), raw median `992.6 → 1046.8 FPS` (**+5.46%**), `p50=0.905 ms`.
+  - `--low-latency` (`chunks8`): `swap=0.081 ms` (vs `~0.75 ms` at `depth=3`), `gpu=0.482 ms`, `798.9 FPS` (`chunks0 --low-latency`: `swap=0.062 ms`, `1508.1 FPS`).
+  - `--max-in-flight=2` (`chunks8`): `1093.6 FPS`, `p50=0.876 ms`, `p99=1.194 ms`, `cpu=0.040 ms`.
+  - `--vsync` (`chunks8`, auto `depth=1`): locked **`76.6 FPS`** (`75.4` 1% low, `p50=13.046 ms`).
+- **Verification (`54b6162`)**:
+  - **CI (`test-asan` + `build-release`)**: Passed all 12 unit test suites (added `classify_aabb_center_extent`, `--low-latency`, and `--max-in-flight` checks); `BAD_SONAME=0`, `AVX_COUNT=0`.
+  - **Mock E2E (`tools/mock_server_189.py`)**: `--auto-combat` PASS (`1181.1 FPS`, `cpu=0.086 ms`, `setbacks=0`); `--auto-menu-test` PASS (`1185.2 FPS`, `cpu=0.065 ms`, `setbacks=0`); `--auto-walk 1.5` PASS (`1053.7 FPS`, `cpu=0.093 ms`, `setbacks=0`).
+  - **Live `play.pika-network.net:25565`**: `state=3`, `entities=28`, `setbacks=0`, **1740.4 FPS avg**, `launch=113.65 ms`, `51.26 MiB` RSS.
+
 ---
 
 ## 4. Verification Status
@@ -360,4 +393,4 @@ Current Milestone: **Nametags, Team Colors, Dyed Leather & KitPvP Armor/Kit Visu
 - Fetch/download latest release binary built by CI: `python3 tools/ci_fetch.py`
 - Launch Server Switcher from `servers.dat`: `./bin/slippersteve --menu`
 - Connect directly: `./bin/slippersteve --connect play.pika-network.net:25565`
-- **Key flags**: `--user NAME`, `--fov 89`, `--sens 1.0`, `--hit-delay-fix`, `--autotool`, `--item-scroller-ticks N`, `--coords`, `--armor-hud`, `--keystrokes`, `--scoreboard`, `--scoreboard-numbers`, `--no-always-sprint`, `--no-blobbies`, `--no-audio`, `--no-pvp-hud`, `--no-occlusion`, `--no-spherical-cull`, `--no-entity-cull`, `--no-dynamic-fps`, `--unfocused-fps N`, `--fps-limit N`, `--vsync`, `--windowed` (both `--flag VAL` and `--flag=VAL` supported).
+- **Key flags**: `--user NAME`, `--fov 89`, `--sens 1.0`, `--hit-delay-fix`, `--autotool`, `--item-scroller-ticks N`, `--coords`, `--armor-hud`, `--keystrokes`, `--scoreboard`, `--scoreboard-numbers`, `--no-always-sprint`, `--no-blobbies`, `--no-audio`, `--no-pvp-hud`, `--no-occlusion`, `--no-spherical-cull`, `--no-entity-cull`, `--no-dynamic-fps`, `--unfocused-fps N`, `--fps-limit N`, `--low-latency`, `--max-in-flight N`, `--vsync`, `--windowed` (both `--flag VAL` and `--flag=VAL` supported).
