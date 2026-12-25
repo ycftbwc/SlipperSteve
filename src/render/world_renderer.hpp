@@ -77,6 +77,7 @@ public:
     const Frustum& last_frustum() const { return last_frustum_; }
     uint64_t total_quads() const { return total_quads_; }
     uint32_t total_sections() const { return active_sections_; }
+    void invalidate_gl_state() { world_gl_bound_ = false; }
 
 private:
     struct FaceBuckets {
@@ -119,6 +120,7 @@ private:
     struct SortedSection {
         uint32_t sec_idx;
         uint8_t straddle;
+        uint8_t vis_bmask;
     };
 
     struct BfsNode {
@@ -135,8 +137,11 @@ private:
     void unlink_neighbors(uint32_t slot);
 
     static constexpr uint32_t kInFlight = 3;
+    static constexpr uint32_t kOpVboSlots = 4;
     static constexpr uint32_t kMaxQuadsPerSection = 16384;
     static constexpr uint32_t kMaxFrameQuads = 131072;
+    static constexpr uint32_t kMaxTransQuads = 16384;
+    static constexpr uint32_t kTransBaseQuad = kOpVboSlots * kMaxFrameQuads;
 
     uint32_t program_ = 0;
     int32_t u_view_proj_loc_ = -1;
@@ -148,6 +153,16 @@ private:
     uint32_t frame_vbo_ = 0;
     GpuQuad* frame_ptr_ = nullptr;
     GLsync fences_[kInFlight]{};
+    uint32_t fence_frame_[kInFlight]{UINT32_MAX, UINT32_MAX, UINT32_MAX};
+    uint32_t op_slot_last_frame_[kOpVboSlots]{UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX};
+
+    uint64_t world_mesh_gen_ = 1;
+    uint64_t op_cache_mesh_gen_ = 0;
+    uint64_t op_cache_key_ = 0;
+    uint32_t op_cache_vis_count_ = 0;
+    uint32_t op_cache_count_ = 0;
+    uint32_t op_cache_slot_ = 0;
+    bool world_gl_bound_ = false;
 
     uint32_t gpu_query_ = 0;
     bool query_pending_ = false;

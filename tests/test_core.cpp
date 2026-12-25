@@ -15,6 +15,7 @@
 #include "physics/collision.hpp"
 #include "physics/math_helper.hpp"
 #include "physics/player_physics.hpp"
+#include "render/entity_renderer.hpp"
 #include "render/frustum.hpp"
 #include "render/greedy_mesher.hpp"
 #include "render/item_atlas.hpp"
@@ -2085,6 +2086,55 @@ void test_optimizations_and_autotool() {
         SS_CHECK(it.label_view() == it.label());
         it.display_name = "Custom Blade";
         SS_CHECK(it.label_view() == "Custom Blade" && it.label_view() == it.label());
+    }
+
+    // 7. Output mode parsing, CLI flags, pack_yaw_cs_snorm, and BenchRecorder latency stats
+    {
+        ss::OutputModeSpec om;
+        SS_CHECK(ss::parse_output_mode("640x480", om) && om.requested && !om.list_only &&
+                 om.width == 640 && om.height == 480 && om.refresh_mhz == 0);
+        SS_CHECK(ss::parse_output_mode("800x600@75", om) && om.requested && !om.list_only &&
+                 om.width == 800 && om.height == 600 && om.refresh_mhz == 75000);
+        SS_CHECK(ss::parse_output_mode("1024x768@76.94", om) && om.requested && !om.list_only &&
+                 om.width == 1024 && om.height == 768 && om.refresh_mhz == 76940);
+        SS_CHECK(ss::parse_output_mode("list", om) && om.requested && om.list_only);
+        SS_CHECK(!ss::parse_output_mode("", om));
+        SS_CHECK(!ss::parse_output_mode("100x100", om));
+        SS_CHECK(!ss::parse_output_mode("abc", om));
+        SS_CHECK(!ss::parse_output_mode("640x480@0", om));
+
+        ss::Config c;
+        const char* argv1[] = {"ss", "--output-mode=640x480", "--no-vsync-pace"};
+        SS_CHECK(ss::parse_cli(3, const_cast<char**>(argv1), c) == ss::CliParseStatus::Ok);
+        SS_CHECK(c.output_mode.requested && c.output_mode.width == 640 && c.output_mode.height == 480);
+        SS_CHECK(!c.vsync_pace);
+        const char* argv2[] = {"ss", "--vsync-pace"};
+        SS_CHECK(ss::parse_cli(2, const_cast<char**>(argv2), c) == ss::CliParseStatus::Ok);
+        SS_CHECK(c.vsync_pace);
+
+        auto unpack_snorm = [](uint32_t p, float& oc, float& os) {
+            const int16_t ic = static_cast<int16_t>(p & 0xFFFFu);
+            const int16_t is = static_cast<int16_t>((p >> 16u) & 0xFFFFu);
+            oc = std::clamp(static_cast<float>(ic) / 32767.0f, -1.0f, 1.0f);
+            os = std::clamp(static_cast<float>(is) / 32767.0f, -1.0f, 1.0f);
+        };
+        float uc = 0.0f, us = 0.0f;
+        unpack_snorm(ss::pack_yaw_cs_snorm(0.0f), uc, us);
+        SS_CHECK(uc == 1.0f && us == 0.0f);
+        constexpr float kPi = 3.14159265358979323846f;
+        for (float ang : {kPi * 0.25f, kPi * 0.5f, -kPi / 3.0f, kPi}) {
+            unpack_snorm(ss::pack_yaw_cs_snorm(ang), uc, us);
+            SS_CHECK(std::fabs(uc - std::cos(ang)) < 1e-4f);
+            SS_CHECK(std::fabs(us - std::sin(ang)) < 1e-4f);
+        }
+
+        ss::BenchRecorder br;
+        br.record(10000000ULL, 100000ULL, 500000ULL, 400000ULL, 10u, 1000000ULL);
+        br.record(10000000ULL, 100000ULL, 500000ULL, 400000ULL, 10u, 2000000ULL);
+        br.record(10000000ULL, 100000ULL, 500000ULL, 400000ULL, 10u, 6000000ULL);
+        const ss::BenchStats st = br.finalize(0.03, 50.0, 40.0, 1u, 100u, 1.0);
+        SS_CHECK(std::fabs(st.avg_lat_ms - 3.0) < 1e-6);
+        SS_CHECK(std::fabs(st.lat_p50_ms - 2.0) < 1e-6);
     }
 
     std::printf("[PASS] test_optimizations_and_autotool\n");

@@ -6,12 +6,26 @@
 #include "world/block_palette.hpp"
 #include "world/chunk_world.hpp"
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
+#include <vector>
 
 namespace ss {
 
+inline uint32_t pack_yaw_cs_snorm(float yaw_rad) {
+    if (yaw_rad == 0.0f) return 0x00007FFFu;
+    const float c = std::clamp(std::cos(yaw_rad), -1.0f, 1.0f);
+    const float s = std::clamp(std::sin(yaw_rad), -1.0f, 1.0f);
+    const int16_t ic = static_cast<int16_t>(std::lround(c * 32767.0f));
+    const int16_t is = static_cast<int16_t>(std::lround(s * 32767.0f));
+    return static_cast<uint32_t>(static_cast<uint16_t>(ic)) |
+           (static_cast<uint32_t>(static_cast<uint16_t>(is)) << 16u);
+}
+
 struct EntityBoxGPU {
-    float px, py, pz, yaw;
+    float px, py, pz;
+    uint32_t cs_packed;  // packSnorm2x16(cos(yaw), sin(yaw))
     float sx, sy, sz;
     uint8_t r, g, b, shape;
 };
@@ -37,6 +51,7 @@ public:
         bool entity_culling = true, int render_distance = 8);
 
     uint32_t last_box_count() const { return last_box_count_; }
+    const std::vector<const Entity*>& visible_nametags() const { return visible_nametags_; }
 
 private:
     static constexpr uint32_t kInFlight = 3;
@@ -49,6 +64,8 @@ private:
     uint32_t cube_ebo_ = 0;
     uint32_t ring_vbo_ = 0;
     EntityBoxGPU* ring_ptr_ = nullptr;
+    std::vector<EntityBoxGPU> staging_;
+    std::vector<const Entity*> visible_nametags_;
     uint32_t last_box_count_ = 0;
 };
 

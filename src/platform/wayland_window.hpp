@@ -3,11 +3,13 @@
 #include "core/config.hpp"
 
 #include <cstdint>
+#include <string>
 #include <vector>
 
 struct wl_display;
 struct wl_registry;
 struct wl_compositor;
+struct wl_output;
 struct wl_surface;
 struct wl_seat;
 struct wl_keyboard;
@@ -22,6 +24,12 @@ struct zwp_pointer_constraints_v1;
 struct zwp_locked_pointer_v1;
 struct wp_tearing_control_manager_v1;
 struct wp_tearing_control_v1;
+struct wp_viewporter;
+struct wp_viewport;
+struct zwlr_output_manager_v1;
+struct zwlr_output_head_v1;
+struct zwlr_output_mode_v1;
+struct zwlr_output_configuration_v1;
 struct xkb_context;
 struct xkb_keymap;
 struct xkb_state;
@@ -56,6 +64,7 @@ public:
 
     bool create(const Config& cfg);
     void destroy();
+    static bool list_output_modes();
 
     void poll_events();
     void wait_events_timeout_ms(int timeout_ms);
@@ -65,6 +74,10 @@ public:
     bool is_focused() const { return !focus_known_ || toplevel_activated_ || keyboard_focused_; }
     uint32_t width() const { return fb_width_; }
     uint32_t height() const { return fb_height_; }
+    uint32_t logical_width() const { return logical_width_; }
+    uint32_t logical_height() const { return logical_height_; }
+    int32_t refresh_mhz() const { return refresh_mhz_; }
+    bool viewport_scaling_active() const { return viewport_scaling_active_; }
     bool is_tearing_active() const { return tearing_control_ != nullptr; }
     bool is_pointer_locked() const { return pointer_locked_; }
 
@@ -127,11 +140,51 @@ public:
     void handle_relative_motion(double dx_unaccel, double dy_unaccel);
     void handle_pointer_locked();
     void handle_pointer_unlocked();
+    void handle_output_mode(uint32_t flags, int32_t w, int32_t h, int32_t refresh_mhz);
+    void handle_wlr_head(zwlr_output_head_v1* head);
+    void handle_wlr_done(uint32_t serial);
+    void handle_wlr_manager_finished();
+
+    struct WlrMode {
+        zwlr_output_mode_v1* proxy = nullptr;
+        int32_t width = 0;
+        int32_t height = 0;
+        int32_t refresh_mhz = 0;
+        bool preferred = false;
+        bool finished = false;
+    };
+
+    struct WlrHead {
+        WaylandWindow* owner = nullptr;
+        zwlr_output_head_v1* proxy = nullptr;
+        std::string name;
+        std::string description;
+        bool enabled = false;
+        bool finished = false;
+        bool has_pos = false;
+        bool has_transform = false;
+        bool has_scale = false;
+        bool has_adaptive_sync = false;
+        int32_t pos_x = 0;
+        int32_t pos_y = 0;
+        int32_t transform = 0;
+        int32_t scale_fixed = 256;
+        uint32_t adaptive_sync = 0;
+        zwlr_output_mode_v1* current_mode = nullptr;
+        std::vector<WlrMode*> modes;
+    };
 
 private:
+    bool apply_requested_output_mode(const OutputModeSpec& spec);
+    void restore_output_mode();
+    void update_scaled_dimensions(uint32_t log_w, uint32_t log_h);
+    void scale_cursor_to_fb(double sx, double sy);
+    void cleanup_wlr_heads();
+
     wl_display* display_ = nullptr;
     wl_registry* registry_ = nullptr;
     wl_compositor* compositor_ = nullptr;
+    wl_output* output_ = nullptr;
     xdg_wm_base* xdg_wm_base_ = nullptr;
     wl_seat* seat_ = nullptr;
     wl_keyboard* keyboard_ = nullptr;
@@ -143,6 +196,30 @@ private:
     zwp_locked_pointer_v1* locked_ptr_ = nullptr;
     wp_tearing_control_manager_v1* tearing_mgr_ = nullptr;
     wp_tearing_control_v1* tearing_control_ = nullptr;
+    wp_viewporter* viewporter_ = nullptr;
+    wp_viewport* viewport_ = nullptr;
+    zwlr_output_manager_v1* output_mgr_ = nullptr;
+    uint32_t output_mgr_ver_ = 0;
+    uint32_t output_mgr_serial_ = 0;
+    bool output_mgr_done_ = false;
+    bool want_output_mgr_ = false;
+    bool output_mode_switched_ = false;
+    std::vector<WlrHead*> wlr_heads_;
+
+    std::string orig_head_name_;
+    zwlr_output_mode_v1* orig_mode_ = nullptr;
+    int32_t orig_mode_w_ = 0;
+    int32_t orig_mode_h_ = 0;
+    int32_t orig_mode_refresh_ = 0;
+    bool orig_has_pos_ = false;
+    bool orig_has_transform_ = false;
+    bool orig_has_scale_ = false;
+    bool orig_has_adaptive_sync_ = false;
+    int32_t orig_pos_x_ = 0;
+    int32_t orig_pos_y_ = 0;
+    int32_t orig_transform_ = 0;
+    int32_t orig_scale_fixed_ = 256;
+    uint32_t orig_adaptive_sync_ = 0;
 
     wl_surface* surface_ = nullptr;
     xdg_surface* xdg_surface_ = nullptr;
@@ -157,8 +234,13 @@ private:
     xkb_keymap* xkb_keymap_ = nullptr;
     xkb_state* xkb_state_ = nullptr;
 
+    uint32_t logical_width_ = 1024;
+    uint32_t logical_height_ = 768;
     uint32_t fb_width_ = 1024;
     uint32_t fb_height_ = 768;
+    float render_scale_ = 1.0f;
+    bool viewport_scaling_active_ = false;
+    int32_t refresh_mhz_ = 0;
     int32_t pending_width_ = 0;
     int32_t pending_height_ = 0;
     bool configured_ = false;

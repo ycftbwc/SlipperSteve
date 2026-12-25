@@ -13,6 +13,61 @@
 
 namespace ss {
 
+struct OutputModeSpec {
+    bool requested = false;
+    bool list_only = false;
+    uint32_t width = 0;
+    uint32_t height = 0;
+    int32_t refresh_mhz = 0;
+};
+
+inline bool parse_output_mode(const char* str, OutputModeSpec& out) {
+    out = OutputModeSpec{};
+    if (!str || str[0] == '\0') return false;
+    if (std::strcmp(str, "list") == 0) {
+        out.requested = true;
+        out.list_only = true;
+        return true;
+    }
+    const char* x_pos = std::strchr(str, 'x');
+    if (!x_pos) x_pos = std::strchr(str, 'X');
+    if (!x_pos || x_pos == str) return false;
+
+    char* end_w = nullptr;
+    const unsigned long w = std::strtoul(str, &end_w, 10);
+    if (end_w != x_pos || w < 320ul || w > 4096ul) return false;
+
+    const char* h_start = x_pos + 1;
+    if (h_start[0] == '\0' || h_start[0] < '0' || h_start[0] > '9') return false;
+    char* end_h = nullptr;
+    const unsigned long h = std::strtoul(h_start, &end_h, 10);
+    if (h < 240ul || h > 2160ul) return false;
+
+    int32_t ref_mhz = 0;
+    if (*end_h == '@') {
+        const char* r_start = end_h + 1;
+        if (r_start[0] == '\0' || r_start[0] < '0' || r_start[0] > '9') return false;
+        char* end_r = nullptr;
+        const double hz = std::strtod(r_start, &end_r);
+        if (end_r == r_start) return false;
+        if (*end_r != '\0' && std::strcmp(end_r, "Hz") != 0 && std::strcmp(end_r, "hz") != 0) {
+            return false;
+        }
+        const long long mhz = std::llround(hz * 1000.0);
+        if (mhz < 24000LL || mhz > 1000000LL) return false;
+        ref_mhz = static_cast<int32_t>(mhz);
+    } else if (*end_h != '\0') {
+        return false;
+    }
+
+    out.requested = true;
+    out.list_only = false;
+    out.width = static_cast<uint32_t>(w);
+    out.height = static_cast<uint32_t>(h);
+    out.refresh_mhz = ref_mhz;
+    return true;
+}
+
 struct Config {
     // Visual & PvP settings matching user's 1.8.9 PvP profile
     float fov_deg = 89.0f;           // Static FOV (options.txt fov:0.475 -> ~89 deg), dynamic FOV off
@@ -53,6 +108,8 @@ struct Config {
     int fps_limit = 0;                         // Optional focused FPS cap (0 = uncapped, 1..1000)
     bool low_latency = false;                  // Minimize GPU queue depth (max_in_flight=1, disable glthread buffering)
     int max_in_flight = 0;                     // 0 = auto (3 uncapped, 1 on --vsync or --low-latency), or explicit 1..3
+    bool vsync_pace = true;                    // Reflex-style JIT VSync frame pacer (--no-vsync-pace to disable)
+    OutputModeSpec output_mode{};              // Opt-in wlr-output-management mode (--output-mode WxH[@Hz]|list)
 
     uint32_t effective_max_in_flight() const {
         if (max_in_flight >= 1 && max_in_flight <= 3) return static_cast<uint32_t>(max_in_flight);
@@ -194,6 +251,8 @@ inline CliParseStatus parse_cli(int argc, char** argv, Config& cfg) {
         {"--no-dynamic-fps", &Config::dynamic_fps, false},
         {"--low-latency", &Config::low_latency, true},
         {"--no-low-latency", &Config::low_latency, false},
+        {"--vsync-pace", &Config::vsync_pace, true},
+        {"--no-vsync-pace", &Config::vsync_pace, false},
         {"--blobbies", &Config::blobbies, true},
         {"--no-blobbies", &Config::blobbies, false},
         {"--audio", &Config::enable_audio, true},
@@ -291,6 +350,8 @@ inline CliParseStatus parse_cli(int argc, char** argv, Config& cfg) {
                 "  --fps-limit N           Optional focused FPS cap 0..1000 (default 0 = uncapped)\n"
                 "  --low-latency           Minimize GPU queue depth (max-in-flight=1, no-glthread)\n"
                 "  --max-in-flight N       Explicit GPU frames-in-flight 1..3 (default auto)\n"
+                "  --vsync-pace / --no-vsync-pace Toggle JIT VSync input pacing (default on)\n"
+                "  --output-mode WxH[@Hz]|list Switch display mode for run and restore on exit\n"
                 "  --cmd STRING            Send chat/command after joining (repeatable)\n"
                 "  --auto-quit N           Exit cleanly after N seconds\n"
                 "  --auto-walk N           Automated walk/sprint/jump test for N sec\n"
@@ -375,6 +436,13 @@ inline CliParseStatus parse_cli(int argc, char** argv, Config& cfg) {
                 return CliParseStatus::Error;
             }
             cfg.max_in_flight = static_cast<int>(q);
+        } else if (key == "--output-mode") {
+            const char* v = need_val(key.c_str());
+            if (!v) return CliParseStatus::Error;
+            if (!parse_output_mode(v, cfg.output_mode)) {
+                std::fprintf(stderr, "Invalid --output-mode '%s' (expected WxH[@Hz] or list)\n", v);
+                return CliParseStatus::Error;
+            }
         } else if (key == "--servers-dat") {
             const char* v = need_val(key.c_str(), true);
             if (!v) return CliParseStatus::Error;

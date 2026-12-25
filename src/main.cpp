@@ -24,6 +24,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <csignal>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -32,6 +33,12 @@
 #include <vector>
 
 namespace {
+
+volatile sig_atomic_t g_stop_requested = 0;
+
+void handle_stop_signal(int) {
+    g_stop_requested = 1;
+}
 
 constexpr float kDegToRad = 3.14159265358979323846f / 180.0f;
 
@@ -227,6 +234,11 @@ int main(int argc, char** argv) {
     if (cli_st == ss::CliParseStatus::Error) {
         return 1;
     }
+    if (cfg.output_mode.list_only) {
+        return ss::WaylandWindow::list_output_modes() ? 0 : 1;
+    }
+    std::signal(SIGINT, handle_stop_signal);
+    std::signal(SIGTERM, handle_stop_signal);
 
     const bool streaming_mode = (!cfg.connect_host.empty() || cfg.start_menu);
     const bool offline_bench = cfg.benchmark && !streaming_mode;
@@ -302,8 +314,9 @@ int main(int argc, char** argv) {
     const uint32_t max_sections = streaming_mode
         ? 16384u
         : std::max<uint32_t>(64u, static_cast<uint32_t>(arena.sections.size()) + 64u);
+    const float fbo_scale = window.viewport_scaling_active() ? 1.0f : cfg.render_scale;
     ss::WorldRenderer renderer;
-    if (!renderer.init(window.width(), window.height(), cfg.render_scale, max_sections,
+    if (!renderer.init(window.width(), window.height(), fbo_scale, max_sections,
                        streaming_mode, cfg.effective_max_in_flight())) {
         return 1;
     }
@@ -491,8 +504,16 @@ int main(int argc, char** argv) {
     const uint64_t auto_walk_ns = static_cast<uint64_t>(cfg.auto_walk_seconds * 1e9);
     int auto_menu_stage = 0;
     int auto_combat_stage = 0;
+    uint64_t t_prev_frame_end = t_loop_start;
+    uint64_t ewma_work_ns = 1500000ULL;
+    ss::RaycastResult cached_hover_hit{};
+    uint64_t last_hover_ns = 0;
+    uint64_t last_hover_edit_ver = UINT64_MAX;
+    uint64_t last_hover_tick = UINT64_MAX;
+    float last_hover_yaw = 1e9f;
+    float last_hover_pitch = 1e9f;
 
-    while (!window.should_close()) {
+    while (!window.should_close() && !g_stop_requested) {
         const uint64_t t_frame_start = ss::now_ns();
         const double dt_s = static_cast<double>(t_frame_start - t_prev) * 1e-9;
         t_prev = t_frame_start;
@@ -1002,18 +1023,37 @@ int main(int argc, char** argv) {
                 vp, renderer.last_frustum(), eye, session.entities, frame_alpha,
                 cfg.blobbies, session.entity_id, renderer.current_slot(),
                 &world, &palette, cfg.entity_culling, cfg.render_distance);
+            if (entity_renderer.last_box_count() > 0u) {
+                renderer.invalidate_gl_state();
+            }
         }
         const bool draw_hud = (!offline_bench || cfg.show_hud_in_bench || online_mode || switcher_open);
         const bool hud_2d_state = renderer.end_world_pass(rm, world_pass_t0, draw_hud);
 
         ss::RaycastResult hover_hit{};
         if (online_mode && session.has_spawned && !switcher_open && !session.inv.any_window_open()) {
-            const double hb = (session.gamemode == 1) ? 5.0 : 4.5;
-            const double he = (session.gamemode == 1) ? 4.5 : 3.0;
-            double hx = 0.0, hy = 0.0, hz = 0.0;
-            session.interpolated_eye_d(frame_alpha, hx, hy, hz);
-            hover_hit = ss::raycast_combat_d(
-                hx, hy, hz, yaw_deg, pitch_deg, hb, he, session.entity_id, world, session.entities, frame_alpha);
+            const uint64_t cur_edit_ver = world.edit_version();
+            const uint64_t cur_tick = session.ticks_sent;
+            if ((t_frame_start - last_hover_ns >= 4000000ULL) ||
+                cur_edit_ver != last_hover_edit_ver ||
+                cur_tick != last_hover_tick ||
+                std::fabs(yaw_deg - last_hover_yaw) > 0.05f ||
+                std::fabs(pitch_deg - last_hover_pitch) > 0.05f) {
+                const double hb = (session.gamemode == 1) ? 5.0 : 4.5;
+                const double he = (session.gamemode == 1) ? 4.5 : 3.0;
+                double hx = 0.0, hy = 0.0, hz = 0.0;
+                session.interpolated_eye_d(frame_alpha, hx, hy, hz);
+                cached_hover_hit = ss::raycast_combat_d(
+                    hx, hy, hz, yaw_deg, pitch_deg, hb, he, session.entity_id, world, session.entities, frame_alpha);
+                last_hover_ns = t_frame_start;
+                last_hover_edit_ver = cur_edit_ver;
+                last_hover_tick = cur_tick;
+                last_hover_yaw = yaw_deg;
+                last_hover_pitch = pitch_deg;
+            }
+            hover_hit = cached_hover_hit;
+        } else {
+            last_hover_ns = 0;
         }
 
         if (draw_hud) {
@@ -1099,19 +1139,18 @@ int main(int argc, char** argv) {
 
                 int nametags_drawn = 0;
                 char fallback_tag[24]{};
-                for (auto& [eid, ent] : session.entities.entities) {
+                for (const ss::Entity* ent_ptr : entity_renderer.visible_nametags()) {
                     if (nametags_drawn >= 48) break;
-                    if (eid == session.entity_id || ent.dead || ent.spectator) continue;
+                    const ss::Entity& ent = *ent_ptr;
+                    const int32_t eid = ent.id;
 
                     std::string_view tag;
                     float y_off = ent.height + 0.35f;
-                    float max_dist2 = 32.0f * 32.0f;
                     uint32_t bg_col = 0x77000000u;
                     uint32_t tag_argb = 0;
                     bool show_armor_pips = false;
 
                     if (ent.kind == ss::Entity::Kind::PLAYER) {
-                        if (ent.invisible) continue;
                         if (!ent.cached_nametag.empty()) {
                             tag = ent.cached_nametag;
                         } else if (!ent.name.empty()) {
@@ -1136,33 +1175,23 @@ int main(int argc, char** argv) {
                             }
                         }
                     } else if (ent.kind == ss::Entity::Kind::ARMOR_STAND) {
-                        if (ent.name.empty()) continue;
                         tag = ent.name;
                         y_off = ent.armor_stand_marker ? 0.25f : (ent.height + 0.20f);
-                        max_dist2 = 24.0f * 24.0f;
                         bg_col = 0x66000000u;
                     } else if (ent.kind == ss::Entity::Kind::MOB) {
-                        if (ent.invisible || ent.name.empty()) continue;
                         tag = ent.name;
                         y_off = ent.height + 0.30f;
-                        max_dist2 = 24.0f * 24.0f;
                     } else {
                         continue;
                     }
 
                     const ss::Vec3 ep = ent.interpolated_pos(frame_alpha);
-                    const float dx = ep.x - eye.x, dy = ep.y - eye.y, dz = ep.z - eye.z;
-                    if (dx * dx + dy * dy + dz * dz > max_dist2) continue;
                     const float nx = ep.x, ny = ep.y + y_off, nz = ep.z;
                     const float cw = vp.m[3] * nx + vp.m[7] * ny + vp.m[11] * nz + vp.m[15];
                     if (cw <= 0.1f) continue;
                     const float cx = (vp.m[0] * nx + vp.m[4] * ny + vp.m[8] * nz + vp.m[12]) / cw;
                     const float cy = (vp.m[1] * nx + vp.m[5] * ny + vp.m[9] * nz + vp.m[13]) / cw;
                     if (std::abs(cx) < 0.98f && std::abs(cy) < 0.98f) {
-                        if (cfg.entity_culling &&
-                            !ss::check_entity_occluded_cached(ent, eye, frame_alpha, world, palette)) {
-                            continue;
-                        }
                         const float bar_pad = (tag_argb != 0) ? 3.0f : 0.0f;
                         const float tw = static_cast<float>(tag.size()) * 8.0f + 8.0f + bar_pad;
                         const float center_x = (cx * 0.5f + 0.5f) * static_cast<float>(window.width());
@@ -1544,6 +1573,9 @@ int main(int argc, char** argv) {
                 hud.push_cursor(window.cursor_x(), window.cursor_y());
             }
             hud.end_and_draw(window.width(), window.height(), hud_2d_state);
+            if (hud.last_quad_count() > 0u) {
+                renderer.invalidate_gl_state();
+            }
         }
         renderer.mark_frame_complete();
 
@@ -1552,20 +1584,25 @@ int main(int argc, char** argv) {
         }
 
         const uint64_t t_before_swap = ss::now_ns();
+        const uint64_t input_to_submit_ns = (t_before_swap > t_input_now) ? (t_before_swap - t_input_now) : 0ULL;
         window.swap_buffers();
         const uint64_t t_frame_end = ss::now_ns();
         if (online_mode && session.has_incoming()) {
             session.drain_rx_only(t_frame_end, cfg);
         }
 
-        // Dynamic FPS unfocused throttling & optional focused --fps-limit (keeps network & 20 TPS ticks alive)
+        const uint64_t frame_dt_ns = t_frame_end - t_prev_frame_end;
+        t_prev_frame_end = t_frame_end;
+        const uint64_t swap_ns = t_frame_end - t_before_swap;
+
+        // Dynamic FPS unfocused throttling, optional --fps-limit, and Reflex-style JIT VSync pacer
         const bool is_unfocused_throttle = (allow_dynamic_fps && !window.is_focused());
         const int target_fps = is_unfocused_throttle ? cfg.unfocused_fps : cfg.fps_limit;
         if (target_fps > 0) {
             const uint64_t target_end = t_frame_start + (1000000000ULL / static_cast<uint64_t>(target_fps));
             for (;;) {
                 const uint64_t now = ss::now_ns();
-                if (now >= target_end || window.should_close()) break;
+                if (now >= target_end || window.should_close() || g_stop_requested) break;
                 const uint64_t rem_ns = target_end - now;
                 if (is_unfocused_throttle) {
                     const int wait_ms = static_cast<int>(std::clamp<uint64_t>(rem_ns / 1000000ULL, 1ULL, 8ULL));
@@ -1590,14 +1627,43 @@ int main(int argc, char** argv) {
                     std::this_thread::yield();
                 }
             }
+        } else if (cfg.vsync && cfg.vsync_pace) {
+            const uint64_t gpu_ns_est = (live_gpu_ms > 0.0) ? static_cast<uint64_t>(live_gpu_ms * 1e6) : 0ULL;
+            const uint64_t work_sample = std::max(input_to_submit_ns, gpu_ns_est);
+            if (work_sample > ewma_work_ns) {
+                ewma_work_ns = (ewma_work_ns + work_sample) / 2ULL;
+            } else {
+                ewma_work_ns = (ewma_work_ns * 7ULL + work_sample) / 8ULL;
+            }
+            const uint64_t period_ns = (window.refresh_mhz() > 0)
+                ? (1000000000000ULL / static_cast<uint64_t>(window.refresh_mhz()))
+                : 16666667ULL;
+            constexpr uint64_t kMarginNs = 1500000ULL;
+            const uint64_t sleep_budget_ns =
+                (period_ns > ewma_work_ns + kMarginNs && period_ns > 2000000ULL)
+                ? std::min<uint64_t>(period_ns - ewma_work_ns - kMarginNs, period_ns - 2000000ULL)
+                : 0ULL;
+            const uint64_t wake_at = t_frame_end + sleep_budget_ns;
+            while (sleep_budget_ns > 0ULL) {
+                const uint64_t now = ss::now_ns();
+                if (now >= wake_at || window.should_close() || g_stop_requested) break;
+                const uint64_t rem_ns = wake_at - now;
+                const uint64_t slice_ns = std::min<uint64_t>(rem_ns, 2000000ULL);
+                struct timespec ts{
+                    static_cast<time_t>(slice_ns / 1000000000ULL),
+                    static_cast<long>(slice_ns % 1000000000ULL)
+                };
+                nanosleep(&ts, nullptr);
+                if (online_mode && session.has_incoming()) {
+                    session.drain_rx_only(ss::now_ns(), cfg);
+                }
+            }
         }
-
-        const uint64_t frame_dt_ns = t_frame_end - t_frame_start;
-        const uint64_t swap_ns = t_frame_end - t_before_swap;
 
         if (cfg.benchmark || cfg.auto_quit_seconds > 0.0) {
             if ((t_frame_start - t_loop_start) >= warmup_ns) {
-                bench.record(frame_dt_ns, rm.cpu_submit_ns, swap_ns, rm.gpu_elapsed_ns, rm.visible_sections);
+                bench.record(frame_dt_ns, rm.cpu_submit_ns, swap_ns, rm.gpu_elapsed_ns,
+                             rm.visible_sections, input_to_submit_ns);
             }
         }
         ++report_frames;

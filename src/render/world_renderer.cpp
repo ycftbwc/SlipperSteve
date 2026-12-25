@@ -327,7 +327,8 @@ bool WorldRenderer::init(uint32_t win_w, uint32_t win_h, float render_scale, uin
     gl::glCreateVertexArrays(1, &blit_vao_);
 
     const GLbitfield map_flags = GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT | GL_MAP_COHERENT_BIT;
-    const GLsizeiptr frame_bytes = static_cast<GLsizeiptr>(kInFlight) * kMaxFrameQuads * sizeof(GpuQuad);
+    const GLsizeiptr frame_bytes =
+        static_cast<GLsizeiptr>(kOpVboSlots * kMaxFrameQuads + kInFlight * kMaxTransQuads) * sizeof(GpuQuad);
     gl::glCreateBuffers(1, &frame_vbo_);
     gl::glNamedBufferStorage(frame_vbo_, frame_bytes, nullptr, map_flags);
     frame_ptr_ = static_cast<GpuQuad*>(gl::glMapNamedBufferRange(frame_vbo_, 0, frame_bytes, map_flags));
@@ -336,6 +337,9 @@ bool WorldRenderer::init(uint32_t win_w, uint32_t win_h, float render_scale, uin
         return false;
     }
     gl::glVertexArrayVertexBuffer(vao_, 0, frame_vbo_, 0, static_cast<GLsizei>(sizeof(GpuQuad)));
+    for (uint32_t i = 0; i < kInFlight; ++i) fence_frame_[i] = UINT32_MAX;
+    for (uint32_t i = 0; i < kOpVboSlots; ++i) op_slot_last_frame_[i] = UINT32_MAX;
+    world_gl_bound_ = false;
 
     gl::glGenQueries(1, &gpu_query_);
     if (!create_render_scale_fbo()) return false;
@@ -376,6 +380,8 @@ void WorldRenderer::upload_static_world(const std::vector<PackedQuad>& quads, co
     free_section_slots_.clear();
     active_sections_ = 0;
     total_quads_ = quads.size();
+    ++world_mesh_gen_;
+    op_cache_count_ = 0;
 
     sections_.resize(sections.size());
     cull_hot_.assign(sections.size(), {});
@@ -518,6 +524,8 @@ void WorldRenderer::upsert_section(
     }
 
     total_quads_ += (r.opaque_quad_count + r.translucent_quad_count);
+    ++world_mesh_gen_;
+    op_cache_count_ = 0;
 
     SectionCullHot& ch = cull_hot_[slot];
     const uint32_t fl = (r.opaque_quad_count > 0u ? 1u : 0u) | (r.translucent_quad_count > 0u ? 2u : 0u);
@@ -579,6 +587,8 @@ void WorldRenderer::remove_section(const SectionKey& key) {
     }
     section_map_.erase(it);
     free_section_slots_.push_back(slot);
+    ++world_mesh_gen_;
+    op_cache_count_ = 0;
 }
 
 void WorldRenderer::clear_sections() {
@@ -587,8 +597,18 @@ void WorldRenderer::clear_sections() {
             gl::glClientWaitSync(fences_[i], GL_SYNC_FLUSH_COMMANDS_BIT, 1000000000ULL);
             gl::glDeleteSync(fences_[i]);
             fences_[i] = nullptr;
+            fence_frame_[i] = UINT32_MAX;
         }
     }
+    for (uint32_t i = 0; i < kOpVboSlots; ++i) {
+        op_slot_last_frame_[i] = UINT32_MAX;
+    }
+    ++world_mesh_gen_;
+    op_cache_mesh_gen_ = 0;
+    op_cache_count_ = 0;
+    op_cache_key_ = 0;
+    op_cache_vis_count_ = 0;
+    world_gl_bound_ = false;
     sections_.clear();
     cull_hot_.clear();
     free_section_slots_.clear();
@@ -603,6 +623,7 @@ void WorldRenderer::wait_next_frame_slot() {
         gl::glClientWaitSync(fences_[target], GL_SYNC_FLUSH_COMMANDS_BIT, 1000000000ULL);
         gl::glDeleteSync(fences_[target]);
         fences_[target] = nullptr;
+        fence_frame_[target] = UINT32_MAX;
     }
 }
 
@@ -620,6 +641,7 @@ void WorldRenderer::wait_next_frame_slot(void (*on_wait_slice)(void*), void* ctx
     }
     gl::glDeleteSync(fences_[target]);
     fences_[target] = nullptr;
+    fence_frame_[target] = UINT32_MAX;
 }
 
 RenderFrameMetrics WorldRenderer::begin_world_pass(
@@ -828,10 +850,10 @@ RenderFrameMetrics WorldRenderer::begin_world_pass(
             }
             for (size_t i = 0; i < n_op; ++i) {
                 const SortEntry e = visible_unsorted_[i];
-                visible_sorted_[offsets[e.bucket]++] = {e.sec_idx, e.straddle};
+                visible_sorted_[offsets[e.bucket]++] = {e.sec_idx, e.straddle, 0u};
             }
         } else if (n_op == 1u) {
-            visible_sorted_[0] = {visible_unsorted_[0].sec_idx, visible_unsorted_[0].straddle};
+            visible_sorted_[0] = {visible_unsorted_[0].sec_idx, visible_unsorted_[0].straddle, 0u};
         }
         if (!translucent_keys_.empty()) {
             std::sort(translucent_keys_.begin(), translucent_keys_.end(), std::greater<uint64_t>());
@@ -845,16 +867,8 @@ RenderFrameMetrics WorldRenderer::begin_world_pass(
         ? std::min<uint32_t>(static_cast<uint32_t>(translucent_keys_.size()), max_sections_)
         : 0u;
 
-    auto copy_buckets = [&](const std::vector<GpuQuad>& src_q, const FaceBuckets& b,
-                            GpuQuad* out_ptr, uint32_t& written, uint32_t cap, bool check_bucket_frustum) {
-        const bool bucket_vis[6] = {
-            eye.x > b.plane[0],  // +X
-            eye.y > b.plane[2],  // +Y
-            eye.z > b.plane[4],  // +Z
-            eye.x < b.plane[1],  // -X
-            eye.y < b.plane[3],  // -Y
-            eye.z < b.plane[5]   // -Z
-        };
+    auto copy_buckets_masked = [&](const std::vector<GpuQuad>& src_q, const FaceBuckets& b,
+                                   uint8_t vis_bmask, GpuQuad* out_ptr, uint32_t& written, uint32_t cap) {
         uint32_t run_first = 0u;
         uint32_t run_cnt = 0u;
         auto flush = [&]() {
@@ -869,8 +883,32 @@ RenderFrameMetrics WorldRenderer::begin_world_pass(
             run_cnt = 0u;
         };
         for (uint32_t bk = 0; bk < 6u; ++bk) {
+            if ((vis_bmask & static_cast<uint8_t>(1u << bk)) == 0u) continue;
             const uint32_t cnt = b.count[bk];
-            if (cnt == 0u || !bucket_vis[bk]) continue;
+            const uint32_t first = b.first[bk];
+            if (run_cnt > 0u && run_first + run_cnt == first) {
+                run_cnt += cnt;
+            } else {
+                flush();
+                run_first = first;
+                run_cnt = cnt;
+            }
+        }
+        flush();
+    };
+
+    auto compute_bucket_mask = [&](const FaceBuckets& b, bool check_bucket_frustum) -> uint8_t {
+        const bool bucket_vis[6] = {
+            eye.x > b.plane[0],  // +X
+            eye.y > b.plane[2],  // +Y
+            eye.z > b.plane[4],  // +Z
+            eye.x < b.plane[1],  // -X
+            eye.y < b.plane[3],  // -Y
+            eye.z < b.plane[5]   // -Z
+        };
+        uint8_t mask = 0u;
+        for (uint32_t bk = 0; bk < 6u; ++bk) {
+            if (b.count[bk] == 0u || !bucket_vis[bk]) continue;
             if (check_bucket_frustum) {
                 float bmin_x = b.min_x, bmin_y = b.min_y, bmin_z = b.min_z;
                 float bmax_x = b.max_x, bmax_y = b.max_y, bmax_z = b.max_z;
@@ -887,49 +925,125 @@ RenderFrameMetrics WorldRenderer::begin_world_pass(
                     continue;
                 }
             }
-            const uint32_t first = b.first[bk];
-            if (run_cnt > 0u && run_first + run_cnt == first) {
-                run_cnt += cnt;
-            } else {
-                flush();
-                run_first = first;
-                run_cnt = cnt;
-            }
+            mask |= static_cast<uint8_t>(1u << bk);
         }
-        flush();
+        return mask;
     };
 
     if ((op_vis > 0u || tr_vis > 0u) && frame_ptr_) {
-        gl::glBindVertexArray(vao_);
-        GpuQuad* dst = frame_ptr_ + static_cast<size_t>(slot) * kMaxFrameQuads;
-        uint32_t op_written = 0u;
-
         if (op_vis > 0u) {
-            for (uint32_t i = 0; i < op_vis && op_written < kMaxFrameQuads; ++i) {
-                const SortedSection ss = visible_sorted_[i];
+            uint64_t op_key = 0x9E3779B97F4A7C15ULL ^ world_mesh_gen_;
+            uint32_t expected_quads = 0u;
+            for (uint32_t i = 0; i < op_vis && expected_quads < kMaxFrameQuads; ++i) {
+                SortedSection& ss = visible_sorted_[i];
                 const SectionRecord& s = sections_[ss.sec_idx];
-                copy_buckets(s.op_quads, s.op_buckets, dst, op_written, kMaxFrameQuads, ss.straddle != 0u);
+                const uint8_t bmask = compute_bucket_mask(s.op_buckets, ss.straddle != 0u);
+                ss.vis_bmask = bmask;
+                if (bmask == 0u) continue;
+                uint32_t sec_q = 0u;
+                for (uint32_t bk = 0; bk < 6u; ++bk) {
+                    if ((bmask & static_cast<uint8_t>(1u << bk)) != 0u) {
+                        sec_q += s.op_buckets.count[bk];
+                    }
+                }
+                const uint64_t v = (static_cast<uint64_t>(ss.sec_idx) << 8u) | bmask;
+                op_key ^= v;
+                op_key *= 0xBF58476D1CE4E5B9ULL;
+                op_key ^= (op_key >> 31u);
+                expected_quads = std::min(expected_quads + sec_q, kMaxFrameQuads);
             }
-            if (op_written > 0u) {
-                gl::glUseProgram(program_);
+
+            uint32_t draw_slot = op_cache_slot_;
+            uint32_t draw_count = 0u;
+            if (expected_quads > 0u) {
+                const bool cache_hit =
+                    (op_cache_count_ == expected_quads &&
+                     op_cache_mesh_gen_ == world_mesh_gen_ &&
+                     op_cache_key_ == op_key &&
+                     op_cache_vis_count_ == op_vis);
+                if (cache_hit) {
+                    draw_slot = op_cache_slot_;
+                    draw_count = op_cache_count_;
+                    op_slot_last_frame_[draw_slot] = frame_index_;
+                } else {
+                    uint32_t next_slot = kOpVboSlots;
+                    for (uint32_t cand = 0; cand < kOpVboSlots; ++cand) {
+                        if (cand == op_cache_slot_ && op_cache_count_ > 0u) continue;
+                        if (op_slot_last_frame_[cand] == UINT32_MAX) {
+                            next_slot = cand;
+                            break;
+                        }
+                    }
+                    if (next_slot == kOpVboSlots) {
+                        uint32_t best_age = 0u;
+                        for (uint32_t cand = 0; cand < kOpVboSlots; ++cand) {
+                            if (cand == op_cache_slot_ && op_cache_count_ > 0u) continue;
+                            const uint32_t age = frame_index_ - op_slot_last_frame_[cand];
+                            if (next_slot == kOpVboSlots || age > best_age) {
+                                next_slot = cand;
+                                best_age = age;
+                            }
+                        }
+                    }
+                    if (op_slot_last_frame_[next_slot] != UINT32_MAX) {
+                        const uint32_t used_frame = op_slot_last_frame_[next_slot];
+                        for (uint32_t k = 0; k < kInFlight; ++k) {
+                            if (fences_[k] && fence_frame_[k] == used_frame) {
+                                gl::glClientWaitSync(fences_[k], GL_SYNC_FLUSH_COMMANDS_BIT, 1000000000ULL);
+                                gl::glDeleteSync(fences_[k]);
+                                fences_[k] = nullptr;
+                                fence_frame_[k] = UINT32_MAX;
+                            }
+                        }
+                    }
+
+                    GpuQuad* dst = frame_ptr_ + static_cast<size_t>(next_slot) * kMaxFrameQuads;
+                    uint32_t op_written = 0u;
+                    for (uint32_t i = 0; i < op_vis && op_written < kMaxFrameQuads; ++i) {
+                        const SortedSection ss = visible_sorted_[i];
+                        if (ss.vis_bmask == 0u) continue;
+                        const SectionRecord& s = sections_[ss.sec_idx];
+                        copy_buckets_masked(s.op_quads, s.op_buckets, ss.vis_bmask, dst, op_written, kMaxFrameQuads);
+                    }
+                    op_cache_slot_ = next_slot;
+                    op_cache_count_ = op_written;
+                    op_cache_key_ = op_key;
+                    op_cache_mesh_gen_ = world_mesh_gen_;
+                    op_cache_vis_count_ = op_vis;
+                    op_slot_last_frame_[next_slot] = frame_index_;
+                    draw_slot = next_slot;
+                    draw_count = op_written;
+                }
+            }
+
+            if (draw_count > 0u) {
+                if (!world_gl_bound_) {
+                    gl::glBindVertexArray(vao_);
+                    gl::glUseProgram(program_);
+                    world_gl_bound_ = true;
+                }
                 gl::glUniformMatrix4fv(u_view_proj_loc_, 1, GL_FALSE, view_proj.m);
                 gl::glDrawArraysInstancedBaseInstance(
                     GL_TRIANGLE_STRIP, 0, 4,
-                    static_cast<GLsizei>(op_written),
-                    slot * kMaxFrameQuads);
+                    static_cast<GLsizei>(draw_count),
+                    draw_slot * kMaxFrameQuads);
                 ++out.draw_calls;
             }
         }
 
-        if (tr_vis > 0u && op_written < kMaxFrameQuads) {
-            const uint32_t tr_cap = kMaxFrameQuads - op_written;
-            GpuQuad* tdst = dst + op_written;
+        if (tr_vis > 0u) {
+            GpuQuad* tdst = frame_ptr_ + static_cast<size_t>(kTransBaseQuad + slot * kMaxTransQuads);
             uint32_t tr_written = 0u;
-            for (uint32_t i = 0; i < tr_vis && tr_written < tr_cap; ++i) {
+            for (uint32_t i = 0; i < tr_vis && tr_written < kMaxTransQuads; ++i) {
                 const SectionRecord& s = sections_[static_cast<uint32_t>(translucent_keys_[i] & 0xFFFFFFFFu)];
-                copy_buckets(s.tr_quads, s.tr_buckets, tdst, tr_written, tr_cap, false);
+                const uint8_t bmask = compute_bucket_mask(s.tr_buckets, false);
+                if (bmask == 0u) continue;
+                copy_buckets_masked(s.tr_quads, s.tr_buckets, bmask, tdst, tr_written, kMaxTransQuads);
             }
             if (tr_written > 0u) {
+                if (!world_gl_bound_) {
+                    gl::glBindVertexArray(vao_);
+                }
                 gl::glEnable(GL_BLEND);
                 gl::glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
                 gl::glDepthMask(GL_FALSE);
@@ -938,10 +1052,11 @@ RenderFrameMetrics WorldRenderer::begin_world_pass(
                 gl::glDrawArraysInstancedBaseInstance(
                     GL_TRIANGLE_STRIP, 0, 4,
                     static_cast<GLsizei>(tr_written),
-                    slot * kMaxFrameQuads + op_written);
+                    kTransBaseQuad + slot * kMaxTransQuads);
                 ++out.draw_calls;
                 gl::glDepthMask(GL_TRUE);
                 gl::glDisable(GL_BLEND);
+                world_gl_bound_ = false;
             }
         }
     }
@@ -965,6 +1080,7 @@ bool WorldRenderer::end_world_pass(RenderFrameMetrics& metrics, uint64_t t_start
         gl::glDrawArraysInstanced(GL_TRIANGLES, 0, 3, 1);
         const GLenum color_att = GL_COLOR_ATTACHMENT0;
         gl::glInvalidateNamedFramebufferData(fbo_, 1, &color_att);
+        world_gl_bound_ = false;
         if (keep_2d_state) {
             left_2d_state = true;
         } else {
@@ -991,6 +1107,7 @@ void WorldRenderer::mark_frame_complete() {
         gl::glDeleteSync(fences_[slot]);
     }
     fences_[slot] = gl::glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+    fence_frame_[slot] = frame_index_;
     ++frame_index_;
 }
 

@@ -70,11 +70,32 @@ if(SLIPPERSTEVE_BUILD_CLIENT)
         set(PROTO_SRCS "${PROTO_SRCS}" PARENT_SCOPE)
     endfunction()
 
+    function(add_local_wayland_protocol NAME XML_ABS)
+        set(HDR "${PROTO_DIR}/${NAME}-client-protocol.h")
+        set(SRC "${PROTO_DIR}/${NAME}-protocol.c")
+        add_custom_command(
+            OUTPUT "${HDR}"
+            COMMAND "${WAYLAND_SCANNER}" client-header "${XML_ABS}" "${HDR}"
+            DEPENDS "${XML_ABS}"
+            COMMENT "Generating ${NAME} client header"
+        )
+        add_custom_command(
+            OUTPUT "${SRC}"
+            COMMAND "${WAYLAND_SCANNER}" private-code "${XML_ABS}" "${SRC}"
+            DEPENDS "${XML_ABS}"
+            COMMENT "Generating ${NAME} protocol code"
+        )
+        list(APPEND PROTO_SRCS "${SRC}" "${HDR}")
+        set(PROTO_SRCS "${PROTO_SRCS}" PARENT_SCOPE)
+    endfunction()
+
     set(PROTO_SRCS "")
     add_wayland_protocol("xdg-shell" "stable/xdg-shell/xdg-shell.xml")
     add_wayland_protocol("relative-pointer-unstable-v1" "unstable/relative-pointer/relative-pointer-unstable-v1.xml")
     add_wayland_protocol("pointer-constraints-unstable-v1" "unstable/pointer-constraints/pointer-constraints-unstable-v1.xml")
     add_wayland_protocol("tearing-control-v1" "staging/tearing-control/tearing-control-v1.xml")
+    add_wayland_protocol("viewporter" "stable/viewporter/viewporter.xml")
+    add_local_wayland_protocol("wlr-output-management-unstable-v1" "${CMAKE_CURRENT_SOURCE_DIR}/protocols/wlr-output-management-unstable-v1.xml")
 
     add_executable(slippersteve
         src/main.cpp

@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <string_view>
+#include <vector>
 
 namespace ss {
 
@@ -34,6 +35,7 @@ public:
     void push_hitmarker(uint32_t win_w, uint32_t win_h, uint32_t rgba = 0xFF33EEFFu);
     void push_cursor(float x, float y);
     void end_and_draw(uint32_t win_w, uint32_t win_h, bool already_2d_state = false);
+    uint32_t last_quad_count() const { return last_quad_count_; }
 
 private:
     struct GlyphUV {
@@ -41,19 +43,21 @@ private:
         uint32_t uv1;
     };
 
-    static constexpr uint32_t kInFlight = 3;
+    static constexpr uint32_t kHudSlots = 4;
     static constexpr uint32_t kMaxQuads = 8192;
 
     uint32_t program_ = 0;
     int32_t u_screen_loc_ = -1;
     uint32_t vao_ = 0;
     uint32_t atlas_tex_ = 0;
-    uint32_t corner_vbo_ = 0;
     uint32_t ring_vbo_ = 0;
     HudQuad* ring_ptr_ = nullptr;
-    HudQuad* write_ptr_ = nullptr;
-    uint32_t active_slot_ = 0;
-    uint32_t quad_count_ = 0;
+    std::vector<HudQuad> staging_;
+    std::vector<HudQuad> last_uploaded_;
+    uint32_t cached_slot_ = 0;
+    uint32_t cached_count_ = 0;
+    uint64_t cached_hash_ = 0;
+    uint32_t last_quad_count_ = 0;
     uint32_t last_win_w_ = 0;
     uint32_t last_win_h_ = 0;
 

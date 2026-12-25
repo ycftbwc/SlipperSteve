@@ -13,13 +13,17 @@
 #include "pointer-constraints-unstable-v1-client-protocol.h"
 #include "relative-pointer-unstable-v1-client-protocol.h"
 #include "tearing-control-v1-client-protocol.h"
+#include "viewporter-client-protocol.h"
+#include "wlr-output-management-unstable-v1-client-protocol.h"
 #include "xdg-shell-client-protocol.h"
 
 #include <algorithm>
 #include <climits>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 
 namespace ss {
 
@@ -130,6 +134,147 @@ void ptr_unlocked(void* data, zwp_locked_pointer_v1*) {
 }
 const zwp_locked_pointer_v1_listener kLockedPtrListener = {ptr_locked, ptr_unlocked};
 
+void out_geometry(void*, wl_output*, int32_t, int32_t, int32_t, int32_t, int32_t,
+                  const char*, const char*, int32_t) {}
+void out_mode(void* data, wl_output*, uint32_t flags, int32_t w, int32_t h, int32_t refresh) {
+    static_cast<WaylandWindow*>(data)->handle_output_mode(flags, w, h, refresh);
+}
+void out_done(void*, wl_output*) {}
+void out_scale(void*, wl_output*, int32_t) {}
+void out_name(void*, wl_output*, const char*) {}
+void out_desc(void*, wl_output*, const char*) {}
+const wl_output_listener kOutputListener = {
+    out_geometry, out_mode, out_done, out_scale, out_name, out_desc};
+
+void wlr_mode_size(void* data, zwlr_output_mode_v1*, int32_t w, int32_t h) {
+    auto* m = static_cast<WaylandWindow::WlrMode*>(data);
+    m->width = w;
+    m->height = h;
+}
+void wlr_mode_refresh(void* data, zwlr_output_mode_v1*, int32_t refresh) {
+    static_cast<WaylandWindow::WlrMode*>(data)->refresh_mhz = refresh;
+}
+void wlr_mode_preferred(void* data, zwlr_output_mode_v1*) {
+    static_cast<WaylandWindow::WlrMode*>(data)->preferred = true;
+}
+void wlr_mode_finished(void* data, zwlr_output_mode_v1*) {
+    static_cast<WaylandWindow::WlrMode*>(data)->finished = true;
+}
+const zwlr_output_mode_v1_listener kWlrModeListener = {
+    wlr_mode_size, wlr_mode_refresh, wlr_mode_preferred, wlr_mode_finished};
+
+void wlr_head_name(void* data, zwlr_output_head_v1*, const char* name) {
+    if (name) static_cast<WaylandWindow::WlrHead*>(data)->name = name;
+}
+void wlr_head_desc(void* data, zwlr_output_head_v1*, const char* desc) {
+    if (desc) static_cast<WaylandWindow::WlrHead*>(data)->description = desc;
+}
+void wlr_head_phys(void*, zwlr_output_head_v1*, int32_t, int32_t) {}
+void wlr_head_mode(void* data, zwlr_output_head_v1*, zwlr_output_mode_v1* mode) {
+    auto* h = static_cast<WaylandWindow::WlrHead*>(data);
+    auto* m = new WaylandWindow::WlrMode{};
+    m->proxy = mode;
+    h->modes.push_back(m);
+    zwlr_output_mode_v1_add_listener(mode, &kWlrModeListener, m);
+}
+void wlr_head_enabled(void* data, zwlr_output_head_v1*, int32_t enabled) {
+    static_cast<WaylandWindow::WlrHead*>(data)->enabled = (enabled != 0);
+}
+void wlr_head_current_mode(void* data, zwlr_output_head_v1*, zwlr_output_mode_v1* mode) {
+    static_cast<WaylandWindow::WlrHead*>(data)->current_mode = mode;
+}
+void wlr_head_position(void* data, zwlr_output_head_v1*, int32_t x, int32_t y) {
+    auto* h = static_cast<WaylandWindow::WlrHead*>(data);
+    h->has_pos = true;
+    h->pos_x = x;
+    h->pos_y = y;
+}
+void wlr_head_transform(void* data, zwlr_output_head_v1*, int32_t transform) {
+    auto* h = static_cast<WaylandWindow::WlrHead*>(data);
+    h->has_transform = true;
+    h->transform = transform;
+}
+void wlr_head_scale(void* data, zwlr_output_head_v1*, wl_fixed_t scale) {
+    auto* h = static_cast<WaylandWindow::WlrHead*>(data);
+    h->has_scale = true;
+    h->scale_fixed = static_cast<int32_t>(scale);
+}
+void wlr_head_finished(void* data, zwlr_output_head_v1*) {
+    static_cast<WaylandWindow::WlrHead*>(data)->finished = true;
+}
+void wlr_head_make(void*, zwlr_output_head_v1*, const char*) {}
+void wlr_head_model(void*, zwlr_output_head_v1*, const char*) {}
+void wlr_head_serial(void*, zwlr_output_head_v1*, const char*) {}
+void wlr_head_adaptive_sync(void* data, zwlr_output_head_v1*, uint32_t state) {
+    auto* h = static_cast<WaylandWindow::WlrHead*>(data);
+    h->has_adaptive_sync = true;
+    h->adaptive_sync = state;
+}
+const zwlr_output_head_v1_listener kWlrHeadListener = {
+    wlr_head_name, wlr_head_desc, wlr_head_phys, wlr_head_mode,
+    wlr_head_enabled, wlr_head_current_mode, wlr_head_position, wlr_head_transform,
+    wlr_head_scale, wlr_head_finished, wlr_head_make, wlr_head_model,
+    wlr_head_serial, wlr_head_adaptive_sync};
+
+void wlr_mgr_head(void* data, zwlr_output_manager_v1*, zwlr_output_head_v1* head) {
+    static_cast<WaylandWindow*>(data)->handle_wlr_head(head);
+}
+void wlr_mgr_done(void* data, zwlr_output_manager_v1*, uint32_t serial) {
+    static_cast<WaylandWindow*>(data)->handle_wlr_done(serial);
+}
+void wlr_mgr_finished(void* data, zwlr_output_manager_v1*) {
+    static_cast<WaylandWindow*>(data)->handle_wlr_manager_finished();
+}
+const zwlr_output_manager_v1_listener kWlrMgrListener = {
+    wlr_mgr_head, wlr_mgr_done, wlr_mgr_finished};
+
+struct WlrCfgWaitState {
+    int status = 0;  // 0=pending, 1=succeeded, 2=failed, 3=cancelled
+};
+void wlr_cfg_succeeded(void* data, zwlr_output_configuration_v1*) {
+    static_cast<WlrCfgWaitState*>(data)->status = 1;
+}
+void wlr_cfg_failed(void* data, zwlr_output_configuration_v1*) {
+    static_cast<WlrCfgWaitState*>(data)->status = 2;
+}
+void wlr_cfg_cancelled(void* data, zwlr_output_configuration_v1*) {
+    static_cast<WlrCfgWaitState*>(data)->status = 3;
+}
+const zwlr_output_configuration_v1_listener kWlrCfgListener = {
+    wlr_cfg_succeeded, wlr_cfg_failed, wlr_cfg_cancelled};
+
+uint64_t monotonic_ms() {
+    struct timespec ts{};
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return static_cast<uint64_t>(ts.tv_sec) * 1000ULL + static_cast<uint64_t>(ts.tv_nsec) / 1000000ULL;
+}
+
+int wait_wlr_cfg_result(wl_display* dpy, WlrCfgWaitState& st, uint64_t timeout_ms) {
+    const uint64_t deadline = monotonic_ms() + timeout_ms;
+    wl_display_flush(dpy);
+    wl_display_dispatch_pending(dpy);
+    while (st.status == 0) {
+        const uint64_t now = monotonic_ms();
+        if (now >= deadline) break;
+        const int rem = static_cast<int>(deadline - now);
+        while (wl_display_prepare_read(dpy) != 0) {
+            wl_display_dispatch_pending(dpy);
+            if (st.status != 0) return st.status;
+        }
+        struct pollfd pfd{};
+        pfd.fd = wl_display_get_fd(dpy);
+        pfd.events = POLLIN;
+        if (poll(&pfd, 1, rem) > 0 && (pfd.revents & POLLIN)) {
+            if (wl_display_read_events(dpy) < 0) break;
+            wl_display_dispatch_pending(dpy);
+        } else {
+            wl_display_cancel_read(dpy);
+            break;
+        }
+    }
+    return st.status;
+}
+
 bool has_extension(const char* ext_list, const char* target) {
     if (!ext_list || !target) return false;
     const size_t tlen = std::strlen(target);
@@ -170,7 +315,88 @@ void WaylandWindow::handle_registry_global(wl_registry* reg, uint32_t name, cons
     } else if (std::strcmp(iface, wp_tearing_control_manager_v1_interface.name) == 0) {
         tearing_mgr_ = static_cast<wp_tearing_control_manager_v1*>(
             wl_registry_bind(reg, name, &wp_tearing_control_manager_v1_interface, 1u));
+    } else if (std::strcmp(iface, wp_viewporter_interface.name) == 0) {
+        viewporter_ = static_cast<wp_viewporter*>(
+            wl_registry_bind(reg, name, &wp_viewporter_interface, 1u));
+    } else if (std::strcmp(iface, wl_output_interface.name) == 0 && !output_) {
+        output_ = static_cast<wl_output*>(
+            wl_registry_bind(reg, name, &wl_output_interface, std::min(ver, 4u)));
+        wl_output_add_listener(output_, &kOutputListener, this);
+    } else if (want_output_mgr_ && !output_mgr_ &&
+               std::strcmp(iface, zwlr_output_manager_v1_interface.name) == 0) {
+        output_mgr_ver_ = std::min(ver, 4u);
+        output_mgr_ = static_cast<zwlr_output_manager_v1*>(
+            wl_registry_bind(reg, name, &zwlr_output_manager_v1_interface, output_mgr_ver_));
+        zwlr_output_manager_v1_add_listener(output_mgr_, &kWlrMgrListener, this);
     }
+}
+
+void WaylandWindow::handle_output_mode(uint32_t flags, int32_t, int32_t, int32_t refresh_mhz) {
+    if ((flags & WL_OUTPUT_MODE_CURRENT) != 0u && refresh_mhz > 0) {
+        refresh_mhz_ = refresh_mhz;
+    }
+}
+
+void WaylandWindow::handle_wlr_head(zwlr_output_head_v1* head) {
+    auto* h = new WlrHead{};
+    h->owner = this;
+    h->proxy = head;
+    wlr_heads_.push_back(h);
+    zwlr_output_head_v1_add_listener(head, &kWlrHeadListener, h);
+}
+
+void WaylandWindow::handle_wlr_done(uint32_t serial) {
+    output_mgr_serial_ = serial;
+    output_mgr_done_ = true;
+}
+
+void WaylandWindow::handle_wlr_manager_finished() {
+    output_mgr_ = nullptr;
+}
+
+void WaylandWindow::update_scaled_dimensions(uint32_t log_w, uint32_t log_h) {
+    logical_width_ = std::max(1u, log_w);
+    logical_height_ = std::max(1u, log_h);
+    if (viewport_scaling_active_) {
+        fb_width_ = std::max(1u, static_cast<uint32_t>(std::lround(static_cast<double>(logical_width_) * static_cast<double>(render_scale_))));
+        fb_height_ = std::max(1u, static_cast<uint32_t>(std::lround(static_cast<double>(logical_height_) * static_cast<double>(render_scale_))));
+        if (viewport_) {
+            wp_viewport_set_destination(viewport_, static_cast<int32_t>(logical_width_), static_cast<int32_t>(logical_height_));
+        }
+    } else {
+        fb_width_ = logical_width_;
+        fb_height_ = logical_height_;
+    }
+}
+
+void WaylandWindow::scale_cursor_to_fb(double sx, double sy) {
+    if (viewport_scaling_active_) {
+        const double fx = static_cast<double>(fb_width_) / static_cast<double>(std::max(1u, logical_width_));
+        const double fy = static_cast<double>(fb_height_) / static_cast<double>(std::max(1u, logical_height_));
+        cursor_x_ = static_cast<float>(sx * fx);
+        cursor_y_ = static_cast<float>(sy * fy);
+    } else {
+        cursor_x_ = static_cast<float>(sx);
+        cursor_y_ = static_cast<float>(sy);
+    }
+}
+
+void WaylandWindow::cleanup_wlr_heads() {
+    for (WlrHead* h : wlr_heads_) {
+        for (WlrMode* m : h->modes) {
+            if (m->proxy) {
+                if (output_mgr_ver_ >= 3u) zwlr_output_mode_v1_release(m->proxy);
+                else zwlr_output_mode_v1_destroy(m->proxy);
+            }
+            delete m;
+        }
+        if (h->proxy) {
+            if (output_mgr_ver_ >= 3u) zwlr_output_head_v1_release(h->proxy);
+            else zwlr_output_head_v1_destroy(h->proxy);
+        }
+        delete h;
+    }
+    wlr_heads_.clear();
 }
 
 void WaylandWindow::handle_seat_capabilities(uint32_t caps) {
@@ -216,9 +442,10 @@ void WaylandWindow::handle_xdg_surface_configure(uint32_t) {
     if (pending_width_ > 0 && pending_height_ > 0) {
         const uint32_t nw = static_cast<uint32_t>(pending_width_);
         const uint32_t nh = static_cast<uint32_t>(pending_height_);
-        if (nw != fb_width_ || nh != fb_height_) {
-            fb_width_ = nw;
-            fb_height_ = nh;
+        const uint32_t old_fb_w = fb_width_;
+        const uint32_t old_fb_h = fb_height_;
+        update_scaled_dimensions(nw, nh);
+        if (fb_width_ != old_fb_w || fb_height_ != old_fb_h) {
             if (egl_window_) {
                 wl_egl_window_resize(egl_window_, static_cast<int>(fb_width_), static_cast<int>(fb_height_), 0, 0);
             }
@@ -318,8 +545,7 @@ bool WaylandWindow::is_mouse_button_down(uint32_t button) const {
 void WaylandWindow::handle_pointer_enter(uint32_t serial, double sx, double sy) {
     last_pointer_serial_ = serial;
     pointer_inside_ = true;
-    cursor_x_ = static_cast<float>(sx);
-    cursor_y_ = static_cast<float>(sy);
+    scale_cursor_to_fb(sx, sy);
     if (pointer_) {
         wl_pointer_set_cursor(pointer_, serial, nullptr, 0, 0);
     }
@@ -334,8 +560,7 @@ void WaylandWindow::handle_pointer_leave() {
 }
 
 void WaylandWindow::handle_pointer_motion(double sx, double sy) {
-    cursor_x_ = static_cast<float>(sx);
-    cursor_y_ = static_cast<float>(sy);
+    scale_cursor_to_fb(sx, sy);
 }
 
 void WaylandWindow::handle_pointer_button(uint32_t serial, uint32_t button, uint32_t state) {
@@ -416,8 +641,8 @@ void WaylandWindow::unlock_pointer() {
     if (locked_ptr_) {
         zwp_locked_pointer_v1_set_cursor_position_hint(
             locked_ptr_,
-            wl_fixed_from_double(static_cast<double>(cursor_x_)),
-            wl_fixed_from_double(static_cast<double>(cursor_y_)));
+            wl_fixed_from_double(static_cast<double>(logical_width_) * 0.5),
+            wl_fixed_from_double(static_cast<double>(logical_height_) * 0.5));
         zwp_locked_pointer_v1_destroy(locked_ptr_);
         locked_ptr_ = nullptr;
     }
@@ -432,13 +657,250 @@ void WaylandWindow::request_auto_lock() {
     }
 }
 
+bool WaylandWindow::list_output_modes() {
+    WaylandWindow tmp;
+    tmp.want_output_mgr_ = true;
+    tmp.display_ = wl_display_connect(nullptr);
+    if (!tmp.display_) {
+        std::fprintf(stderr, "wl_display_connect failed\n");
+        return false;
+    }
+    tmp.registry_ = wl_display_get_registry(tmp.display_);
+    wl_registry_add_listener(tmp.registry_, &kRegistryListener, &tmp);
+    wl_display_roundtrip(tmp.display_);
+    wl_display_roundtrip(tmp.display_);
+    if (!tmp.output_mgr_) {
+        std::fprintf(stderr, "Compositor does not expose zwlr_output_manager_v1\n");
+        tmp.destroy();
+        return false;
+    }
+    for (const WlrHead* h : tmp.wlr_heads_) {
+        if (h->finished) continue;
+        std::printf("%s%s%s (%s):\n",
+                    h->name.c_str(),
+                    h->description.empty() ? "" : " - ",
+                    h->description.c_str(),
+                    h->enabled ? "enabled" : "disabled");
+        for (const WlrMode* m : h->modes) {
+            if (m->finished) continue;
+            const bool cur = (m->proxy == h->current_mode);
+            std::printf("  %dx%d@%.2fHz%s%s\n",
+                        m->width, m->height,
+                        static_cast<double>(m->refresh_mhz) / 1000.0,
+                        m->preferred ? " (preferred)" : "",
+                        cur ? " (current)" : "");
+        }
+    }
+    tmp.destroy();
+    return true;
+}
+
+bool WaylandWindow::apply_requested_output_mode(const OutputModeSpec& spec) {
+    if (!output_mgr_ || !output_mgr_done_) {
+        std::fprintf(stderr, "[output-mode] compositor does not advertise zwlr_output_manager_v1\n");
+        return false;
+    }
+
+    WlrHead* target_head = nullptr;
+    for (WlrHead* h : wlr_heads_) {
+        if (!h->finished && h->enabled) {
+            target_head = h;
+            break;
+        }
+    }
+    if (!target_head) {
+        std::fprintf(stderr, "[output-mode] no enabled output head found\n");
+        return false;
+    }
+
+    WlrMode* best_mode = nullptr;
+    int64_t best_metric = 0;
+    for (WlrMode* m : target_head->modes) {
+        if (m->finished) continue;
+        if (static_cast<uint32_t>(m->width) != spec.width ||
+            static_cast<uint32_t>(m->height) != spec.height) {
+            continue;
+        }
+        if (spec.refresh_mhz > 0) {
+            const int64_t diff = std::llabs(static_cast<int64_t>(m->refresh_mhz) - static_cast<int64_t>(spec.refresh_mhz));
+            if (!best_mode || diff < best_metric) {
+                best_mode = m;
+                best_metric = diff;
+            }
+        } else {
+            if (!best_mode || m->refresh_mhz > best_metric) {
+                best_mode = m;
+                best_metric = m->refresh_mhz;
+            }
+        }
+    }
+    if (!best_mode) {
+        std::fprintf(stderr, "[output-mode] %ux%u not available on %s; available modes:\n",
+                     spec.width, spec.height, target_head->name.c_str());
+        for (const WlrMode* m : target_head->modes) {
+            if (!m->finished) {
+                std::fprintf(stderr, "  %dx%d@%.2fHz\n",
+                             m->width, m->height, static_cast<double>(m->refresh_mhz) / 1000.0);
+            }
+        }
+        return false;
+    }
+
+    // Save exact original head configuration before switching
+    orig_head_name_ = target_head->name;
+    orig_mode_ = target_head->current_mode;
+    orig_mode_w_ = 0;
+    orig_mode_h_ = 0;
+    orig_mode_refresh_ = 0;
+    for (const WlrMode* m : target_head->modes) {
+        if (m->proxy == orig_mode_) {
+            orig_mode_w_ = m->width;
+            orig_mode_h_ = m->height;
+            orig_mode_refresh_ = m->refresh_mhz;
+            break;
+        }
+    }
+    orig_has_pos_ = target_head->has_pos;
+    orig_pos_x_ = target_head->pos_x;
+    orig_pos_y_ = target_head->pos_y;
+    orig_has_transform_ = target_head->has_transform;
+    orig_transform_ = target_head->transform;
+    orig_has_scale_ = target_head->has_scale;
+    orig_scale_fixed_ = target_head->scale_fixed;
+    orig_has_adaptive_sync_ = target_head->has_adaptive_sync;
+    orig_adaptive_sync_ = target_head->adaptive_sync;
+
+    if (orig_mode_ == best_mode->proxy) {
+        logical_width_ = static_cast<uint32_t>(best_mode->width);
+        logical_height_ = static_cast<uint32_t>(best_mode->height);
+        refresh_mhz_ = best_mode->refresh_mhz;
+        return true;
+    }
+
+    WlrCfgWaitState wait_st{};
+    zwlr_output_configuration_v1* cfg_obj =
+        zwlr_output_manager_v1_create_configuration(output_mgr_, output_mgr_serial_);
+    if (!cfg_obj) return false;
+    zwlr_output_configuration_v1_add_listener(cfg_obj, &kWlrCfgListener, &wait_st);
+
+    for (WlrHead* h : wlr_heads_) {
+        if (h->finished) continue;
+        if (h->enabled) {
+            zwlr_output_configuration_head_v1* ch =
+                zwlr_output_configuration_v1_enable_head(cfg_obj, h->proxy);
+            if (h == target_head) {
+                zwlr_output_configuration_head_v1_set_mode(ch, best_mode->proxy);
+            } else if (h->current_mode) {
+                zwlr_output_configuration_head_v1_set_mode(ch, h->current_mode);
+            }
+            if (h->has_pos) zwlr_output_configuration_head_v1_set_position(ch, h->pos_x, h->pos_y);
+            if (h->has_transform) zwlr_output_configuration_head_v1_set_transform(ch, h->transform);
+            if (h->has_scale) zwlr_output_configuration_head_v1_set_scale(ch, static_cast<wl_fixed_t>(h->scale_fixed));
+            if (h->has_adaptive_sync && output_mgr_ver_ >= 4u) {
+                zwlr_output_configuration_head_v1_set_adaptive_sync(ch, h->adaptive_sync);
+            }
+        } else {
+            zwlr_output_configuration_v1_disable_head(cfg_obj, h->proxy);
+        }
+    }
+
+    zwlr_output_configuration_v1_apply(cfg_obj);
+    const int res = wait_wlr_cfg_result(display_, wait_st, 1500ULL);
+    zwlr_output_configuration_v1_destroy(cfg_obj);
+    if (res != 1) {
+        std::fprintf(stderr, "[output-mode] failed to switch %s to %dx%d@%.2fHz (status=%d)\n",
+                     target_head->name.c_str(), best_mode->width, best_mode->height,
+                     static_cast<double>(best_mode->refresh_mhz) / 1000.0, res);
+        return false;
+    }
+
+    output_mode_switched_ = true;
+    logical_width_ = static_cast<uint32_t>(best_mode->width);
+    logical_height_ = static_cast<uint32_t>(best_mode->height);
+    refresh_mhz_ = best_mode->refresh_mhz;
+    wl_display_roundtrip(display_);
+    return true;
+}
+
+void WaylandWindow::restore_output_mode() {
+    if (!output_mode_switched_ || !output_mgr_ || !display_) return;
+    output_mode_switched_ = false;
+
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        wl_display_roundtrip(display_);
+        WlrHead* target_head = nullptr;
+        for (WlrHead* h : wlr_heads_) {
+            if (!h->finished && h->name == orig_head_name_) {
+                target_head = h;
+                break;
+            }
+        }
+        if (!target_head) return;
+
+        bool orig_mode_alive = false;
+        for (const WlrMode* m : target_head->modes) {
+            if (m->proxy == orig_mode_ && !m->finished) {
+                orig_mode_alive = true;
+                break;
+            }
+        }
+
+        WlrCfgWaitState wait_st{};
+        zwlr_output_configuration_v1* cfg_obj =
+            zwlr_output_manager_v1_create_configuration(output_mgr_, output_mgr_serial_);
+        if (!cfg_obj) return;
+        zwlr_output_configuration_v1_add_listener(cfg_obj, &kWlrCfgListener, &wait_st);
+
+        for (WlrHead* h : wlr_heads_) {
+            if (h->finished) continue;
+            if (h == target_head || h->enabled) {
+                zwlr_output_configuration_head_v1* ch =
+                    zwlr_output_configuration_v1_enable_head(cfg_obj, h->proxy);
+                if (h == target_head) {
+                    if (orig_mode_alive) {
+                        zwlr_output_configuration_head_v1_set_mode(ch, orig_mode_);
+                    } else if (orig_mode_w_ > 0 && orig_mode_h_ > 0) {
+                        zwlr_output_configuration_head_v1_set_custom_mode(
+                            ch, orig_mode_w_, orig_mode_h_, orig_mode_refresh_);
+                    }
+                    if (orig_has_pos_) zwlr_output_configuration_head_v1_set_position(ch, orig_pos_x_, orig_pos_y_);
+                    if (orig_has_transform_) zwlr_output_configuration_head_v1_set_transform(ch, orig_transform_);
+                    if (orig_has_scale_) zwlr_output_configuration_head_v1_set_scale(ch, static_cast<wl_fixed_t>(orig_scale_fixed_));
+                    if (orig_has_adaptive_sync_ && output_mgr_ver_ >= 4u) {
+                        zwlr_output_configuration_head_v1_set_adaptive_sync(ch, orig_adaptive_sync_);
+                    }
+                } else {
+                    if (h->current_mode) zwlr_output_configuration_head_v1_set_mode(ch, h->current_mode);
+                    if (h->has_pos) zwlr_output_configuration_head_v1_set_position(ch, h->pos_x, h->pos_y);
+                    if (h->has_transform) zwlr_output_configuration_head_v1_set_transform(ch, h->transform);
+                    if (h->has_scale) zwlr_output_configuration_head_v1_set_scale(ch, static_cast<wl_fixed_t>(h->scale_fixed));
+                    if (h->has_adaptive_sync && output_mgr_ver_ >= 4u) {
+                        zwlr_output_configuration_head_v1_set_adaptive_sync(ch, h->adaptive_sync);
+                    }
+                }
+            } else {
+                zwlr_output_configuration_v1_disable_head(cfg_obj, h->proxy);
+            }
+        }
+
+        zwlr_output_configuration_v1_apply(cfg_obj);
+        const int res = wait_wlr_cfg_result(display_, wait_st, 1500ULL);
+        zwlr_output_configuration_v1_destroy(cfg_obj);
+        if (res == 1 || res == 2) break;
+    }
+}
+
 bool WaylandWindow::create(const Config& cfg) {
     if (cfg.disable_glthread) {
         setenv("mesa_glthread", "false", 1);
     }
 
+    render_scale_ = cfg.render_scale;
+    logical_width_ = cfg.width;
+    logical_height_ = cfg.height;
     fb_width_ = cfg.width;
     fb_height_ = cfg.height;
+    want_output_mgr_ = cfg.output_mode.requested;
     cursor_x_ = static_cast<float>(fb_width_) * 0.5f;
     cursor_y_ = static_cast<float>(fb_height_) * 0.5f;
     interactive_lock_enabled_ = !(cfg.benchmark && cfg.connect_host.empty() && !cfg.start_menu);
@@ -466,6 +928,10 @@ bool WaylandWindow::create(const Config& cfg) {
     if (!compositor_ || !xdg_wm_base_) {
         std::fprintf(stderr, "Wayland missing compositor or xdg_wm_base\n");
         return false;
+    }
+
+    if (cfg.output_mode.requested && !cfg.output_mode.list_only) {
+        apply_requested_output_mode(cfg.output_mode);
     }
 
     surface_ = wl_compositor_create_surface(compositor_);
@@ -502,6 +968,18 @@ bool WaylandWindow::create(const Config& cfg) {
             return false;
         }
     }
+
+    if (viewporter_ && render_scale_ < 0.999f) {
+        viewport_ = wp_viewporter_get_viewport(viewporter_, surface_);
+        if (viewport_) {
+            viewport_scaling_active_ = true;
+            update_scaled_dimensions(logical_width_, logical_height_);
+        }
+    } else {
+        update_scaled_dimensions(logical_width_, logical_height_);
+    }
+    cursor_x_ = static_cast<float>(fb_width_) * 0.5f;
+    cursor_y_ = static_cast<float>(fb_height_) * 0.5f;
 
     egl_window_ = wl_egl_window_create(surface_, static_cast<int>(fb_width_), static_cast<int>(fb_height_));
     if (!egl_window_) {
@@ -679,6 +1157,10 @@ void WaylandWindow::swap_buffers() {
 void WaylandWindow::destroy() {
     unlock_pointer();
 
+    if (output_mode_switched_) {
+        restore_output_mode();
+    }
+
     if (egl_display_ && egl_display_ != EGL_NO_DISPLAY) {
         eglMakeCurrent(egl_display_, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
         if (egl_surface_) {
@@ -696,6 +1178,14 @@ void WaylandWindow::destroy() {
     if (egl_window_) {
         wl_egl_window_destroy(egl_window_);
         egl_window_ = nullptr;
+    }
+    if (viewport_) {
+        wp_viewport_destroy(viewport_);
+        viewport_ = nullptr;
+    }
+    if (viewporter_) {
+        wp_viewporter_destroy(viewporter_);
+        viewporter_ = nullptr;
     }
     if (tearing_control_) {
         wp_tearing_control_v1_destroy(tearing_control_);
@@ -736,6 +1226,16 @@ void WaylandWindow::destroy() {
     if (rel_ptr_mgr_) {
         zwp_relative_pointer_manager_v1_destroy(rel_ptr_mgr_);
         rel_ptr_mgr_ = nullptr;
+    }
+    cleanup_wlr_heads();
+    if (output_mgr_) {
+        zwlr_output_manager_v1_stop(output_mgr_);
+        zwlr_output_manager_v1_destroy(output_mgr_);
+        output_mgr_ = nullptr;
+    }
+    if (output_) {
+        wl_output_destroy(output_);
+        output_ = nullptr;
     }
     if (seat_) {
         wl_seat_destroy(seat_);
