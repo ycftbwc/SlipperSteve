@@ -2386,7 +2386,9 @@ void test_sky_tiles() {
 void test_vblank_pacer() {
     constexpr int64_t kPeriod = 12'997'000;       // what the output reports
     constexpr int64_t kRealPeriod = 13'040'000;   // what it does (LG W1943 over HDMI)
-    auto simulate = [&](int64_t cost, int64_t stall_every, double& mean_ms, int& late) {
+    auto simulate = [&](int64_t cost, int64_t stall_every, double& mean_ms, int& late,
+                        std::initializer_list<int64_t> probe_delays = {}, int warm = 1000) {
+        size_t probes = 0;
         ss::VblankPacer p(kPeriod);
         SS_CHECK(!p.locked());
         const int64_t t0 = 5'000'000'000;
@@ -2395,7 +2397,7 @@ void test_vblank_pacer() {
         int64_t busy_until = 0;
         double sum = 0.0;
         late = 0;
-        constexpr int kFrames = 6000, kWarm = 1000;
+        constexpr int kFrames = 6000;
         for (int i = 0; i < kFrames; ++i) {
             const int64_t submit = now;
             const int64_t latch = (busy_until > submit) ? busy_until + 60'000 : submit + 200'000;
@@ -2419,6 +2421,9 @@ void test_vblank_pacer() {
                     p.on_latch(now);
                     if (p.wants_probe(now)) {
                         probe_cb = shown + 80'000 + (i * 104729) % 200'000;
+                        if (probes < probe_delays.size()) probe_cb += probe_delays.begin()[probes];
+                        ++probes;
+                        p.on_probe_sent(now);
                         busy_until = shown + kRealPeriod;
                     }
                 } else {
@@ -2427,12 +2432,12 @@ void test_vblank_pacer() {
                 }
             }
             if (stall_every > 0 && i % stall_every == stall_every - 1) now += 9'000'000;  // hitch
-            if (i >= kWarm) {
+            if (i >= warm) {
                 sum += static_cast<double>(shown - submit) * 1e-6;
                 late += (shown - submit > 9'000'000) ? 1 : 0;
             }
         }
-        mean_ms = sum / (kFrames - kWarm);
+        mean_ms = sum / (kFrames - warm);
         SS_CHECK(std::abs(p.period_ns() - kRealPeriod) < 2'000);
         return p.margin_ns();
     };
@@ -2444,6 +2449,14 @@ void test_vblank_pacer() {
     // Slow frames: the margin grows until they make their refresh
     margin = simulate(4'000'000, 0, ms, n);
     SS_CHECK(margin >= 3'500'000 && ms < 5.3 && n < 100);
+    // Probe answers held up by other work must not leave the timing wrong for long
+    const std::initializer_list<int64_t> delays[] = {
+        {0, 5'000'000}, {0, 0, 5'000'000}, {0, 0, 0, 6'000'000}, {3'000'000, 0, 4'000'000},
+        {0, 2'000'000, 2'000'000}, {6'000'000, 6'000'000, 6'000'000}, {0, 0, 0, 0, 8'000'000}};
+    for (const auto& d : delays) {
+        simulate(900'000, 0, ms, n, d, 60);
+        SS_CHECK(ms < 3.2 && n < 300);
+    }
     // Hitches must not leave frames queued behind each other for good
     simulate(900'000, 50, ms, n);
     SS_CHECK(ms < 5.0 && n < 250);

@@ -1192,6 +1192,7 @@ void WaylandWindow::on_frame_callback() {
     request_frame_callback();
     wl_surface_commit(surface_);
     wl_display_flush(display_);
+    pacer_.on_probe_sent(now);
 }
 
 int WaylandWindow::backbuffer_age() const {
