@@ -403,7 +403,7 @@ void HudRenderer::push_cursor(float x, float y) {
     });
 }
 
-void HudRenderer::end_and_draw(uint32_t win_w, uint32_t win_h, bool already_2d_state) {
+void HudRenderer::end_and_draw(uint32_t win_w, uint32_t win_h, bool already_2d_state, SkyTiles* sky) {
     last_quad_count_ = static_cast<uint32_t>(staging_.size());
     if (last_quad_count_ == 0u || !ring_ptr_) {
         if (already_2d_state) {
@@ -425,6 +425,17 @@ void HudRenderer::end_and_draw(uint32_t win_w, uint32_t win_h, bool already_2d_s
         last_uploaded_ = staging_;
         cached_count_ = last_quad_count_;
         cached_hash_ = h;
+    }
+    if (sky) {
+        if (!hit || cached_tiles_w_ != win_w || cached_tiles_h_ != win_h) {
+            SkyTiles t = *sky;
+            t.begin_frame();
+            for (const HudQuad& q : staging_) t.mark_rect_top_left(q.x, q.y, q.x + q.w, q.y + q.h);
+            cached_tiles_ = t.touched();
+            cached_tiles_w_ = win_w;
+            cached_tiles_h_ = win_h;
+        }
+        sky->merge(cached_tiles_);
     }
 
     if (!already_2d_state) {

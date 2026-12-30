@@ -1,5 +1,7 @@
 #include "render/greedy_mesher.hpp"
 
+#include "render/greedy_emit.hpp"
+
 #include <bit>
 
 namespace ss {
@@ -11,70 +13,6 @@ constexpr uint32_t kInteriorBits = 0x1FFFEu;  // bits 1..16
 inline uint32_t lookup_color(uint16_t id, const uint32_t* palette, size_t palette_size) {
     if (id == 0 || static_cast<size_t>(id) >= palette_size) return 0u;
     return palette[id];
-}
-
-// Emits greedy-merged quads using 16-bit row occupancy masks (zero memset).
-inline void emit_greedy_mask_bits(
-    const uint32_t* mask,
-    uint16_t active_rows[16],
-    uint32_t slice,
-    uint32_t face,
-    std::vector<PackedQuad>& out) {
-    for (uint32_t v = 0; v < 16u; ++v) {
-        uint16_t row_bits = active_rows[v];
-        while (row_bits != 0u) {
-            const uint32_t u = static_cast<uint32_t>(std::countr_zero(row_bits));
-            const uint32_t color = mask[v * 16u + u];
-
-            uint32_t w = 1u;
-            uint32_t span_bits = (1u << u);
-            while (u + w < 16u) {
-                const uint32_t next_bit = (1u << (u + w));
-                if ((row_bits & next_bit) == 0u || mask[v * 16u + (u + w)] != color) {
-                    break;
-                }
-                span_bits |= next_bit;
-                ++w;
-            }
-
-            uint32_t h = 1u;
-            while (v + h < 16u) {
-                if ((active_rows[v + h] & span_bits) != span_bits) {
-                    break;
-                }
-                bool row_match = true;
-                const uint32_t* row = &mask[(v + h) * 16u + u];
-                for (uint32_t k = 0; k < w; ++k) {
-                    if (row[k] != color) {
-                        row_match = false;
-                        break;
-                    }
-                }
-                if (!row_match) break;
-                ++h;
-            }
-
-            uint32_t x = 0, y = 0, z = 0;
-            switch (face) {
-                case FACE_POS_X: x = slice; y = u;     z = v;     break;
-                case FACE_NEG_X: x = slice; y = v;     z = u;     break;
-                case FACE_POS_Y: x = v;     y = slice; z = u;     break;
-                case FACE_NEG_Y: x = u;     y = slice; z = v;     break;
-                case FACE_POS_Z: x = u;     y = v;     z = slice; break;
-                case FACE_NEG_Z: x = v;     y = u;     z = slice; break;
-                default: break;
-            }
-
-            out.push_back(pack_quad(x, y, z, w, h, face, 0u, 0u, color));
-
-            const uint16_t clear_mask = static_cast<uint16_t>(~span_bits);
-            row_bits &= clear_mask;
-            active_rows[v] = row_bits;
-            for (uint32_t dv = 1u; dv < h; ++dv) {
-                active_rows[v + dv] &= clear_mask;
-            }
-        }
-    }
 }
 
 }  // namespace
@@ -103,6 +41,12 @@ void greedy_mesh_section(
         }
     }
     if (interior_any == 0u) return;
+
+    auto emit = [&](const uint32_t* m, uint16_t* rows, uint32_t slice, uint32_t face) {
+        emit_greedy_quads(m, rows, slice, face, [&](uint32_t u, uint32_t v) {
+            return lookup_color(sec.blocks[greedy_front_index(face, slice, u, v)], palette, palette_size) != 0u;
+        }, out);
+    };
 
     uint32_t mask[16 * 16];
     uint16_t active[16];
@@ -149,7 +93,7 @@ void greedy_mesh_section(
                     palette, palette_size);
             }
         }
-        emit_greedy_mask_bits(mask, active, x, FACE_POS_X, out);
+        emit(mask, active, x, FACE_POS_X);
     }
     while (nx_slices != 0u) {
         const uint32_t x = static_cast<uint32_t>(std::countr_zero(nx_slices));
@@ -166,7 +110,7 @@ void greedy_mesh_section(
                     palette, palette_size);
             }
         }
-        emit_greedy_mask_bits(mask, active, x, FACE_NEG_X, out);
+        emit(mask, active, x, FACE_NEG_X);
     }
 
     // +Y (u=z, v=x) and -Y (u=x, v=z)
@@ -188,7 +132,7 @@ void greedy_mesh_section(
                 active_py[x] |= z_bit;
             }
         }
-        if (any_py) emit_greedy_mask_bits(mask, active_py, y, FACE_POS_Y, out);
+        if (any_py) emit(mask, active_py, y, FACE_POS_Y);
 
         bool any_ny = false;
         for (uint32_t z = 0; z < 16u; ++z) {
@@ -204,7 +148,7 @@ void greedy_mesh_section(
                 mask[z * 16u + x] = lookup_color(row_ptr[x], palette, palette_size);
             }
         }
-        if (any_ny) emit_greedy_mask_bits(mask, active, y, FACE_NEG_Y, out);
+        if (any_ny) emit(mask, active, y, FACE_NEG_Y);
     }
 
     // +Z (u=x, v=y) and -Z (u=y, v=x)
@@ -224,7 +168,7 @@ void greedy_mesh_section(
                 mask[y * 16u + x] = lookup_color(row_ptr[x], palette, palette_size);
             }
         }
-        if (any_pz) emit_greedy_mask_bits(mask, active, z, FACE_POS_Z, out);
+        if (any_pz) emit(mask, active, z, FACE_POS_Z);
 
         uint16_t active_nz[16]{};
         bool any_nz = false;
@@ -242,7 +186,7 @@ void greedy_mesh_section(
                 active_nz[x] |= y_bit;
             }
         }
-        if (any_nz) emit_greedy_mask_bits(mask, active_nz, z, FACE_NEG_Z, out);
+        if (any_nz) emit(mask, active_nz, z, FACE_NEG_Z);
     }
 }
 

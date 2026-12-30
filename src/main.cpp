@@ -419,6 +419,8 @@ int main(int argc, char** argv) {
         eval_bench_camera(0.0, eye, yaw_deg, pitch_deg);
     }
 
+    renderer.set_sky_reuse(cfg.sky_reuse);
+    renderer.set_verify_sky(cfg.verify_sky);
     renderer.render_frame(eye, build_view_proj(eye, yaw_deg, pitch_deg), cfg.occlusion_culling);
     window.swap_buffers();
     const double launch_ms = static_cast<double>(ss::now_ns() - t_launch_start) * 1e-6;
@@ -535,6 +537,8 @@ int main(int argc, char** argv) {
         } else {
             renderer.wait_next_frame_slot();
         }
+        // Acquires the back buffer, so any wait for one happens before input is sampled
+        renderer.set_backbuffer_age(window.backbuffer_age());
         window.poll_events();
         const uint64_t t_input_now = ss::now_ns();
         renderer.resize(window.width(), window.height());
@@ -1022,7 +1026,8 @@ int main(int argc, char** argv) {
             entity_renderer.render(
                 vp, renderer.last_frustum(), eye, session.entities, frame_alpha,
                 cfg.blobbies, session.entity_id, renderer.current_slot(),
-                &world, &palette, cfg.entity_culling, cfg.render_distance);
+                &world, &palette, cfg.entity_culling, cfg.render_distance,
+                &renderer.sky_tiles());
             if (entity_renderer.last_box_count() > 0u) {
                 renderer.invalidate_gl_state();
             }
@@ -1572,7 +1577,7 @@ int main(int argc, char** argv) {
             if (!offline_bench && !window.is_pointer_locked()) {
                 hud.push_cursor(window.cursor_x(), window.cursor_y());
             }
-            hud.end_and_draw(window.width(), window.height(), hud_2d_state);
+            hud.end_and_draw(window.width(), window.height(), hud_2d_state, &renderer.sky_tiles());
             if (hud.last_quad_count() > 0u) {
                 renderer.invalidate_gl_state();
             }
@@ -1663,7 +1668,7 @@ int main(int argc, char** argv) {
         if (cfg.benchmark || cfg.auto_quit_seconds > 0.0) {
             if ((t_frame_start - t_loop_start) >= warmup_ns) {
                 bench.record(frame_dt_ns, rm.cpu_submit_ns, swap_ns, rm.gpu_elapsed_ns,
-                             rm.visible_sections, input_to_submit_ns);
+                             rm.visible_sections, input_to_submit_ns, rm.sky_fill);
             }
         }
         ++report_frames;
@@ -1685,6 +1690,12 @@ int main(int argc, char** argv) {
         }
     }
 
+    if (cfg.verify_sky) {
+        std::fprintf(stderr, "[verify-sky] frames=%llu bad_pixels=%llu\n",
+                     static_cast<unsigned long long>(renderer.verify_sky_frames()),
+                     static_cast<unsigned long long>(renderer.verify_sky_bad_pixels()));
+        if (renderer.verify_sky_bad_pixels() != 0u || renderer.verify_sky_frames() == 0u) exit_code = 3;
+    }
     if (cfg.auto_menu_test && auto_menu_stage != 3) {
         std::fprintf(stderr, "[auto-menu] FAIL stage=%d\n", auto_menu_stage);
         exit_code = 2;

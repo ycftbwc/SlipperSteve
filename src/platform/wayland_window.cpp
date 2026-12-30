@@ -1046,6 +1046,7 @@ bool WaylandWindow::create(const Config& cfg) {
     if (!egl_cfg) egl_cfg = fallback_cfg ? fallback_cfg : cfgs[0];
 
     const char* egl_exts = eglQueryString(egl_display_, EGL_EXTENSIONS);
+    has_buffer_age_ = has_extension(egl_exts, "EGL_EXT_buffer_age");
     auto try_create_ctx = [&](bool want_prio, bool want_noerr) -> EGLContext {
         EGLint attrs[16];
         int k = 0;
@@ -1148,6 +1149,15 @@ void WaylandWindow::wait_events_timeout_ms(int timeout_ms) {
     } else {
         wl_display_cancel_read(display_);
     }
+}
+
+int WaylandWindow::backbuffer_age() const {
+#ifndef EGL_BUFFER_AGE_EXT
+#define EGL_BUFFER_AGE_EXT 0x313D
+#endif
+    EGLint age = 0;
+    if (!has_buffer_age_ || !eglQuerySurface(egl_display_, egl_surface_, EGL_BUFFER_AGE_EXT, &age)) return 0;
+    return static_cast<int>(age);
 }
 
 void WaylandWindow::swap_buffers() {

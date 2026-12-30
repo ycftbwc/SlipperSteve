@@ -59,6 +59,7 @@ namespace ss::gl {
     X(PFNGLPIXELSTOREIPROC, glPixelStorei) \
     X(PFNGLBLENDFUNCPROC, glBlendFunc) \
     X(PFNGLVIEWPORTPROC, glViewport) \
+    X(PFNGLREADPIXELSPROC, glReadPixels) \
     X(PFNGLCLEARCOLORPROC, glClearColor) \
     X(PFNGLCLEARDEPTHPROC, glClearDepth) \
     X(PFNGLCLEARPROC, glClear) \

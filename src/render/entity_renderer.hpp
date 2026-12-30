@@ -3,6 +3,7 @@
 #include "core/types.hpp"
 #include "game/entities.hpp"
 #include "render/frustum.hpp"
+#include "render/sky_tiles.hpp"
 #include "world/block_palette.hpp"
 #include "world/chunk_world.hpp"
 
@@ -48,7 +49,7 @@ public:
         EntityManager& entities, double alpha, bool blobbies,
         int32_t self_eid, uint32_t frame_slot,
         const ChunkWorld* world = nullptr, const BlockPalette* pal = nullptr,
-        bool entity_culling = true, int render_distance = 8);
+        bool entity_culling = true, int render_distance = 8, SkyTiles* sky = nullptr);
 
     uint32_t last_box_count() const { return last_box_count_; }
     const std::vector<const Entity*>& visible_nametags() const { return visible_nametags_; }

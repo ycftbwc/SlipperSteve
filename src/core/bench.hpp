@@ -28,6 +28,7 @@ struct BenchStats {
     double rss_mib = 0.0;
     uint32_t draw_calls = 0;
     uint32_t visible_sections_avg = 0;
+    double avg_sky_fill = 0.0;
     uint64_t total_quads = 0;
     double mesh_time_ms = 0.0;
 };
@@ -40,7 +41,7 @@ public:
     }
 
     void record(uint64_t dt_ns, uint64_t cpu_ns, uint64_t swap_ns, uint64_t gpu_ns_or_zero,
-                uint32_t visible_sections, uint64_t input_to_submit_ns = 0) {
+                uint32_t visible_sections, uint64_t input_to_submit_ns = 0, float sky_fill = 1.0f) {
         frame_ns_.push_back(static_cast<double>(dt_ns));
         sum_cpu_ns_ += static_cast<double>(cpu_ns);
         sum_swap_ns_ += static_cast<double>(swap_ns);
@@ -53,6 +54,7 @@ public:
             sum_lat_ns_ += static_cast<double>(input_to_submit_ns);
         }
         sum_vis_sections_ += visible_sections;
+        sum_sky_fill_ += static_cast<double>(sky_fill);
     }
 
     BenchStats finalize(double elapsed_s, double launch_ms, double rss_mib,
@@ -103,6 +105,7 @@ public:
             s.avg_lat_ms = (sum_lat_ns_ / static_cast<double>(lat_ns_.size())) * 1e-6;
             s.lat_p50_ms = sorted_lat[sorted_lat.size() / 2] * 1e-6;
         }
+        s.avg_sky_fill = sum_sky_fill_ / static_cast<double>(n);
         s.visible_sections_avg = static_cast<uint32_t>(sum_vis_sections_ / n);
         return s;
     }
@@ -115,13 +118,13 @@ public:
                 "\"min_ms\":%.3f,\"max_ms\":%.3f,\"avg_cpu_ms\":%.3f,\"avg_swap_ms\":%.3f,"
                 "\"avg_gpu_ms\":%.3f,\"launch_ms\":%.2f,\"rss_mib\":%.2f,\"draw_calls\":%u,"
                 "\"vis_sections\":%u,\"total_quads\":%llu,\"mesh_ms\":%.2f,"
-                "\"avg_lat_ms\":%.3f,\"lat_p50_ms\":%.3f}\n",
+                "\"avg_lat_ms\":%.3f,\"lat_p50_ms\":%.3f,\"sky_fill\":%.3f}\n",
                 static_cast<unsigned long long>(s.frames), s.elapsed_s, s.avg_fps, s.low_1pct_fps,
                 s.low_01pct_fps, s.p50_ms, s.p95_ms, s.p99_ms,
                 s.min_ms, s.max_ms, s.avg_cpu_ms, s.avg_swap_ms,
                 s.avg_gpu_ms, s.launch_to_first_frame_ms, s.rss_mib, s.draw_calls,
                 s.visible_sections_avg, static_cast<unsigned long long>(s.total_quads), s.mesh_time_ms,
-                s.avg_lat_ms, s.lat_p50_ms);
+                s.avg_lat_ms, s.lat_p50_ms, s.avg_sky_fill);
             return;
         }
         std::printf(
@@ -149,6 +152,7 @@ private:
     double sum_lat_ns_ = 0.0;
     uint64_t gpu_samples_ = 0;
     uint64_t sum_vis_sections_ = 0;
+    double sum_sky_fill_ = 0.0;
 };
 
 }  // namespace ss

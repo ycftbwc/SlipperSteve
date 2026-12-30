@@ -1,5 +1,7 @@
 #pragma once
 
+#include "render/sky_tiles.hpp"
+
 #include <cstdint>
 #include <string_view>
 #include <vector>
@@ -34,7 +36,7 @@ public:
     void push_crosshair(uint32_t win_w, uint32_t win_h, uint32_t rgba = 0xE6FFFFFFu);
     void push_hitmarker(uint32_t win_w, uint32_t win_h, uint32_t rgba = 0xFF33EEFFu);
     void push_cursor(float x, float y);
-    void end_and_draw(uint32_t win_w, uint32_t win_h, bool already_2d_state = false);
+    void end_and_draw(uint32_t win_w, uint32_t win_h, bool already_2d_state = false, SkyTiles* sky = nullptr);
     uint32_t last_quad_count() const { return last_quad_count_; }
 
 private:
@@ -57,6 +59,9 @@ private:
     uint32_t cached_slot_ = 0;
     uint32_t cached_count_ = 0;
     uint64_t cached_hash_ = 0;
+    TileMask cached_tiles_{};
+    uint32_t cached_tiles_w_ = 0;
+    uint32_t cached_tiles_h_ = 0;
     uint32_t last_quad_count_ = 0;
     uint32_t last_win_w_ = 0;
     uint32_t last_win_h_ = 0;

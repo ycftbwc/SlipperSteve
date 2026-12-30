@@ -20,11 +20,14 @@
 #include "render/greedy_mesher.hpp"
 #include "render/item_atlas.hpp"
 #include "render/quad_pool.hpp"
+#include "render/section_cover.hpp"
+#include "render/sky_tiles.hpp"
 #include "world/block_palette.hpp"
 #include "world/chunk_mesher.hpp"
 #include "world/chunk_world.hpp"
 #include "world/zip_png.hpp"
 
+#include <bit>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -201,7 +204,7 @@ void test_config_and_bench() {
     }
     {
         ss::Config cl_def;
-        SS_CHECK(cl_def.effective_max_in_flight() == 3u);
+        SS_CHECK(cl_def.effective_max_in_flight() == 2u);
         ss::Config cl_vs;
         SS_CHECK(run_cli({"slippersteve", "--vsync"}, cl_vs) == ss::CliParseStatus::Ok);
         SS_CHECK(cl_vs.effective_max_in_flight() == 1u);
@@ -1811,31 +1814,71 @@ void test_optimizations_and_autotool() {
                 }
             }
         }
-        uint32_t ref_area[6]{};
         static constexpr int kDx[6] = {1, -1, 0, 0, 0, 0};
         static constexpr int kDy[6] = {0, 0, 1, -1, 0, 0};
         static constexpr int kDz[6] = {0, 0, 0, 0, 1, -1};
-        for (int y = 0; y < 16; ++y) {
-            for (int z = 0; z < 16; ++z) {
-                for (int x = 0; x < 16; ++x) {
-                    if (psec.get_local(x, y, z) == 0u) continue;
-                    for (int f = 0; f < 6; ++f) {
-                        if (psec.blocks[ss::PaddedSection::index(x + 1 + kDx[f], y + 1 + kDy[f], z + 1 + kDz[f])] == 0u) {
-                            ++ref_area[f];
+        // Each exposed face must be covered exactly once in its own color. Any other covered cell must
+        // sit behind an opaque block, where the quad cannot be seen.
+        auto check_cover = [&](const std::vector<ss::PackedQuad>& quads, const ss::PaddedSection& sec,
+                               auto&& color_of, auto&& exposed, auto&& opaque) {
+            std::vector<uint8_t> hits(6u * 4096u, 0u);
+            for (const auto& q : quads) {
+                const ss::SectionCover::Box b = ss::quad_local_box(q);
+                const uint32_t f = ss::quad_face(q);
+                const int axis = static_cast<int>(f / 2u);
+                int lo[3], hi[3];
+                for (int a = 0; a < 3; ++a) { lo[a] = b.lo[a]; hi[a] = b.hi[a]; }
+                if ((f & 1u) == 0u) --lo[axis];
+                hi[axis] = lo[axis] + 1;
+                for (int y = lo[1]; y < hi[1]; ++y) {
+                    for (int z = lo[2]; z < hi[2]; ++z) {
+                        for (int x = lo[0]; x < hi[0]; ++x) {
+                            const uint16_t st = sec.get_local(x, y, z);
+                            const uint16_t nst = sec.blocks[ss::PaddedSection::index(x + 1 + kDx[f], y + 1 + kDy[f], z + 1 + kDz[f])];
+                            if (exposed(st, nst)) {
+                                SS_CHECK(color_of(st) == q.word1);
+                                ++hits[f * 4096u + static_cast<uint32_t>((y * 16 + z) * 16 + x)];
+                            } else {
+                                SS_CHECK(opaque(nst));
+                            }
                         }
                     }
                 }
             }
-        }
+            for (uint32_t f = 0; f < 6u; ++f) {
+                for (int y = 0; y < 16; ++y) {
+                    for (int z = 0; z < 16; ++z) {
+                        for (int x = 0; x < 16; ++x) {
+                            const uint16_t st = sec.get_local(x, y, z);
+                            const uint16_t nst = sec.blocks[ss::PaddedSection::index(x + 1 + kDx[f], y + 1 + kDy[f], z + 1 + kDz[f])];
+                            const uint8_t h = hits[f * 4096u + static_cast<uint32_t>((y * 16 + z) * 16 + x)];
+                            SS_CHECK(h == (exposed(st, nst) ? 1u : 0u));
+                        }
+                    }
+                }
+            }
+        };
         std::vector<ss::PackedQuad> quads;
         ss::greedy_mesh_section(psec, kTestPalette, 4, quads);
-        uint32_t got_area[6]{};
+        check_cover(quads, psec,
+                    [&](uint16_t st) { return kTestPalette[st]; },
+                    [](uint16_t st, uint16_t nst) { return st != 0u && nst == 0u; },
+                    [](uint16_t nst) { return nst != 0u; });
+
+        // A floor split by a one-block-wide wall merges into one top quad running under the wall
+        ss::PaddedSection wall;
+        wall.clear();
+        for (int z = 0; z < 16; ++z) {
+            for (int x = 0; x < 16; ++x) wall.set_local(x, 0, z, 1);
+            wall.set_local(8, 1, z, 2);
+        }
+        quads.clear();
+        ss::greedy_mesh_section(wall, kTestPalette, 4, quads);
+        uint32_t floor_tops = 0;
         for (const auto& q : quads) {
-            got_area[ss::quad_face(q)] += ss::quad_w(q) * ss::quad_h(q);
+            if (ss::quad_face(q) == ss::FACE_POS_Y && ss::quad_y(q) == 0u) ++floor_tops;
         }
-        for (int f = 0; f < 6; ++f) {
-            SS_CHECK(got_area[f] == ref_area[f]);
-        }
+        SS_CHECK(floor_tops == 1u);
 
         ss::BlockPalette pal;
         pal.init_defaults(true);
@@ -1854,35 +1897,49 @@ void test_optimizations_and_autotool() {
                 }
             }
         }
-        uint32_t ref_op[6]{}, ref_tr[6]{};
-        for (int y = 0; y < 16; ++y) {
-            for (int z = 0; z < 16; ++z) {
-                for (int x = 0; x < 16; ++x) {
-                    const uint16_t st = wsec.get_local(x, y, z);
-                    const uint8_t k = pal.kind_for_state(st);
-                    if (k == ss::BLK_KIND_AIR) continue;
-                    for (int f = 0; f < 6; ++f) {
-                        const uint16_t nst = wsec.blocks[ss::PaddedSection::index(x + 1 + kDx[f], y + 1 + kDy[f], z + 1 + kDz[f])];
+        std::vector<ss::PackedQuad> op_q, tr_q;
+        ss::greedy_mesh_section_world(wsec, pal, op_q, tr_q);
+        auto color = [&](uint16_t st) { return pal.color_for_state(st); };
+        auto is_opaque = [&](uint16_t st) { return pal.kind_for_state(st) == ss::BLK_KIND_OPAQUE; };
+        check_cover(op_q, wsec, color,
+                    [&](uint16_t st, uint16_t nst) { return is_opaque(st) && !is_opaque(nst) && color(st) != 0u; },
+                    is_opaque);
+        check_cover(tr_q, wsec, color,
+                    [&](uint16_t st, uint16_t nst) {
                         const uint8_t nk = pal.kind_for_state(nst);
-                        if (k == ss::BLK_KIND_OPAQUE) {
-                            if (nk != ss::BLK_KIND_OPAQUE && pal.color_for_state(st) != 0u) ++ref_op[f];
-                        } else if ((nk == ss::BLK_KIND_AIR || (nk == ss::BLK_KIND_TRANSLUCENT && (st >> 4) != (nst >> 4))) &&
-                                   pal.color_for_state(st) != 0u) {
-                            ++ref_tr[f];
-                        }
-                    }
+                        return pal.kind_for_state(st) == ss::BLK_KIND_TRANSLUCENT && color(st) != 0u &&
+                               (nk == ss::BLK_KIND_AIR || (nk == ss::BLK_KIND_TRANSLUCENT && (st >> 4) != (nst >> 4)));
+                    },
+                    [](uint16_t) { return false; });
+
+        // Section cover boxes contain every quad, at any density
+        for (const auto* set : {&quads, &op_q, &tr_q}) {
+            for (size_t n : {size_t{1}, set->size() / 9u + 1u, set->size()}) {
+                ss::SectionCoverBuilder cb;
+                cb.add(set->data(), static_cast<uint32_t>(n));
+                const ss::SectionCover cover = cb.build();
+                SS_CHECK(cover.count >= 1u && cover.count <= ss::SectionCover::kMaxBoxes);
+                for (size_t i = 0; i < n; ++i) {
+                    const ss::SectionCover::Box q = ss::quad_local_box((*set)[i]);
+                    // Half-block samples across the quad, each inside at least one box
+                    for (int a2 = q.lo[0] * 2; a2 <= q.hi[0] * 2; ++a2)
+                        for (int b2 = q.lo[1] * 2; b2 <= q.hi[1] * 2; ++b2)
+                            for (int c2 = q.lo[2] * 2; c2 <= q.hi[2] * 2; ++c2) {
+                                bool in = false;
+                                for (uint32_t k = 0; k < cover.count && !in; ++k) {
+                                    const auto& b = cover.box[k];
+                                    in = a2 >= b.lo[0] * 2 && a2 <= b.hi[0] * 2 && b2 >= b.lo[1] * 2 &&
+                                         b2 <= b.hi[1] * 2 && c2 >= b.lo[2] * 2 && c2 <= b.hi[2] * 2;
+                                }
+                                SS_CHECK(in);
+                            }
                 }
             }
         }
-        std::vector<ss::PackedQuad> op_q, tr_q;
-        ss::greedy_mesh_section_world(wsec, pal, op_q, tr_q);
-        uint32_t got_op[6]{}, got_tr[6]{};
-        for (const auto& q : op_q) got_op[ss::quad_face(q)] += ss::quad_w(q) * ss::quad_h(q);
-        for (const auto& q : tr_q) got_tr[ss::quad_face(q)] += ss::quad_w(q) * ss::quad_h(q);
-        for (int f = 0; f < 6; ++f) {
-            SS_CHECK(got_op[f] == ref_op[f]);
-            SS_CHECK(got_tr[f] == ref_tr[f]);
-        }
+        ss::SectionCoverBuilder flat;
+        const ss::PackedQuad floor_q = ss::pack_quad(0, 0, 0, 16, 16, ss::FACE_POS_Y, 0, 0, 1u);
+        flat.add(&floor_q, 1u);
+        SS_CHECK(flat.build().count == 1u);
 
         // Fast visibility shortcuts
         ss::PaddedSection vsec;
@@ -2140,6 +2197,129 @@ void test_optimizations_and_autotool() {
     std::printf("[PASS] test_optimizations_and_autotool\n");
 }
 
+void test_sky_tiles() {
+    uint32_t seed = 12345u;
+    auto rnd = [&](float lo, float hi) {
+        seed = seed * 1664525u + 1013904223u;
+        return lo + (hi - lo) * (static_cast<float>(seed >> 8) / 16777216.0f);
+    };
+    auto tile_set = [](const ss::TileMask& m, uint32_t x, uint32_t y) { return ((m.row[y] >> x) & 1u) != 0u; };
+
+    // Every on-screen point of a marked box must land in a marked tile, including near-plane straddlers
+    const uint32_t sizes[4][2] = {{1024, 768}, {1366, 768}, {1920, 1080}, {640, 480}};
+    uint32_t points_on_screen = 0;
+    for (int iter = 0; iter < 4000; ++iter) {
+        const uint32_t w = sizes[iter % 4][0];
+        const uint32_t h = sizes[iter % 4][1];
+        ss::SkyTiles sky;
+        sky.configure(w, h);
+        SS_CHECK(sky.cols() <= 64u && sky.rows() <= 64u);
+        SS_CHECK(sky.cols() * sky.tile_w() >= w && sky.rows() * sky.tile_h() >= h);
+        const ss::Vec3 eye{rnd(-20, 20), rnd(60, 80), rnd(-20, 20)};
+        const ss::Mat4 vp = ss::mat4_mul(
+            ss::mat4_perspective_reversed_z(1.55f, static_cast<float>(w) / static_cast<float>(h), 0.05f, 2048.0f),
+            ss::mat4_look_mc(eye, rnd(-180, 180), rnd(-90, 90)));
+        const float ex = rnd(0.0f, 8.0f), ey = rnd(0.0f, 8.0f), ez = rnd(0.0f, 8.0f);
+        const float spread = (iter & 1) ? 10.0f : 90.0f;
+        const float cx = eye.x + rnd(-spread, spread), cy = eye.y + rnd(-spread, spread), cz = eye.z + rnd(-spread, spread);
+        sky.begin_frame(vp);
+        sky.mark_box(cx, cy, cz, ex, ey, ez);
+        for (int k = 0; k < 64; ++k) {
+            const float x = cx + rnd(-ex, ex), y = cy + rnd(-ey, ey), z = cz + rnd(-ez, ez);
+            const float cw = vp.m[3] * x + vp.m[7] * y + vp.m[11] * z + vp.m[15];
+            if (cw < 0.05f) continue;
+            const float nx = (vp.m[0] * x + vp.m[4] * y + vp.m[8] * z + vp.m[12]) / cw;
+            const float ny = (vp.m[1] * x + vp.m[5] * y + vp.m[9] * z + vp.m[13]) / cw;
+            if (nx <= -1.0f || nx >= 1.0f || ny <= -1.0f || ny >= 1.0f) continue;
+            const uint32_t tx = static_cast<uint32_t>((nx * 0.5f + 0.5f) * static_cast<float>(w)) / sky.tile_w();
+            const uint32_t ty = static_cast<uint32_t>((ny * 0.5f + 0.5f) * static_cast<float>(h)) / sky.tile_h();
+            SS_CHECK(tile_set(sky.touched(), std::min(tx, sky.cols() - 1u), std::min(ty, sky.rows() - 1u)));
+            ++points_on_screen;
+        }
+    }
+    SS_CHECK(points_on_screen > 10000u);
+
+    // A flat slab seen at an angle marks its outline, not its bounding rect
+    {
+        ss::SkyTiles t;
+        t.configure(1024, 768);
+        const ss::Mat4 vp = ss::mat4_mul(ss::mat4_perspective_reversed_z(1.55f, 4.0f / 3.0f, 0.05f, 2048.0f),
+                                         ss::mat4_look_mc({0.0f, 80.0f, 0.0f}, 45.0f, 60.0f));
+        t.begin_frame(vp);
+        t.mark_box(-8.0f, 64.0f, 8.0f, 8.0f, 0.0f, 8.0f);
+        uint32_t tiles = 0, rows = 0;
+        uint64_t cols = 0;
+        for (uint64_t r : t.touched().row) {
+            tiles += static_cast<uint32_t>(std::popcount(r));
+            rows += (r != 0u) ? 1u : 0u;
+            cols |= r;
+        }
+        const uint32_t rect = rows * static_cast<uint32_t>(std::popcount(cols));
+        SS_CHECK(tiles > 100u && tiles * 10u < rect * 7u);
+    }
+
+    ss::SkyTiles sky;
+    sky.configure(1024, 768);
+    SS_CHECK(sky.cols() == 64u && sky.rows() == 48u && sky.tile_w() == 16u && sky.tile_h() == 16u);
+
+    // Rects tile the mask exactly once
+    std::vector<ss::TileRect> rects(ss::SkyTiles::kMaxRects);
+    for (int iter = 0; iter < 200; ++iter) {
+        ss::TileMask m{};
+        for (uint32_t y = 0; y < sky.rows(); ++y) {
+            m.row[y] = (iter == 0) ? ~0ULL : (iter == 1) ? 0x5555555555555555ULL
+                     : (iter % 3 == 0 && y > 0) ? m.row[y - 1] : (static_cast<uint64_t>(rnd(0, 1) * 4294967040.0f) << 32) ^ static_cast<uint64_t>(rnd(0, 1) * 4294967040.0f);
+        }
+        const uint32_t n = sky.build_rects(m, rects.data());
+        SS_CHECK(n <= ss::SkyTiles::kMaxRects);
+        if (iter == 0) SS_CHECK(n == 1u);
+        ss::TileMask back{};
+        for (uint32_t i = 0; i < n; ++i) {
+            for (uint32_t y = rects[i].y0; y < rects[i].y1; ++y) {
+                for (uint32_t x = rects[i].x0; x < rects[i].x1; ++x) {
+                    SS_CHECK(!tile_set(back, x, y));
+                    back.row[y] |= 1ULL << x;
+                }
+            }
+        }
+        SS_CHECK(back == m);
+    }
+
+    // HUD rects use a top-left origin; off-screen rects mark nothing
+    sky.begin_frame();
+    sky.mark_rect_top_left(2.0f, 2.0f, 10.0f, 10.0f);
+    SS_CHECK(sky.touched().row[47] == 1u && sky.touched().row[0] == 0u);
+    sky.begin_frame();
+    sky.mark_rect_top_left(-50.0f, -50.0f, -10.0f, -10.0f);
+    sky.mark_rect_top_left(2000.0f, 10.0f, 2100.0f, 20.0f);
+    SS_CHECK(sky.touched() == ss::TileMask{});
+
+    // Buffer age lookup: age N is the frame swapped N frames ago; unknown contents are refused
+    ss::SkyTiles hist;
+    hist.configure(1024, 768);
+    ss::TileMask out{};
+    SS_CHECK(!hist.stale_tiles(1, out));
+    for (uint32_t f = 0; f < 12; ++f) {
+        hist.begin_frame();
+        hist.mark_rect_top_left(static_cast<float>(f) * 16.0f + 8.0f, 8.0f, static_cast<float>(f) * 16.0f + 9.0f, 9.0f);
+        hist.end_frame();
+    }
+    SS_CHECK(!hist.stale_tiles(0, out) && !hist.stale_tiles(9, out));
+    SS_CHECK(hist.stale_tiles(1, out) && out.row[47] == (1u << 11));
+    SS_CHECK(hist.stale_tiles(3, out) && out.row[47] == (1u << 9));
+    hist.end_untracked_frame();
+    SS_CHECK(!hist.stale_tiles(1, out));
+    SS_CHECK(hist.stale_tiles(2, out) && out.row[47] == (1u << 11));
+    hist.configure(800, 600);
+    SS_CHECK(!hist.stale_tiles(2, out));
+
+    ss::Config cfg;
+    const char* argv[] = {"slippersteve", "--no-sky-reuse", "--verify-sky"};
+    SS_CHECK(cfg.sky_reuse && !cfg.verify_sky);
+    SS_CHECK(ss::parse_cli(3, const_cast<char**>(argv), cfg) == ss::CliParseStatus::Ok);
+    SS_CHECK(!cfg.sky_reuse && cfg.verify_sky);
+}
+
 }  // namespace
 
 int main() {
@@ -2155,6 +2335,7 @@ int main() {
     test_entities_and_combat();
     test_hud_state_and_audio();
     test_optimizations_and_autotool();
+    test_sky_tiles();
     std::printf("All SlipperSteve M1-M7 tests passed.\n");
     return 0;
 }

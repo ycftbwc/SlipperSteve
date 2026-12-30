@@ -108,6 +108,26 @@ void main() {
 }
 )GLSL";
 
+// Far-plane (z = 0) tile quads; GL_GEQUAL keeps only pixels no opaque geometry covered.
+const char* kSkyVSSrc = R"GLSL(#version 460 core
+layout(location = 0) in uvec4 aRect;
+uniform vec2 uTileNdc;
+void main() {
+    vec2 t = vec2((gl_VertexID & 1) != 0 ? aRect.z : aRect.x,
+                  (gl_VertexID & 2) != 0 ? aRect.w : aRect.y);
+    gl_Position = vec4(t * uTileNdc - 1.0, 0.0, 1.0);
+}
+)GLSL";
+
+// Must round to the same RGB8 value as kSkyColor's glClear
+const char* kSkyFSSrc = R"GLSL(#version 460 core
+layout(location = 0) out vec4 outColor;
+void main() {
+    outColor = vec4(0.52, 0.72, 0.96, 1.0);
+}
+)GLSL";
+constexpr float kSkyColor[3] = {0.52f, 0.72f, 0.96f};
+
 constexpr int kDirDx[6] = {1, -1, 0, 0, 0, 0};
 constexpr int kDirDy[6] = {0, 0, 1, -1, 0, 0};
 constexpr int kDirDz[6] = {0, 0, 0, 0, 1, -1};
@@ -268,6 +288,61 @@ bool WorldRenderer::create_shaders() {
     return true;
 }
 
+bool WorldRenderer::create_sky_pass() {
+    sky_program_ = gl::build_or_load_cached_program("sky_tiles", kSkyVSSrc, kSkyFSSrc);
+    if (!sky_program_) return false;
+    u_sky_tile_loc_ = gl::glGetUniformLocation(sky_program_, "uTileNdc");
+
+    const GLbitfield flags = GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT | GL_MAP_COHERENT_BIT;
+    const GLsizeiptr bytes = static_cast<GLsizeiptr>(kInFlight * SkyTiles::kMaxRects * sizeof(TileRect));
+    gl::glCreateBuffers(1, &sky_vbo_);
+    gl::glNamedBufferStorage(sky_vbo_, bytes, nullptr, flags);
+    sky_ptr_ = static_cast<TileRect*>(gl::glMapNamedBufferRange(sky_vbo_, 0, bytes, flags));
+    if (!sky_ptr_) return false;
+
+    gl::glCreateVertexArrays(1, &sky_vao_);
+    gl::glEnableVertexArrayAttrib(sky_vao_, 0);
+    gl::glVertexArrayAttribIFormat(sky_vao_, 0, 4, GL_UNSIGNED_BYTE, 0);
+    gl::glVertexArrayAttribBinding(sky_vao_, 0, 0);
+    gl::glVertexArrayBindingDivisor(sky_vao_, 0, 1);
+    gl::glVertexArrayVertexBuffer(sky_vao_, 0, sky_vbo_, 0, static_cast<GLsizei>(sizeof(TileRect)));
+    return true;
+}
+
+void WorldRenderer::draw_sky_tiles(const TileMask& mask, uint32_t slot) {
+    const uint32_t first = slot * SkyTiles::kMaxRects;
+    const uint32_t count = sky_.build_rects(mask, sky_ptr_ + first);
+    if (count == 0u) return;
+
+    gl::glDepthMask(GL_FALSE);
+    gl::glDepthFunc(GL_GEQUAL);
+    gl::glUseProgram(sky_program_);
+    gl::glUniform2f(u_sky_tile_loc_,
+                    2.0f * static_cast<float>(sky_.tile_w()) / static_cast<float>(win_w_),
+                    2.0f * static_cast<float>(sky_.tile_h()) / static_cast<float>(win_h_));
+    gl::glBindVertexArray(sky_vao_);
+    gl::glDrawArraysInstancedBaseInstance(GL_TRIANGLE_STRIP, 0, 4, static_cast<GLsizei>(count), first);
+    gl::glDepthFunc(GL_GREATER);
+    gl::glDepthMask(GL_TRUE);
+    world_gl_bound_ = false;
+}
+
+void WorldRenderer::verify_sky_pixels() {
+    const size_t n = static_cast<size_t>(win_w_) * win_h_;
+    std::vector<uint32_t> color(n);
+    std::vector<float> depth(n);
+    const GLsizei w = static_cast<GLsizei>(win_w_);
+    const GLsizei h = static_cast<GLsizei>(win_h_);
+    gl::glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, color.data());
+    gl::glReadPixels(0, 0, w, h, GL_DEPTH_COMPONENT, GL_FLOAT, depth.data());
+    auto to8 = [](float v) { return static_cast<uint32_t>(v * 255.0f + 0.5f); };
+    const uint32_t sky = to8(kSkyColor[0]) | (to8(kSkyColor[1]) << 8u) | (to8(kSkyColor[2]) << 16u);
+    for (size_t i = 0; i < n; ++i) {
+        if (depth[i] == 0.0f && (color[i] & 0xFFFFFFu) != sky) ++verify_bad_;
+    }
+    ++verify_frames_;
+}
+
 bool WorldRenderer::create_render_scale_fbo() {
     destroy_render_scale_fbo();
     if (render_scale_ >= 0.999f) return true;
@@ -343,6 +418,8 @@ bool WorldRenderer::init(uint32_t win_w, uint32_t win_h, float render_scale, uin
 
     gl::glGenQueries(1, &gpu_query_);
     if (!create_render_scale_fbo()) return false;
+    if (!create_sky_pass()) return false;
+    sky_.configure(win_w_, win_h_);
 
     gl::glViewport(0, 0, static_cast<GLsizei>(win_w_), static_cast<GLsizei>(win_h_));
     gl::glClipControl(GL_LOWER_LEFT, GL_ZERO_TO_ONE);
@@ -354,7 +431,7 @@ bool WorldRenderer::init(uint32_t win_w, uint32_t win_h, float render_scale, uin
     gl::glEnable(GL_CULL_FACE);
     gl::glCullFace(GL_BACK);
     gl::glFrontFace(GL_CCW);
-    gl::glClearColor(0.52f, 0.72f, 0.96f, 1.0f);
+    gl::glClearColor(kSkyColor[0], kSkyColor[1], kSkyColor[2], 1.0f);
 
     visible_unsorted_.reserve(max_sections_);
     visible_sorted_.reserve(max_sections_);
@@ -368,6 +445,7 @@ void WorldRenderer::resize(uint32_t win_w, uint32_t win_h) {
     if (win_w == win_w_ && win_h == win_h_) return;
     win_w_ = win_w;
     win_h_ = win_h;
+    sky_.configure(win_w_, win_h_);
     create_render_scale_fbo();
     if (fbo_ == 0) {
         gl::glViewport(0, 0, static_cast<GLsizei>(win_w_), static_cast<GLsizei>(win_h_));
@@ -392,6 +470,9 @@ void WorldRenderer::upload_static_world(const std::vector<PackedQuad>& quads, co
         r.origin_z = sections[i].origin_z;
         r.key = {r.origin_x >> 4, r.origin_y >> 4, r.origin_z >> 4};
         r.opaque_quad_count = sections[i].quad_count;
+        SectionCoverBuilder cover;
+        cover.add(quads.data() + sections[i].first_quad, sections[i].quad_count);
+        r.cover = cover.build();
         if (sections[i].quad_count > 0u) {
             r.op_quads.resize(sections[i].quad_count);
             build_face_buckets(
@@ -522,6 +603,11 @@ void WorldRenderer::upsert_section(
         r.translucent_quad_count = 0u;
         r.tr_buckets = {};
     }
+
+    SectionCoverBuilder cover;
+    cover.add(opaque_quads.data(), op_cnt);
+    cover.add(translucent_quads.data(), tr_cnt);
+    r.cover = cover.build();
 
     total_quads_ += (r.opaque_quad_count + r.translucent_quad_count);
     ++world_mesh_gen_;
@@ -676,7 +762,6 @@ RenderFrameMetrics WorldRenderer::begin_world_pass(
         gl::glBindFramebuffer(GL_FRAMEBUFFER, fbo_);
         gl::glViewport(0, 0, static_cast<GLsizei>(fbo_w_), static_cast<GLsizei>(fbo_h_));
     }
-    gl::glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
     visible_unsorted_.clear();
     translucent_keys_.clear();
@@ -867,6 +952,31 @@ RenderFrameMetrics WorldRenderer::begin_world_pass(
         ? std::min<uint32_t>(static_cast<uint32_t>(translucent_keys_.size()), max_sections_)
         : 0u;
 
+    sky_.begin_frame(view_proj);
+    TileMask sky_mask{};
+    bool reuse_sky = false;
+    sky_tracked_ = sky_reuse_ && fbo_ == 0;
+    if (sky_tracked_) {
+        auto mark_section = [&](uint32_t idx) {
+            const SectionRecord& s = sections_[idx];
+            const SectionCullHot& c = cull_hot_[idx];
+            sky_.mark_section(static_cast<float>(s.origin_x), static_cast<float>(s.origin_y), static_cast<float>(s.origin_z),
+                              s.cover, c.bx, c.by, c.bz, c.ex, c.ey, c.ez);
+        };
+        for (uint32_t i = 0; i < op_vis; ++i) mark_section(visible_sorted_[i].sec_idx);
+        for (uint32_t i = 0; i < tr_vis; ++i) mark_section(static_cast<uint32_t>(translucent_keys_[i] & 0xFFFFFFFFu));
+        reuse_sky = sky_.stale_tiles(backbuffer_age_, sky_mask);
+    }
+    if (reuse_sky) {
+        sky_mask |= sky_.touched();
+        uint32_t tiles = 0;
+        for (uint64_t r : sky_mask.row) tiles += static_cast<uint32_t>(std::popcount(r));
+        out.sky_fill = static_cast<float>(tiles) / static_cast<float>(sky_.cols() * sky_.rows());
+        gl::glClear(GL_DEPTH_BUFFER_BIT);
+    } else {
+        gl::glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    }
+
     auto copy_buckets_masked = [&](const std::vector<GpuQuad>& src_q, const FaceBuckets& b,
                                    uint8_t vis_bmask, GpuQuad* out_ptr, uint32_t& written, uint32_t cap) {
         uint32_t run_first = 0u;
@@ -930,7 +1040,7 @@ RenderFrameMetrics WorldRenderer::begin_world_pass(
         return mask;
     };
 
-    if ((op_vis > 0u || tr_vis > 0u) && frame_ptr_) {
+    if (frame_ptr_) {
         if (op_vis > 0u) {
             uint64_t op_key = 0x9E3779B97F4A7C15ULL ^ world_mesh_gen_;
             uint32_t expected_quads = 0u;
@@ -1031,6 +1141,12 @@ RenderFrameMetrics WorldRenderer::begin_world_pass(
             }
         }
 
+        // After opaque geometry (depth-rejected under it), before anything that blends
+        if (reuse_sky) {
+            draw_sky_tiles(sky_mask, slot);
+            if (verify_sky_ && frame_index_ % 7u == 0u) verify_sky_pixels();
+        }
+
         if (tr_vis > 0u) {
             GpuQuad* tdst = frame_ptr_ + static_cast<size_t>(kTransBaseQuad + slot * kMaxTransQuads);
             uint32_t tr_written = 0u;
@@ -1109,6 +1225,11 @@ void WorldRenderer::mark_frame_complete() {
     fences_[slot] = gl::glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
     fence_frame_[slot] = frame_index_;
     ++frame_index_;
+    if (sky_tracked_) {
+        sky_.end_frame();
+    } else {
+        sky_.end_untracked_frame();
+    }
 }
 
 RenderFrameMetrics WorldRenderer::render_frame(
@@ -1135,6 +1256,14 @@ void WorldRenderer::destroy() {
     query_pending_ = false;
     query_active_ = false;
     query_issued_frame_ = 0;
+    if (sky_vbo_) {
+        if (sky_ptr_) gl::glUnmapNamedBuffer(sky_vbo_);
+        gl::glDeleteBuffers(1, &sky_vbo_);
+        sky_vbo_ = 0;
+        sky_ptr_ = nullptr;
+    }
+    if (sky_vao_) { gl::glDeleteVertexArrays(1, &sky_vao_); sky_vao_ = 0; }
+    if (sky_program_) { gl::glDeleteProgram(sky_program_); sky_program_ = 0; }
     if (frame_vbo_) {
         if (frame_ptr_) gl::glUnmapNamedBuffer(frame_vbo_);
         gl::glDeleteBuffers(1, &frame_vbo_);

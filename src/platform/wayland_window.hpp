@@ -69,6 +69,8 @@ public:
     void poll_events();
     void wait_events_timeout_ms(int timeout_ms);
     void swap_buffers();
+    /// Swaps since the current back buffer was last shown; 0 when its contents are undefined.
+    int backbuffer_age() const;
 
     bool should_close() const { return should_close_; }
     bool is_focused() const { return !focus_known_ || toplevel_activated_ || keyboard_focused_; }
@@ -240,6 +242,7 @@ private:
     uint32_t fb_height_ = 768;
     float render_scale_ = 1.0f;
     bool viewport_scaling_active_ = false;
+    bool has_buffer_age_ = false;
     int32_t refresh_mhz_ = 0;
     int32_t pending_width_ = 0;
     int32_t pending_height_ = 0;

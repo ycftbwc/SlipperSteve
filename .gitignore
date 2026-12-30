@@ -4,3 +4,4 @@ build/
 *.profraw
 *.profdata
 .keenable/
+__pycache__/

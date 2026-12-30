@@ -268,7 +268,7 @@ void EntityRenderer::render(
     EntityManager& entities, double alpha, bool blobbies,
     int32_t self_eid, uint32_t frame_slot,
     const ChunkWorld* world, const BlockPalette* pal,
-    bool entity_culling, int render_distance) {
+    bool entity_culling, int render_distance, SkyTiles* sky) {
     last_box_count_ = 0;
     staging_.clear();
     visible_nametags_.clear();
@@ -464,6 +464,12 @@ void EntityRenderer::render(
     const uint32_t count = static_cast<uint32_t>(staging_.size());
     if (count == 0u) return;
     last_box_count_ = count;
+    if (sky) {
+        for (const EntityBoxGPU& b : staging_) {
+            const float r = 0.5f * std::hypot(b.sx, b.sz);  // covers any yaw
+            sky->mark_box(b.px, b.py, b.pz, r, 0.5f * b.sy, r);
+        }
+    }
     std::memcpy(ring_ptr_ + static_cast<size_t>(slot) * kMaxBoxes,
                 staging_.data(),
                 static_cast<size_t>(count) * sizeof(EntityBoxGPU));

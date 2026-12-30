@@ -103,18 +103,20 @@ struct Config {
     // Performance, culling & frame pacing
     bool spherical_culling = true;             // Circular horizontal + vertical chunk culling (--no-spherical-cull)
     bool entity_culling = true;                // Voxel DDA entity & nametag occlusion culling (--no-entity-cull)
+    bool sky_reuse = true;                     // Keep sky pixels already in the back buffer (--no-sky-reuse)
+    bool verify_sky = false;                   // Debug readback check for --sky-reuse (--verify-sky)
     bool dynamic_fps = true;                   // Throttle render rate when window is unfocused (--no-dynamic-fps)
     int unfocused_fps = 15;                    // Target FPS when unfocused (1..60)
     int fps_limit = 0;                         // Optional focused FPS cap (0 = uncapped, 1..1000)
     bool low_latency = false;                  // Minimize GPU queue depth (max_in_flight=1, disable glthread buffering)
-    int max_in_flight = 0;                     // 0 = auto (3 uncapped, 1 on --vsync or --low-latency), or explicit 1..3
+    int max_in_flight = 0;                     // 0 = auto (2 uncapped, 1 on --vsync or --low-latency), or explicit 1..3
     bool vsync_pace = true;                    // Reflex-style JIT VSync frame pacer (--no-vsync-pace to disable)
     OutputModeSpec output_mode{};              // Opt-in wlr-output-management mode (--output-mode WxH[@Hz]|list)
 
     uint32_t effective_max_in_flight() const {
         if (max_in_flight >= 1 && max_in_flight <= 3) return static_cast<uint32_t>(max_in_flight);
         if (low_latency || vsync) return 1u;
-        return 3u;
+        return 2u;
     }
 
     // Offline identity & connection (Q4: randomized default)
@@ -247,6 +249,9 @@ inline CliParseStatus parse_cli(int argc, char** argv, Config& cfg) {
         {"--no-spherical-cull", &Config::spherical_culling, false},
         {"--entity-cull", &Config::entity_culling, true},
         {"--no-entity-cull", &Config::entity_culling, false},
+        {"--sky-reuse", &Config::sky_reuse, true},
+        {"--no-sky-reuse", &Config::sky_reuse, false},
+        {"--verify-sky", &Config::verify_sky, true},
         {"--dynamic-fps", &Config::dynamic_fps, true},
         {"--no-dynamic-fps", &Config::dynamic_fps, false},
         {"--low-latency", &Config::low_latency, true},
@@ -343,6 +348,8 @@ inline CliParseStatus parse_cli(int argc, char** argv, Config& cfg) {
                 "  --pack-dir PATH         Directory with local resource packs\n"
                 "  --jar-path PATH         Path to local 1.8.9 client jar\n"
                 "  --no-occlusion          Disable section BFS occlusion culling\n"
+                "  --no-sky-reuse          Repaint the whole sky every frame (default: only where it changed)\n"
+                "  --verify-sky            Debug: read frames back and fail on stale sky pixels\n"
                 "  --no-spherical-cull     Disable circular horizontal/vertical chunk culling\n"
                 "  --no-entity-cull        Disable voxel DDA entity/nametag occlusion culling\n"
                 "  --no-dynamic-fps        Disable unfocused window FPS throttling\n"
