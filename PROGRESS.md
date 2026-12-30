@@ -1,8 +1,8 @@
 # SlipperSteve — Progress & Architecture Log
 
-Last updated: 2026-12-18  
+Last updated: 2026-12-30  
 Repository: https://github.com/ycftbwc/SlipperSteve  
-Current Milestone: **Hardware-Limit Render Latency & Throughput Push** (`54b6162`, CI `51803965016`)
+Current Milestone: **Sky Reuse & Hidden-Face Quad Merging** (`16aa0ad`)
 
 ---
 
@@ -412,6 +412,28 @@ Current Milestone: **Hardware-Limit Render Latency & Throughput Push** (`54b6162
     - `SIGTERM` `--output-mode 800x600` test: `rc=0`, `wlr-randr` verified `1024x768 px, 76.940002 Hz (current)`.
     - Live `play.pika-network.net:25565` (5 s A/B): `base_f9bc518` `1262.8 FPS` (`cpu=0.151 ms`, `swap=0.551 ms`, `RSS=50.10 MiB`) → **`fe9af6a` `1446.3 FPS` (+14.5%, `cpu=0.128 ms` -15.2%, `swap=0.477 ms` -13.4%, `lat_p50=0.134 ms`, `RSS=49.22 MiB`, `setbacks=0`)**.
 
+### Sky Reuse, Hidden-Face Quad Merging & 2-Frame Queue (`16aa0ad`, CI `52744086453`, `657,736` B)
+- **Corrections to earlier entries**:
+  - The "single fullscreen quad = hardware wall" conclusion was wrong for scenes with visible sky. `GL_TIME_ELAPSED` stops before the CCS resolve at swap, so the color clear's real cost was invisible. i915 `fdinfo` (`drm-engine-render`) shows an empty `--chunks 0` frame kept the GPU busy `0.463 ms` while the query reported `0.018 ms`. Use `fdinfo` for GPU cost, not the query.
+  - "Sky draw instead of clear" was ruled out earlier because it repainted every sky pixel. Not repainting them is what wins.
+  - `dwlnext` uses 0% GPU while the client is fullscreen: direct scanout already works, there is no compositor tax to remove.
+  - `norm500` clock normalization is unreliable: part of the frame time does not scale with GPU clock (server scene: `0.65 ms` at `504 MHz`, `0.89 ms` at `212 MHz`). Compare raw FPS on a quiet machine.
+- **Implemented**:
+  - **Sky reuse** (`src/render/sky_tiles.hpp`, `src/render/world_renderer.cpp`): `EGL_EXT_buffer_age` tells which past frame a back buffer holds. A 64x48 tile mask records what each frame drew (world, translucents, entities, HUD). Only tiles drawn now or in that old frame get sky pixels, drawn at the far plane after opaque geometry. Unknown age, resize or `--render-scale` fall back to a full clear. `--no-sky-reuse` disables it.
+  - **Section cover boxes** (`src/render/section_cover.hpp`): up to 8 tight boxes per section, projected as outlines when large on screen, bounding rects below 30 tiles (threshold picked by sweep).
+  - **`--verify-sky`**: reads frames back and exits with code 3 if any uncovered pixel is not exactly sky-colored. Run it after touching anything that draws. New draw code must mark `renderer.sky_tiles()`.
+  - **Greedy merge across hidden cells** (`src/render/greedy_emit.hpp`, shared by both meshers): quads may run under opaque blocks where the plane is invisible. `chunks 8` `14,764 -> 11,647` quads, `chunks 12` `20,620 -> 16,103`. Tested against an exact per-cell coverage oracle.
+  - **2 frames in flight by default** (was 3): same FPS, one less queued frame. The back buffer is acquired before input is sampled.
+- **Results (old `fe9af6a` vs new, 4 interleaved runs, median FPS)**:
+  - `chunks 8`: `1109 -> 1526` (old runs were disturbed by a background build; its undisturbed level is ~`1175`, so about **+30%**). GPU `0.881 -> 0.647 ms/frame`.
+  - `chunks 8 --hud`: `1145 -> 1472` (**+29%**), 1% low `538 -> 634`, p50 `0.827 -> 0.665 ms`.
+  - `chunks 12`: `1127 -> 1345` (one new run disturbed; undisturbed ~`1430`, **+27%**).
+  - Live `play.pika-network.net` join lobby (mostly sky, 2 runs each): `1902 -> 4295` (**2.26x**), latency p50 `0.115 -> 0.070 ms`, setbacks 0.
+  - **No gain** on the mock server view (standing on an island, 73% of the screen is close-up blocks): ~`1100 FPS` both. That view is limited by pixel fill.
+  - `--verify-sky`: 0 bad pixels in 4 bench configurations, 4 mock E2E runs and live Pika.
+- **Ruled out**: `mesa_glthread` on/off (identical), CPU pinning to 0 or 2 (identical), RGB565 (+3%), D16 (+4%, would z-fight at range), `noccs`/`norbc`/forced SIMD32 (equal or slower), expanded or SSBO-pulled vertices (equal), 16-bit fragment output (Mesa emits the same payload), depth bias for HiZ (no change).
+- **Largest remaining lever is power, not code**: i915 requests `750 MHz` constantly but the chip delivers `~210 MHz`. Each busy CPU core lowers it further (`208 -> 140 -> 100 MHz` with 1 and 2 busy cores, temperature flat at `40 C`). `/home/user/,,` pins all cores to 2.7 GHz and the kernel command line has `intel_idle.max_cstate=1`, so idle cores never power down. Lowering the CPU clock while playing is untested because it needs root.
+
 ---
 
 ## 4. Verification Status
@@ -431,4 +453,4 @@ Current Milestone: **Hardware-Limit Render Latency & Throughput Push** (`54b6162
 - Fetch/download latest release binary built by CI: `python3 tools/ci_fetch.py`
 - Launch Server Switcher from `servers.dat`: `./bin/slippersteve --menu`
 - Connect directly: `./bin/slippersteve --connect play.pika-network.net:25565`
-- **Key flags**: `--user NAME`, `--fov 89`, `--sens 1.0`, `--hit-delay-fix`, `--autotool`, `--item-scroller-ticks N`, `--coords`, `--armor-hud`, `--keystrokes`, `--scoreboard`, `--scoreboard-numbers`, `--no-always-sprint`, `--no-blobbies`, `--no-audio`, `--no-pvp-hud`, `--no-occlusion`, `--no-spherical-cull`, `--no-entity-cull`, `--no-dynamic-fps`, `--unfocused-fps N`, `--fps-limit N`, `--low-latency`, `--max-in-flight N`, `--vsync`, `--no-vsync-pace`, `--output-mode WxH[@Hz]|list`, `--windowed` (both `--flag VAL` and `--flag=VAL` supported).
+- **Key flags**: `--user NAME`, `--fov 89`, `--sens 1.0`, `--hit-delay-fix`, `--autotool`, `--item-scroller-ticks N`, `--coords`, `--armor-hud`, `--keystrokes`, `--scoreboard`, `--scoreboard-numbers`, `--no-always-sprint`, `--no-blobbies`, `--no-audio`, `--no-pvp-hud`, `--no-occlusion`, `--no-spherical-cull`, `--no-entity-cull`, `--no-sky-reuse`, `--verify-sky`, `--no-dynamic-fps`, `--unfocused-fps N`, `--fps-limit N`, `--low-latency`, `--max-in-flight N`, `--vsync`, `--no-vsync-pace`, `--output-mode WxH[@Hz]|list`, `--windowed` (both `--flag VAL` and `--flag=VAL` supported).
