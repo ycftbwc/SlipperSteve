@@ -249,6 +249,28 @@ bool HudRenderer::init() {
         glyph_uv_[g] = {pack_unorm2x16(u0, v0), pack_unorm2x16(u1, v1)};
     }
 
+    // From (160, 256): 9x9 glyphs with their shadow baked in at (+1, +1)
+    for (int g = 0; g < 95; ++g) {
+        const int gx = 160 + (g % 32) * 9;
+        const int gy = (g / 32) * 9;
+        auto put = [&](int px, int py, uint8_t rgb, uint8_t alpha) {
+            const size_t idx = (static_cast<size_t>(gy + py) * 512u + static_cast<size_t>(gx + px)) * 4u;
+            atlas_bot[idx + 0] = atlas_bot[idx + 1] = atlas_bot[idx + 2] = rgb;
+            atlas_bot[idx + 3] = alpha;
+        };
+        for (int pass = 0; pass < 2; ++pass) {
+            for (int row = 0; row < 8; ++row) {
+                for (int col = 0; col < 8; ++col) {
+                    if (((kFont8x8[g][row] >> col) & 1u) == 0u) continue;
+                    if (pass == 0) put(col + 1, row + 1, 0u, 0xCCu);
+                    else put(col, row, 255u, 255u);
+                }
+            }
+        }
+        shadow_uv_[g] = {pack_unorm2x16(static_cast<float>(gx) / 512.0f, (256.0f + static_cast<float>(gy)) / 320.0f),
+                         pack_unorm2x16(static_cast<float>(gx + 9) / 512.0f, (265.0f + static_cast<float>(gy)) / 320.0f)};
+    }
+
     // Pixel (128, 256): solid white texel for colored solid rectangles
     {
         const size_t widx = 128u * 4u;
@@ -371,6 +393,20 @@ void HudRenderer::push_text(float x, float y, float scale, uint32_t rgba, std::s
             staging_.push_back({cx, y, adv, adv, guv.uv0, guv.uv1, cr, cg, cb, ca});
         }
         cx += adv;
+    }
+}
+
+void HudRenderer::push_text_shadowed(float x, float y, uint32_t rgba, std::string_view text) {
+    for (unsigned char ch : text) {
+        if (staging_.size() >= kMaxQuads) break;
+        if (ch < 0x20u || ch > 0x7Eu) ch = '?';
+        if (ch != ' ') {
+            const GlyphUV& guv = shadow_uv_[ch - 0x20u];
+            staging_.push_back({x, y, 9.0f, 9.0f, guv.uv0, guv.uv1,
+                                static_cast<uint8_t>(rgba & 0xFFu), static_cast<uint8_t>((rgba >> 8u) & 0xFFu),
+                                static_cast<uint8_t>((rgba >> 16u) & 0xFFu), static_cast<uint8_t>((rgba >> 24u) & 0xFFu)});
+        }
+        x += 8.0f;
     }
 }
 

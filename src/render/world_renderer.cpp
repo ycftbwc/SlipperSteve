@@ -11,6 +11,7 @@
 #include <climits>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 namespace ss {
@@ -335,10 +336,21 @@ void WorldRenderer::verify_sky_pixels() {
     const GLsizei h = static_cast<GLsizei>(win_h_);
     gl::glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, color.data());
     gl::glReadPixels(0, 0, w, h, GL_DEPTH_COMPONENT, GL_FLOAT, depth.data());
-    auto to8 = [](float v) { return static_cast<uint32_t>(v * 255.0f + 0.5f); };
-    const uint32_t sky = to8(kSkyColor[0]) | (to8(kSkyColor[1]) << 8u) | (to8(kSkyColor[2]) << 16u);
+    // What the framebuffer stores, read back as 8 bits per channel
+    auto stored = [&](int k) {
+        const float max = (color_bits_ >= 8) ? 255.0f : (k == 1 ? 63.0f : 31.0f);
+        return static_cast<int>(std::floor(kSkyColor[k] * max + 0.5f) / max * 255.0f + 0.5f);
+    };
+    const int sky[3] = {stored(0), stored(1), stored(2)};
+    const int slack = (color_bits_ >= 8) ? 0 : 1;  // rounding of the readback expansion
     for (size_t i = 0; i < n; ++i) {
-        if (depth[i] == 0.0f && (color[i] & 0xFFFFFFu) != sky) ++verify_bad_;
+        if (depth[i] != 0.0f) continue;
+        for (int k = 0; k < 3; ++k) {
+            if (std::abs(static_cast<int>((color[i] >> (k * 8)) & 0xFFu) - sky[k]) > slack) {
+                ++verify_bad_;
+                break;
+            }
+        }
     }
     ++verify_frames_;
 }
@@ -447,6 +459,7 @@ void WorldRenderer::resize(uint32_t win_w, uint32_t win_h) {
     win_w_ = win_w;
     win_h_ = win_h;
     sky_.configure(win_w_, win_h_);
+    view_valid_ = false;
     create_render_scale_fbo();
     if (fbo_ == 0) {
         gl::glViewport(0, 0, static_cast<GLsizei>(win_w_), static_cast<GLsizei>(win_h_));
@@ -571,6 +584,7 @@ void WorldRenderer::upsert_section(
     const SectionKey& key,
     const std::vector<PackedQuad>& opaque_quads,
     const std::vector<PackedQuad>& translucent_quads,
+    const std::vector<PackedQuad>& far_quads,
     uint64_t vis_mask) {
     if (!streaming_pool_) return;
 
@@ -592,6 +606,15 @@ void WorldRenderer::upsert_section(
         r.op_quads.clear();
         r.opaque_quad_count = 0u;
         r.op_buckets = {};
+    }
+
+    r.far_quads.resize(far_quads.size() < op_cnt ? far_quads.size() : 0u);
+    r.far_buckets = {};
+    if (!r.far_quads.empty()) {
+        build_face_buckets(
+            far_quads.data(), static_cast<uint32_t>(r.far_quads.size()), 0u,
+            r.origin_x, r.origin_y, r.origin_z,
+            r.far_quads.data(), r.far_buckets);
     }
 
     const uint32_t tr_cnt = std::min<uint32_t>(static_cast<uint32_t>(translucent_quads.size()), kMaxQuadsPerSection);
@@ -655,6 +678,7 @@ void WorldRenderer::upsert_empty_air_section(const SectionKey& key) {
     if (section_map_.find(key) != section_map_.end()) return;
     const uint32_t slot = get_or_alloc_section_slot(key);
     links_[slot].vis_mask = 0xFFFFFFFFFULL;
+    ++world_mesh_gen_;  // new connectivity can reveal sections
 }
 
 void WorldRenderer::remove_section(const SectionKey& key) {
@@ -737,7 +761,7 @@ void WorldRenderer::wait_next_frame_slot(void (*on_wait_slice)(void*), void* ctx
 
 RenderFrameMetrics WorldRenderer::begin_world_pass(
     const Vec3& eye, const Mat4& view_proj, bool occlusion_culling,
-    uint64_t* out_t_start, float max_render_dist_blocks) {
+    uint64_t* out_t_start, float max_render_dist_blocks, const std::function<void()>& draw_first) {
     const uint64_t t_start = now_ns();
     if (out_t_start) *out_t_start = t_start;
     RenderFrameMetrics out{};
@@ -768,9 +792,21 @@ RenderFrameMetrics WorldRenderer::begin_world_pass(
         gl::glViewport(0, 0, static_cast<GLsizei>(fbo_w_), static_cast<GLsizei>(fbo_h_));
     }
 
-    visible_unsorted_.clear();
-    translucent_keys_.clear();
     last_frustum_ = Frustum::from_view_proj(view_proj);
+    const bool same_view =
+        view_reuse_ && view_valid_ && view_gen_ == world_mesh_gen_ && view_occlusion_ == occlusion_culling &&
+        view_dist_ == max_render_dist_blocks && std::memcmp(&view_vp_, &view_proj, sizeof(Mat4)) == 0 &&
+        std::memcmp(&view_eye_, &eye, sizeof(Vec3)) == 0;
+    view_valid_ = true;
+    view_gen_ = world_mesh_gen_;
+    view_occlusion_ = occlusion_culling;
+    view_dist_ = max_render_dist_blocks;
+    view_vp_ = view_proj;
+    view_eye_ = eye;
+    if (!same_view) {
+        visible_unsorted_.clear();
+        translucent_keys_.clear();
+    }
 
     const bool use_sphere_cull = (max_render_dist_blocks > 0.0f);
     const float max_horiz_r2 = use_sphere_cull ? (max_render_dist_blocks * max_render_dist_blocks) : 0.0f;
@@ -781,7 +817,9 @@ RenderFrameMetrics WorldRenderer::begin_world_pass(
         return static_cast<uint8_t>(std::clamp<int>(static_cast<int>(d_bits >> 22) - (124 << 1), 0, 63));
     };
 
-    if (!sections_.empty() && frame_ptr_) {
+    if (same_view) {
+        // visible_sorted_ and translucent_keys_ still hold the answer
+    } else if (!sections_.empty() && frame_ptr_) {
         const Frustum& frustum = last_frustum_;
         bool used_bfs = false;
 
@@ -936,10 +974,10 @@ RenderFrameMetrics WorldRenderer::begin_world_pass(
             }
             for (size_t i = 0; i < n_op; ++i) {
                 const SortEntry e = visible_unsorted_[i];
-                visible_sorted_[offsets[e.bucket]++] = {e.sec_idx, e.straddle, 0u};
+                visible_sorted_[offsets[e.bucket]++] = {e.sec_idx, e.straddle, 0u, 0u};
             }
         } else if (n_op == 1u) {
-            visible_sorted_[0] = {visible_unsorted_[0].sec_idx, visible_unsorted_[0].straddle, 0u};
+            visible_sorted_[0] = {visible_unsorted_[0].sec_idx, visible_unsorted_[0].straddle, 0u, 0u};
         }
         if (!translucent_keys_.empty()) {
             std::sort(translucent_keys_.begin(), translucent_keys_.end(), std::greater<uint64_t>());
@@ -957,7 +995,10 @@ RenderFrameMetrics WorldRenderer::begin_world_pass(
     TileMask sky_mask{};
     bool reuse_sky = false;
     sky_tracked_ = sky_reuse_ && fbo_ == 0;
-    if (sky_tracked_) {
+    if (sky_tracked_ && same_view && view_tracked_) {
+        sky_.merge(view_tiles_);
+        reuse_sky = sky_.stale_tiles(backbuffer_age_, sky_mask);
+    } else if (sky_tracked_) {
         mark_frame_.resize(sections_.size(), UINT32_MAX);
         auto mark_section = [&](uint32_t idx) {
             mark_frame_[idx] = frame_index_;
@@ -974,8 +1015,10 @@ RenderFrameMetrics WorldRenderer::begin_world_pass(
             const uint32_t idx = static_cast<uint32_t>(translucent_keys_[i] & 0xFFFFFFFFu);
             if (mark_frame_[idx] != frame_index_) mark_section(idx);  // cover boxes include both layers
         }
+        view_tiles_ = sky_.touched();
         reuse_sky = sky_.stale_tiles(backbuffer_age_, sky_mask);
     }
+    view_tracked_ = sky_tracked_;
     if (reuse_sky) {
         sky_mask |= sky_.touched();
         uint32_t tiles = 0;
@@ -984,6 +1027,10 @@ RenderFrameMetrics WorldRenderer::begin_world_pass(
         gl::glClear(GL_DEPTH_BUFFER_BIT);
     } else {
         gl::glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    }
+    if (draw_first) {
+        draw_first();
+        world_gl_bound_ = false;
     }
 
     auto copy_buckets_masked = [&](const std::vector<GpuQuad>& src_q, const FaceBuckets& b,
@@ -1053,24 +1100,45 @@ RenderFrameMetrics WorldRenderer::begin_world_pass(
         if (op_vis > 0u) {
             uint64_t op_key = 0x9E3779B97F4A7C15ULL ^ world_mesh_gen_;
             uint32_t expected_quads = 0u;
-            for (uint32_t i = 0; i < op_vis && expected_quads < kMaxFrameQuads; ++i) {
+            if (same_view) {
+                op_key = view_key_;
+                expected_quads = view_quads_;
+            }
+            section_far_.resize(sections_.size(), 0u);
+            const float far_in = (simple_dist_ + 4.0f) * (simple_dist_ + 4.0f);
+            const float far_out = std::max(simple_dist_ - 4.0f, 0.0f) * std::max(simple_dist_ - 4.0f, 0.0f);
+            for (uint32_t i = 0; !same_view && i < op_vis && expected_quads < kMaxFrameQuads; ++i) {
                 SortedSection& ss = visible_sorted_[i];
                 const SectionRecord& s = sections_[ss.sec_idx];
-                const uint8_t bmask = compute_bucket_mask(s.op_buckets, ss.straddle != 0u);
+                ss.far = 0u;
+                if (simple_dist_ > 0.0f && !s.far_quads.empty()) {
+                    const SectionCullHot& c = cull_hot_[ss.sec_idx];
+                    const float dx = c.cx - eye.x, dy = c.cy - eye.y, dz = c.cz - eye.z;
+                    const float d2 = dx * dx + dy * dy + dz * dz;
+                    uint8_t& level = section_far_[ss.sec_idx];
+                    if (d2 > far_in) level = 1u;
+                    else if (d2 < far_out) level = 0u;
+                    ss.far = level;
+                }
+                const FaceBuckets& buckets = ss.far ? s.far_buckets : s.op_buckets;
+                const uint8_t bmask = compute_bucket_mask(buckets, ss.straddle != 0u);
                 ss.vis_bmask = bmask;
                 if (bmask == 0u) continue;
                 uint32_t sec_q = 0u;
                 for (uint32_t bk = 0; bk < 6u; ++bk) {
                     if ((bmask & static_cast<uint8_t>(1u << bk)) != 0u) {
-                        sec_q += s.op_buckets.count[bk];
+                        sec_q += buckets.count[bk];
                     }
                 }
-                const uint64_t v = (static_cast<uint64_t>(ss.sec_idx) << 8u) | bmask;
+                const uint64_t v = (static_cast<uint64_t>(ss.sec_idx) << 8u) | (static_cast<uint64_t>(ss.far) << 7u) | bmask;
                 op_key ^= v;
                 op_key *= 0xBF58476D1CE4E5B9ULL;
                 op_key ^= (op_key >> 31u);
                 expected_quads = std::min(expected_quads + sec_q, kMaxFrameQuads);
             }
+
+            view_key_ = op_key;
+            view_quads_ = expected_quads;
 
             uint32_t draw_slot = op_cache_slot_;
             uint32_t draw_count = 0u;
@@ -1122,7 +1190,7 @@ RenderFrameMetrics WorldRenderer::begin_world_pass(
                         const SortedSection ss = visible_sorted_[i];
                         if (ss.vis_bmask == 0u) continue;
                         const SectionRecord& s = sections_[ss.sec_idx];
-                        copy_buckets_masked(s.op_quads, s.op_buckets, ss.vis_bmask, dst, op_written, kMaxFrameQuads);
+                        copy_buckets_masked(ss.far ? s.far_quads : s.op_quads, ss.far ? s.far_buckets : s.op_buckets, ss.vis_bmask, dst, op_written, kMaxFrameQuads);
                     }
                     op_cache_slot_ = next_slot;
                     op_cache_count_ = op_written;

@@ -1016,9 +1016,9 @@ bool WaylandWindow::create(const Config& cfg) {
     const EGLint cfg_attrs[] = {
         EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
         EGL_RENDERABLE_TYPE, EGL_OPENGL_BIT,
-        EGL_RED_SIZE, 8,
-        EGL_GREEN_SIZE, 8,
-        EGL_BLUE_SIZE, 8,
+        EGL_RED_SIZE, 5,
+        EGL_GREEN_SIZE, 6,
+        EGL_BLUE_SIZE, 5,
         EGL_ALPHA_SIZE, 0,
         EGL_DEPTH_SIZE, 24,
         EGL_NONE
@@ -1031,6 +1031,7 @@ bool WaylandWindow::create(const Config& cfg) {
     }
     EGLConfig egl_cfg = nullptr;
     EGLConfig fallback_cfg = nullptr;
+    EGLConfig cfg16 = nullptr;
     for (EGLint i = 0; i < num_cfgs; ++i) {
         EGLint r = 0, g = 0, b = 0, a = 0, d = 0, s = 0, samples = 0;
         eglGetConfigAttrib(egl_display_, cfgs[i], EGL_RED_SIZE, &r);
@@ -1040,10 +1041,13 @@ bool WaylandWindow::create(const Config& cfg) {
         eglGetConfigAttrib(egl_display_, cfgs[i], EGL_DEPTH_SIZE, &d);
         eglGetConfigAttrib(egl_display_, cfgs[i], EGL_STENCIL_SIZE, &s);
         eglGetConfigAttrib(egl_display_, cfgs[i], EGL_SAMPLES, &samples);
-        if (r == 8 && g == 8 && b == 8 && a == 0 && samples == 0) {
+        if (cfg.color16 && !cfg16 && r == 5 && g == 6 && b == 5 && a == 0 && samples == 0 && d == 24 && s == 0) {
+            cfg16 = cfgs[i];
+        }
+        if (!egl_cfg && r == 8 && g == 8 && b == 8 && a == 0 && samples == 0) {
             if (d == 24 && s == 0) {
                 egl_cfg = cfgs[i];
-                break;
+                continue;
             }
             if (d >= 24 && !fallback_cfg) {
                 fallback_cfg = cfgs[i];
@@ -1051,6 +1055,10 @@ bool WaylandWindow::create(const Config& cfg) {
         }
     }
     if (!egl_cfg) egl_cfg = fallback_cfg ? fallback_cfg : cfgs[0];
+    if (cfg16) {
+        egl_cfg = cfg16;
+        color_bits_ = 5;
+    }
 
     const char* egl_exts = eglQueryString(egl_display_, EGL_EXTENSIONS);
     has_buffer_age_ = has_extension(egl_exts, "EGL_EXT_buffer_age");

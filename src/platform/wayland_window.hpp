@@ -85,6 +85,7 @@ public:
     uint32_t logical_width() const { return logical_width_; }
     uint32_t logical_height() const { return logical_height_; }
     int32_t refresh_mhz() const { return refresh_mhz_; }
+    int color_bits() const { return color_bits_; }
     bool viewport_scaling_active() const { return viewport_scaling_active_; }
     bool is_tearing_active() const { return tearing_control_ != nullptr; }
     bool is_pointer_locked() const { return pointer_locked_; }
@@ -249,6 +250,7 @@ private:
     float render_scale_ = 1.0f;
     bool viewport_scaling_active_ = false;
     bool has_buffer_age_ = false;
+    int color_bits_ = 8;
 
     void request_frame_callback();
     bool pacing_ = false;

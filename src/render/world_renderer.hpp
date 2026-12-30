@@ -7,6 +7,7 @@
 #include "world/chunk_world.hpp"
 
 #include <cstdint>
+#include <functional>
 #include <unordered_map>
 #include <vector>
 
@@ -60,6 +61,7 @@ public:
         const SectionKey& key,
         const std::vector<PackedQuad>& opaque_quads,
         const std::vector<PackedQuad>& translucent_quads,
+        const std::vector<PackedQuad>& far_quads,
         uint64_t vis_mask);
     void upsert_empty_air_section(const SectionKey& key);
     void remove_section(const SectionKey& key);
@@ -70,7 +72,8 @@ public:
     uint32_t current_slot() const { return frame_index_ % kInFlight; }
     RenderFrameMetrics begin_world_pass(
         const Vec3& eye, const Mat4& view_proj, bool occlusion_culling = true,
-        uint64_t* out_t_start = nullptr, float max_render_dist_blocks = 0.0f);
+        uint64_t* out_t_start = nullptr, float max_render_dist_blocks = 0.0f,
+        const std::function<void()>& draw_first = {});  // runs after the clear, for whatever occludes the world
     bool end_world_pass(RenderFrameMetrics& metrics, uint64_t t_start, bool keep_2d_state = false);
     void mark_frame_complete();
     RenderFrameMetrics render_frame(
@@ -83,6 +86,11 @@ public:
     void invalidate_gl_state() { world_gl_bound_ = false; }
 
     void set_sky_reuse(bool on) { sky_reuse_ = on; }
+    /// Sections farther than this use softened colors and fewer quads. 0 disables it.
+    void set_simple_terrain_distance(float blocks) { simple_dist_ = blocks; }
+    /// Reuse the visibility result while neither the camera nor the world changes.
+    void set_view_reuse(bool on) { view_reuse_ = on; }
+    void set_color_bits(int bits) { color_bits_ = bits; }
     /// EGL buffer age of the image about to be drawn (0 = contents undefined).
     void set_backbuffer_age(int age) { backbuffer_age_ = age; }
     /// Debug: read frames back and count uncovered pixels that are not exactly sky-colored.
@@ -110,6 +118,8 @@ private:
         FaceBuckets op_buckets{};
         SectionCover cover{};
         std::vector<GpuQuad> op_quads;
+        std::vector<GpuQuad> far_quads;
+        FaceBuckets far_buckets{};
         // Rest
         uint32_t translucent_quad_count = 0;
         FaceBuckets tr_buckets{};
@@ -141,6 +151,7 @@ private:
         uint32_t sec_idx;
         uint8_t straddle;
         uint8_t vis_bmask;
+        uint8_t far;
     };
 
     struct BfsNode {
@@ -233,6 +244,23 @@ private:
     std::vector<SectionLinks> links_;
     std::vector<uint32_t> free_section_slots_;
     std::unordered_map<SectionKey, uint32_t, SectionKeyHash> section_map_;
+
+    float simple_dist_ = 64.0f;
+    std::vector<uint8_t> section_far_;  // current level per section, with hysteresis
+    int color_bits_ = 8;
+
+    // Inputs and results of the last visibility pass
+    bool view_reuse_ = true;
+    bool view_valid_ = false;
+    bool view_tracked_ = false;
+    bool view_occlusion_ = false;
+    float view_dist_ = 0.0f;
+    Mat4 view_vp_{};
+    Vec3 view_eye_{};
+    uint64_t view_gen_ = 0;
+    TileMask view_tiles_{};
+    uint32_t view_quads_ = 0;
+    uint64_t view_key_ = 0;
 
     Frustum last_frustum_{};
     std::vector<SortEntry> visible_unsorted_;

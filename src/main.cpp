@@ -29,6 +29,7 @@
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <functional>
 #include <thread>
 #include <vector>
 
@@ -129,6 +130,20 @@ int16_t hit_test_slot(const std::vector<UiSlotRect>& rects, float mx, float my) 
     return -1;
 }
 
+// The single color that blends like `bottom` followed by `top` (alpha in the high byte)
+constexpr uint32_t mix_over(uint32_t top, uint32_t bottom) {
+    const float at = static_cast<float>(top >> 24) / 255.0f;
+    const float ab = static_cast<float>(bottom >> 24) / 255.0f;
+    const float a = at + ab * (1.0f - at);
+    uint32_t out = static_cast<uint32_t>(a * 255.0f + 0.5f) << 24;
+    for (int k = 0; k < 24; k += 8) {
+        const float ct = static_cast<float>((top >> k) & 0xFFu);
+        const float cb = static_cast<float>((bottom >> k) & 0xFFu);
+        out |= static_cast<uint32_t>((ct * at + cb * ab * (1.0f - at)) / a + 0.5f) << k;
+    }
+    return out;
+}
+
 uint32_t argb_to_abgr(uint32_t c) {
     return (c & 0xFF00FF00u) | ((c & 0xFFu) << 16) | ((c >> 16) & 0xFFu);
 }
@@ -148,8 +163,7 @@ void draw_item_tile(
         char cb[8];
         std::snprintf(cb, sizeof(cb), "%d", static_cast<int>(st.count));
         const float tx = x + sz - 3.0f - static_cast<float>(std::strlen(cb)) * 8.0f;
-        hud.push_text(tx + 1.0f, y + sz - 10.0f, 1.0f, 0xCC000000u, cb);
-        hud.push_text(tx, y + sz - 11.0f, 1.0f, 0xFF88FFFFu, cb);
+        hud.push_text_shadowed(tx, y + sz - 11.0f, 0xFF88FFFFu, cb);
     }
 }
 
@@ -421,6 +435,9 @@ int main(int argc, char** argv) {
 
     renderer.set_sky_reuse(cfg.sky_reuse);
     renderer.set_verify_sky(cfg.verify_sky);
+    renderer.set_color_bits(window.color_bits());
+    renderer.set_simple_terrain_distance(static_cast<float>(cfg.simple_terrain));
+    renderer.set_view_reuse(cfg.view_reuse);
     renderer.render_frame(eye, build_view_proj(eye, yaw_deg, pitch_deg), cfg.occlusion_culling);
     window.swap_buffers();
     const double launch_ms = static_cast<double>(ss::now_ns() - t_launch_start) * 1e-6;
@@ -878,7 +895,7 @@ int main(int argc, char** argv) {
                 if (done_meshes.empty()) break;
                 for (const auto& dm : done_meshes) {
                     if (dm.generation == gen) {
-                        renderer.upsert_section(dm.key, dm.opaque_quads, dm.translucent_quads, dm.vis_mask);
+                        renderer.upsert_section(dm.key, dm.opaque_quads, dm.translucent_quads, dm.far_quads, dm.vis_mask);
                     }
                 }
                 if (ss::now_ns() - stream_t0 >= stream_budget_ns) break;
@@ -1014,13 +1031,6 @@ int main(int argc, char** argv) {
         const float max_rd_blocks = (streaming_mode && cfg.spherical_culling)
             ? ((static_cast<float>(cfg.render_distance) + 0.5f) * 16.0f)
             : 0.0f;
-        ss::RenderFrameMetrics rm = renderer.begin_world_pass(
-            eye, vp, cfg.occlusion_culling, &world_pass_t0, max_rd_blocks);
-        if (rm.draw_calls > last_draw_calls) last_draw_calls = rm.draw_calls;
-        if (rm.gpu_elapsed_ns > 0) {
-            live_gpu_ms = static_cast<double>(rm.gpu_elapsed_ns) * 1e-6;
-        }
-
         const double frame_alpha = online_mode ? session.tick_alpha() : 0.0;
         ss::RaycastResult hover_hit{};
         if (online_mode && session.has_spawned && !switcher_open && !session.inv.any_window_open()) {
@@ -1072,17 +1082,23 @@ int main(int argc, char** argv) {
                            std::max(outline.max_x, b.max_x), std::max(outline.max_y, b.max_y), std::max(outline.max_z, b.max_z)};
             }
         }
-        if (online_mode) {
+        // Entities go first: whatever they cover is then rejected instead of painted twice
+        const std::function<void()> draw_entities = [&]() {
+            if (!online_mode) return;
             entity_renderer.render(
                 vp, renderer.last_frustum(), eye, session.entities, frame_alpha,
                 cfg.blobbies, session.entity_id, renderer.current_slot(),
                 &world, &palette, cfg.entity_culling, cfg.render_distance,
                 &renderer.sky_tiles(),
                 has_outline ? &outline : nullptr);
-            if (entity_renderer.last_box_count() > 0u) {
-                renderer.invalidate_gl_state();
-            }
+        };
+        ss::RenderFrameMetrics rm = renderer.begin_world_pass(
+            eye, vp, cfg.occlusion_culling, &world_pass_t0, max_rd_blocks, draw_entities);
+        if (rm.draw_calls > last_draw_calls) last_draw_calls = rm.draw_calls;
+        if (rm.gpu_elapsed_ns > 0) {
+            live_gpu_ms = static_cast<double>(rm.gpu_elapsed_ns) * 1e-6;
         }
+
         const bool draw_hud = (!offline_bench || cfg.show_hud_in_bench || online_mode || switcher_open);
         const bool hud_2d_state = renderer.end_world_pass(rm, world_pass_t0, draw_hud);
 
@@ -1477,8 +1493,7 @@ int main(int argc, char** argv) {
                 const float row_h = 11.0f;
                 for (size_t row = 0; row < wrapped_chat.size(); ++row) {
                     const float ry = chat_bottom - static_cast<float>(wrapped_chat.size() - row) * row_h;
-                    hud.push_text(9.0f, ry + 1.0f, 1.0f, 0xCC000000u, wrapped_chat[row]);
-                    hud.push_text(8.0f, ry, 1.0f, 0xFFEEEEEEu, wrapped_chat[row]);
+                    hud.push_text_shadowed(8.0f, ry, 0xFFEEEEEEu, wrapped_chat[row]);
                 }
                 if (session.is_chat_open()) {
                     const float iy = static_cast<float>(window.height()) - 24.0f;
@@ -1489,8 +1504,7 @@ int main(int argc, char** argv) {
                         prompt_sv.remove_prefix(prompt_sv.size() - chat_max_cols);
                     }
                     hud.push_rect(8.0f, iy + 11.0f, chat_max_w, 2.0f, 0xAA88FF88u);
-                    hud.push_text(9.0f, iy + 2.0f, 1.0f, 0xCC000000u, prompt_sv);
-                    hud.push_text(8.0f, iy + 1.0f, 1.0f, 0xFF88FF88u, prompt_sv);
+                    hud.push_text_shadowed(8.0f, iy + 1.0f, 0xFF88FF88u, prompt_sv);
                 }
 
                 // Bottom-center 9-slot Hotbar + Health/Armor/Food bars
@@ -1513,12 +1527,27 @@ int main(int argc, char** argv) {
                     hud.push_rect(fx, bar_y, bar_w, 10.0f, 0xAA101010u);
                     hud.push_rect(fx + 1.0f + (bar_w - 2.0f) * (1.0f - fd_frac), bar_y + 1.0f, (bar_w - 2.0f) * fd_frac, 8.0f, 0xFF3894E0u);
                 }
-                hud.push_rect(hb_x, hb_y - 4.0f, hb_w, kHbSlot + 8.0f, 0xAA101010u);
+                // One blended layer per pixel: panel strips around the slots, slots already mixed with the panel
+                constexpr uint32_t kPanel = 0xAA101010u;
+                constexpr uint32_t kSlotMixed = mix_over(0xCC262626u, kPanel);
+                constexpr uint32_t kSelMixed = mix_over(0xDD444444u, 0xFFFFFFFFu);
+                hud.push_rect(hb_x, hb_y - 4.0f, hb_w, 4.0f, kPanel);
+                hud.push_rect(hb_x, hb_y + kHbSlot, hb_w, 4.0f, kPanel);
+                hud.push_rect(hb_x, hb_y, 4.0f, kHbSlot, kPanel);
+                for (int i = 0; i < 9; ++i) {
+                    const float gx = hb_x + 4.0f + static_cast<float>(i) * (kHbSlot + kHbGap) + kHbSlot;
+                    hud.push_rect(gx, hb_y, (i < 8) ? kHbGap : hb_x + hb_w - gx, kHbSlot, kPanel);
+                }
                 for (int i = 0; i < 9; ++i) {
                     const float sx = hb_x + 4.0f + static_cast<float>(i) * (kHbSlot + kHbGap);
                     const bool sel = (i == static_cast<int>(session.inv.selected_hotbar));
-                    if (sel) hud.push_rect(sx - 2.0f, hb_y - 2.0f, kHbSlot + 4.0f, kHbSlot + 4.0f, 0xFFFFFFFFu);
-                    hud.push_rect(sx, hb_y, kHbSlot, kHbSlot, sel ? 0xDD444444u : 0xCC262626u);
+                    if (sel) {
+                        hud.push_rect(sx - 2.0f, hb_y - 2.0f, kHbSlot + 4.0f, 2.0f, 0xFFFFFFFFu);
+                        hud.push_rect(sx - 2.0f, hb_y + kHbSlot, kHbSlot + 4.0f, 2.0f, 0xFFFFFFFFu);
+                        hud.push_rect(sx - 2.0f, hb_y, 2.0f, kHbSlot, 0xFFFFFFFFu);
+                        hud.push_rect(sx + kHbSlot, hb_y, 2.0f, kHbSlot, 0xFFFFFFFFu);
+                    }
+                    hud.push_rect(sx, hb_y, kHbSlot, kHbSlot, sel ? kSelMixed : kSlotMixed);
                     draw_item_tile(hud, item_atlas, sx, hb_y, kHbSlot, session.inv.player_slots[static_cast<size_t>(36 + i)]);
                 }
                 const ss::ItemStack& held = session.inv.held_item();

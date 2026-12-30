@@ -18,6 +18,7 @@
 #include "physics/player_physics.hpp"
 #include "render/entity_renderer.hpp"
 #include "render/frustum.hpp"
+#include "render/greedy_emit.hpp"
 #include "render/greedy_mesher.hpp"
 #include "render/item_atlas.hpp"
 #include "render/quad_pool.hpp"
@@ -1936,6 +1937,41 @@ void test_optimizations_and_autotool() {
                                (nk == ss::BLK_KIND_AIR || (nk == ss::BLK_KIND_TRANSLUCENT && (st >> 4) != (nst >> 4)));
                     },
                     [](uint16_t) { return false; });
+
+        // The simplified mesh covers exactly the same faces, with no more quads
+        std::vector<ss::PackedQuad> op2, tr2, far_q;
+        ss::greedy_mesh_section_world(wsec, pal, op2, tr2, &far_q);
+        SS_CHECK(op2.size() == op_q.size() && tr2.size() == tr_q.size());
+        SS_CHECK(!far_q.empty() && far_q.size() <= op_q.size());
+        {
+            auto cells = [&](const std::vector<ss::PackedQuad>& qs) {
+                std::vector<uint8_t> hit(6u * 4096u, 0u);
+                for (const auto& q : qs) {
+                    const ss::SectionCover::Box b = ss::quad_local_box(q);
+                    const uint32_t f = ss::quad_face(q);
+                    const int axis = static_cast<int>(f / 2u);
+                    int lo[3] = {b.lo[0], b.lo[1], b.lo[2]}, hi[3] = {b.hi[0], b.hi[1], b.hi[2]};
+                    if ((f & 1u) == 0u) --lo[axis];
+                    hi[axis] = lo[axis] + 1;
+                    for (int y = lo[1]; y < hi[1]; ++y)
+                        for (int z = lo[2]; z < hi[2]; ++z)
+                            for (int x = lo[0]; x < hi[0]; ++x) {
+                                const uint16_t st = wsec.get_local(x, y, z);
+                                const uint16_t nst = wsec.blocks[ss::PaddedSection::index(x + 1 + kDx[f], y + 1 + kDy[f], z + 1 + kDz[f])];
+                                if (is_opaque(st) && !is_opaque(nst)) hit[f * 4096u + static_cast<uint32_t>((y * 16 + z) * 16 + x)] = 1u;
+                            }
+                }
+                return hit;
+            };
+            SS_CHECK(cells(far_q) == cells(op_q));
+        }
+        // One color stays exact, two mixed colors average
+        uint32_t face_mask[256], soft[256];
+        uint16_t face_rows[16];
+        for (uint32_t i = 0; i < 256u; ++i) face_mask[i] = (i % 16u < 8u) ? 0xFF102030u : ((i & 1u) ? 0xFF000000u : 0xFF404040u);
+        for (uint16_t& r : face_rows) r = 0xFFFFu;
+        ss::soften_face_colors(face_mask, face_rows, soft);
+        SS_CHECK(soft[0] == 0xFF102030u && soft[15] == 0xFF202020u);
 
         // Section cover boxes contain every quad, at any density
         for (const auto* set : {&quads, &op_q, &tr_q}) {

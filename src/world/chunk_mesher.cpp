@@ -109,7 +109,8 @@ void greedy_mesh_section_world(
     const PaddedSection& sec,
     const BlockPalette& pal,
     std::vector<PackedQuad>& out_opaque,
-    std::vector<PackedQuad>& out_translucent) {
+    std::vector<PackedQuad>& out_translucent,
+    std::vector<PackedQuad>* out_far) {
     uint32_t op_occ[18][18]{};
     uint32_t tr_occ[18][18]{};
     uint32_t any_interior_op = 0u;
@@ -138,10 +139,18 @@ void greedy_mesh_section_world(
     if (any_interior_op == 0u && any_interior_tr == 0u) return;
 
     auto emit_opaque = [&](const uint32_t* m, uint16_t* rows, uint32_t slice, uint32_t face) {
-        emit_greedy_quads(m, rows, slice, face, [&](uint32_t u, uint32_t v) {
+        auto hidden = [&](uint32_t u, uint32_t v) {
             const uint16_t front = sec.blocks[greedy_front_index(face, slice, u, v)];
             return pal.kind_for_state(front) == BLK_KIND_OPAQUE && pal.color_for_state(front) != 0u;
-        }, out_opaque);
+        };
+        if (out_far) {
+            uint32_t soft[16 * 16];
+            uint16_t far_rows[16];
+            std::copy(rows, rows + 16, far_rows);
+            soften_face_colors(m, rows, soft);
+            emit_greedy_quads(soft, far_rows, slice, face, hidden, *out_far);
+        }
+        emit_greedy_quads(m, rows, slice, face, hidden, out_opaque);
     };
     // Blended quads must not overlap anything, so they never extend past exposed cells
     auto emit_translucent = [&](const uint32_t* m, uint16_t* rows, uint32_t slice, uint32_t face) {
@@ -595,7 +604,8 @@ void ChunkMesherPool::worker_loop() {
         done.generation = job.generation;
         done.opaque_quads.reserve(256);
         done.vis_mask = compute_section_visibility(job.padded, *palette_);
-        greedy_mesh_section_world(job.padded, *palette_, done.opaque_quads, done.translucent_quads);
+        greedy_mesh_section_world(job.padded, *palette_, done.opaque_quads, done.translucent_quads, &done.far_quads);
+        if (done.far_quads.size() * 5u > done.opaque_quads.size() * 4u) std::vector<PackedQuad>().swap(done.far_quads);
 
         {
             std::lock_guard<std::mutex> lk(done_mu_);

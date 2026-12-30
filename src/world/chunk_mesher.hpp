@@ -19,11 +19,13 @@ namespace ss {
 uint64_t compute_section_visibility(const PaddedSection& sec, const BlockPalette& pal);
 
 // Greedy-meshes a 16x16x16 section into separate opaque and translucent PackedQuad lists.
+// `out_far` receives the same opaque surface with softened colors and fewer quads, for distant sections.
 void greedy_mesh_section_world(
     const PaddedSection& sec,
     const BlockPalette& pal,
     std::vector<PackedQuad>& out_opaque,
-    std::vector<PackedQuad>& out_translucent);
+    std::vector<PackedQuad>& out_translucent,
+    std::vector<PackedQuad>* out_far = nullptr);
 
 struct MeshJob {
     SectionKey key;
@@ -37,6 +39,7 @@ struct CompletedMesh {
     uint64_t vis_mask = 0;
     std::vector<PackedQuad> opaque_quads;
     std::vector<PackedQuad> translucent_quads;
+    std::vector<PackedQuad> far_quads;  // empty when simplifying would not pay off
 };
 
 class ChunkMesherPool {

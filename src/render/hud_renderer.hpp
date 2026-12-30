@@ -33,6 +33,8 @@ public:
     void push_textured_rect(float x, float y, float w, float h,
                             float u0, float v0, float u1, float v1, uint32_t rgba = 0xFFFFFFFFu);
     void push_text(float x, float y, float scale, uint32_t rgba, std::string_view text);
+    /// 1x text with a 1 px drop shadow, one quad per glyph.
+    void push_text_shadowed(float x, float y, uint32_t rgba, std::string_view text);
     void push_crosshair(uint32_t win_w, uint32_t win_h, uint32_t rgba = 0xE6FFFFFFu);
     void push_hitmarker(uint32_t win_w, uint32_t win_h, uint32_t rgba = 0xFF33EEFFu);
     void push_cursor(float x, float y);
@@ -70,6 +72,7 @@ private:
     uint32_t cursor_uv0_ = 0;
     uint32_t cursor_uv1_ = 0;
     GlyphUV glyph_uv_[95]{};
+    GlyphUV shadow_uv_[95]{};
 };
 
 }  // namespace ss

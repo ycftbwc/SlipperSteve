@@ -104,6 +104,9 @@ struct Config {
     bool spherical_culling = true;             // Circular horizontal + vertical chunk culling (--no-spherical-cull)
     bool entity_culling = true;                // Voxel DDA entity & nametag occlusion culling (--no-entity-cull)
     bool sky_reuse = true;                     // Keep sky pixels already in the back buffer (--no-sky-reuse)
+    bool color16 = true;                       // RGB565 framebuffer: half the color bandwidth (--no-color16)
+    int simple_terrain = 64;                   // Sections beyond this many blocks use simplified colors (0 = off)
+    bool view_reuse = true;                    // Skip the visibility search while nothing moves (--no-view-reuse)
     bool verify_sky = false;                   // Debug readback check for --sky-reuse (--verify-sky)
     bool dynamic_fps = true;                   // Throttle render rate when window is unfocused (--no-dynamic-fps)
     int unfocused_fps = 15;                    // Target FPS when unfocused (1..60)
@@ -252,6 +255,10 @@ inline CliParseStatus parse_cli(int argc, char** argv, Config& cfg) {
         {"--sky-reuse", &Config::sky_reuse, true},
         {"--no-sky-reuse", &Config::sky_reuse, false},
         {"--verify-sky", &Config::verify_sky, true},
+        {"--color16", &Config::color16, true},
+        {"--no-color16", &Config::color16, false},
+        {"--view-reuse", &Config::view_reuse, true},
+        {"--no-view-reuse", &Config::view_reuse, false},
         {"--dynamic-fps", &Config::dynamic_fps, true},
         {"--no-dynamic-fps", &Config::dynamic_fps, false},
         {"--low-latency", &Config::low_latency, true},
@@ -349,6 +356,9 @@ inline CliParseStatus parse_cli(int argc, char** argv, Config& cfg) {
                 "  --jar-path PATH         Path to local 1.8.9 client jar\n"
                 "  --no-occlusion          Disable section BFS occlusion culling\n"
                 "  --no-sky-reuse          Repaint the whole sky every frame (default: only where it changed)\n"
+                "  --color16 / --no-color16 16-bit colors, a little faster (default on)\n"
+                "  --simple-terrain N      Simplify block colors beyond N blocks (default 64, 0 = off)\n"
+                "  --no-view-reuse         Search for visible sections even when nothing moved\n"
                 "  --verify-sky            Debug: read frames back and fail on stale sky pixels\n"
                 "  --no-spherical-cull     Disable circular horizontal/vertical chunk culling\n"
                 "  --no-entity-cull        Disable voxel DDA entity/nametag occlusion culling\n"
@@ -429,6 +439,10 @@ inline CliParseStatus parse_cli(int argc, char** argv, Config& cfg) {
             const char* v = need_val(key.c_str());
             if (!v) return CliParseStatus::Error;
             cfg.unfocused_fps = std::clamp(static_cast<int>(std::strtol(v, nullptr, 10)), 1, 60);
+        } else if (key == "--simple-terrain") {
+            const char* v = need_val(key.c_str());
+            if (!v) return CliParseStatus::Error;
+            cfg.simple_terrain = std::clamp(static_cast<int>(std::strtol(v, nullptr, 10)), 0, 1000);
         } else if (key == "--fps-limit") {
             const char* v = need_val(key.c_str());
             if (!v) return CliParseStatus::Error;

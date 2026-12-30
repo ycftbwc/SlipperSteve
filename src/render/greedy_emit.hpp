@@ -2,6 +2,7 @@
 
 #include "render/greedy_mesher.hpp"
 
+#include <algorithm>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
@@ -80,6 +81,40 @@ inline void emit_greedy_quads(
 
             const uint16_t keep = static_cast<uint16_t>(~(((1u << w) - 1u) << u));
             for (uint32_t r = v; r < v + h; ++r) active_rows[r] &= keep;
+        }
+    }
+}
+
+/// Averages exposed cell colors over aligned 4x4 tiles, so distant faces merge into larger quads. Shapes are
+/// untouched and tiles of one color keep it exactly.
+inline void soften_face_colors(const uint32_t* mask, const uint16_t rows[16], uint32_t* out) {
+    for (uint32_t tv = 0; tv < 16u; tv += 4u) {
+        for (uint32_t tu = 0; tu < 16u; tu += 4u) {
+            uint32_t sum[3]{};
+            uint32_t n = 0;
+            uint32_t first = 0;
+            bool uniform = true;
+            for (uint32_t v = tv; v < tv + 4u; ++v) {
+                for (uint32_t u = tu; u < tu + 4u; ++u) {
+                    if (((rows[v] >> u) & 1u) == 0u) continue;
+                    const uint32_t c = mask[v * 16u + u];
+                    if (n++ == 0u) first = c;
+                    uniform &= (c == first);
+                    for (uint32_t k = 0; k < 3u; ++k) sum[k] += (c >> (k * 8u)) & 0xFFu;
+                }
+            }
+            if (n == 0u) continue;
+            uint32_t avg = first;
+            if (!uniform) {
+                avg = first & 0xFF000000u;
+                for (uint32_t k = 0; k < 3u; ++k) {
+                    const uint32_t m = (sum[k] + n / 2u) / n;
+                    avg |= std::min((m + 4u) & ~7u, 255u) << (k * 8u);  // coarse steps help neighbors match
+                }
+            }
+            for (uint32_t v = tv; v < tv + 4u; ++v) {
+                for (uint32_t u = tu; u < tu + 4u; ++u) out[v * 16u + u] = avg;
+            }
         }
     }
 }
