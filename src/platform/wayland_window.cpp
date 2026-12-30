@@ -1,5 +1,7 @@
 #include "platform/wayland_window.hpp"
 
+#include "core/clock.hpp"
+
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 #include <linux/input-event-codes.h>
@@ -45,6 +47,11 @@ void xdg_surf_configure(void* data, xdg_surface* surf, uint32_t serial) {
     static_cast<WaylandWindow*>(data)->handle_xdg_surface_configure(serial);
 }
 const xdg_surface_listener kXdgSurfaceListener = {xdg_surf_configure};
+
+void frame_callback_done(void* data, wl_callback*, uint32_t) {
+    static_cast<WaylandWindow*>(data)->on_frame_callback();
+}
+const wl_callback_listener kFrameCallbackListener = {frame_callback_done};
 
 void xdg_top_configure(void* data, xdg_toplevel*, int32_t w, int32_t h, wl_array* states) {
     bool activated = false;
@@ -1104,7 +1111,8 @@ bool WaylandWindow::create(const Config& cfg) {
         return false;
     }
 
-    eglSwapInterval(egl_display_, cfg.vsync ? 1 : 0);
+    pacing_ = cfg.vsync && cfg.vsync_pace;
+    eglSwapInterval(egl_display_, (cfg.vsync && !pacing_) ? 1 : 0);
 
     if (interactive_lock_enabled_ && !ui_open_ && !chat_open_ && pointer_) {
         lock_pointer();
@@ -1133,22 +1141,49 @@ void WaylandWindow::poll_events() {
 }
 
 void WaylandWindow::wait_events_timeout_ms(int timeout_ms) {
+    wait_events_ns(static_cast<uint64_t>(std::max(timeout_ms, 0)) * 1000000ULL);
+}
+
+void WaylandWindow::wait_events_ns(uint64_t timeout_ns) {
     if (!display_) return;
+    while (wl_display_prepare_read(display_) != 0) {
+        wl_display_dispatch_pending(display_);
+    }
     wl_display_flush(display_);
-    wl_display_dispatch_pending(display_);
 
     struct pollfd pfd{};
     pfd.fd = wl_display_get_fd(display_);
     pfd.events = POLLIN;
-    while (wl_display_prepare_read(display_) != 0) {
-        wl_display_dispatch_pending(display_);
-    }
-    if (poll(&pfd, 1, timeout_ms) > 0 && (pfd.revents & POLLIN)) {
+    const struct timespec ts{static_cast<time_t>(timeout_ns / 1000000000ULL), static_cast<long>(timeout_ns % 1000000000ULL)};
+    if (ppoll(&pfd, 1, &ts, nullptr) > 0 && (pfd.revents & POLLIN)) {
         wl_display_read_events(display_);
         wl_display_dispatch_pending(display_);
     } else {
         wl_display_cancel_read(display_);
     }
+}
+
+void WaylandWindow::request_frame_callback() {
+    if (frame_callback_) wl_callback_destroy(frame_callback_);
+    frame_callback_ = wl_surface_frame(surface_);
+    wl_callback_add_listener(frame_callback_, &kFrameCallbackListener, this);
+}
+
+void WaylandWindow::on_frame_callback() {
+    wl_callback_destroy(frame_callback_);
+    frame_callback_ = nullptr;
+    const int64_t now = static_cast<int64_t>(now_ns());
+    if (callback_after_latch_) {
+        pacer_.on_vblank(now);
+        return;
+    }
+    pacer_.on_latch(now);
+    if (!pacer_.wants_probe(now)) return;
+    // Probe: a second callback on an empty commit fires at the refresh that shows our frame
+    callback_after_latch_ = true;
+    request_frame_callback();
+    wl_surface_commit(surface_);
+    wl_display_flush(display_);
 }
 
 int WaylandWindow::backbuffer_age() const {
@@ -1161,10 +1196,22 @@ int WaylandWindow::backbuffer_age() const {
 }
 
 void WaylandWindow::swap_buffers() {
+    if (!pacing_) {
+        eglSwapBuffers(egl_display_, egl_surface_);
+        return;
+    }
+    if (refresh_mhz_ > 0) pacer_.set_period(1000000000000LL / refresh_mhz_);
+    callback_after_latch_ = false;
+    request_frame_callback();
     eglSwapBuffers(egl_display_, egl_surface_);
+    pacer_.on_submit(static_cast<int64_t>(now_ns()));
 }
 
 void WaylandWindow::destroy() {
+    if (frame_callback_) {
+        wl_callback_destroy(frame_callback_);
+        frame_callback_ = nullptr;
+    }
     unlock_pointer();
 
     if (output_mode_switched_) {

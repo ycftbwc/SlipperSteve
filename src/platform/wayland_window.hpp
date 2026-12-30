@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/config.hpp"
+#include "core/vblank_pacer.hpp"
 
 #include <cstdint>
 #include <string>
@@ -11,6 +12,7 @@ struct wl_registry;
 struct wl_compositor;
 struct wl_output;
 struct wl_surface;
+struct wl_callback;
 struct wl_seat;
 struct wl_keyboard;
 struct wl_pointer;
@@ -68,7 +70,11 @@ public:
 
     void poll_events();
     void wait_events_timeout_ms(int timeout_ms);
+    void wait_events_ns(uint64_t timeout_ns);
     void swap_buffers();
+    /// Submit-time pacing for --vsync; null when disabled.
+    const VblankPacer* vblank_pacer() const { return pacing_ ? &pacer_ : nullptr; }
+    void on_frame_callback();
     /// Swaps since the current back buffer was last shown; 0 when its contents are undefined.
     int backbuffer_age() const;
 
@@ -243,6 +249,12 @@ private:
     float render_scale_ = 1.0f;
     bool viewport_scaling_active_ = false;
     bool has_buffer_age_ = false;
+
+    void request_frame_callback();
+    bool pacing_ = false;
+    bool callback_after_latch_ = false;  // false: waiting for the compositor to repaint, true: for the refresh
+    wl_callback* frame_callback_ = nullptr;
+    VblankPacer pacer_{};
     int32_t refresh_mhz_ = 0;
     int32_t pending_width_ = 0;
     int32_t pending_height_ = 0;

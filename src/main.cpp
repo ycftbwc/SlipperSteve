@@ -1632,33 +1632,21 @@ int main(int argc, char** argv) {
                     std::this_thread::yield();
                 }
             }
-        } else if (cfg.vsync && cfg.vsync_pace) {
-            const uint64_t gpu_ns_est = (live_gpu_ms > 0.0) ? static_cast<uint64_t>(live_gpu_ms * 1e6) : 0ULL;
-            const uint64_t work_sample = std::max(input_to_submit_ns, gpu_ns_est);
-            if (work_sample > ewma_work_ns) {
-                ewma_work_ns = (ewma_work_ns + work_sample) / 2ULL;
-            } else {
-                ewma_work_ns = (ewma_work_ns * 7ULL + work_sample) / 8ULL;
-            }
-            const uint64_t period_ns = (window.refresh_mhz() > 0)
-                ? (1000000000000ULL / static_cast<uint64_t>(window.refresh_mhz()))
-                : 16666667ULL;
-            constexpr uint64_t kMarginNs = 1500000ULL;
-            const uint64_t sleep_budget_ns =
-                (period_ns > ewma_work_ns + kMarginNs && period_ns > 2000000ULL)
-                ? std::min<uint64_t>(period_ns - ewma_work_ns - kMarginNs, period_ns - 2000000ULL)
-                : 0ULL;
-            const uint64_t wake_at = t_frame_end + sleep_budget_ns;
-            while (sleep_budget_ns > 0ULL) {
-                const uint64_t now = ss::now_ns();
-                if (now >= wake_at || window.should_close() || g_stop_requested) break;
-                const uint64_t rem_ns = wake_at - now;
-                const uint64_t slice_ns = std::min<uint64_t>(rem_ns, 2000000ULL);
-                struct timespec ts{
-                    static_cast<time_t>(slice_ns / 1000000000ULL),
-                    static_cast<long>(slice_ns % 1000000000ULL)
-                };
-                nanosleep(&ts, nullptr);
+        } else if (const ss::VblankPacer* pacer = window.vblank_pacer()) {
+            // Sleep so the next frame samples input as late as possible and still makes its refresh
+            const uint64_t work_sample = t_before_swap - t_frame_start;
+            ewma_work_ns = (work_sample > ewma_work_ns) ? (ewma_work_ns + work_sample) / 2ULL
+                                                        : (ewma_work_ns * 7ULL + work_sample) / 8ULL;
+            constexpr int64_t kWakeSlackNs = 150'000;
+            constexpr int64_t kMaxSliceNs = 1'000'000;
+            const int64_t lock_deadline = static_cast<int64_t>(t_frame_end) + 40'000'000;
+            for (;;) {
+                const int64_t now = static_cast<int64_t>(ss::now_ns());
+                const int64_t wake = pacer->locked()
+                    ? pacer->next_submit(now) - static_cast<int64_t>(ewma_work_ns) - kWakeSlackNs
+                    : lock_deadline;
+                if (now >= wake || window.should_close() || g_stop_requested) break;
+                window.wait_events_ns(static_cast<uint64_t>(std::min(wake - now, kMaxSliceNs)));
                 if (online_mode && session.has_incoming()) {
                     session.drain_rx_only(ss::now_ns(), cfg);
                 }

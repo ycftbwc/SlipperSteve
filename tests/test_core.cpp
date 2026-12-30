@@ -2,6 +2,7 @@
 #include "core/bench.hpp"
 #include "core/config.hpp"
 #include "core/disk_cache.hpp"
+#include "core/vblank_pacer.hpp"
 #include "core/types.hpp"
 #include "game/combat.hpp"
 #include "game/entities.hpp"
@@ -2320,6 +2321,74 @@ void test_sky_tiles() {
     SS_CHECK(!cfg.sky_reuse && cfg.verify_sky);
 }
 
+// Compositor model: a commit is latched at once when no flip is pending, else at the next refresh. A latched
+// frame is shown at the first refresh at least `cost` after the latch. A probe adds a repaint after that.
+void test_vblank_pacer() {
+    constexpr int64_t kPeriod = 12'997'000;       // what the output reports
+    constexpr int64_t kRealPeriod = 13'040'000;   // what it does (LG W1943 over HDMI)
+    auto simulate = [&](int64_t cost, int64_t stall_every, double& mean_ms, int& late) {
+        ss::VblankPacer p(kPeriod);
+        SS_CHECK(!p.locked());
+        const int64_t t0 = 5'000'000'000;
+        auto vblank_after = [&](int64_t t) { return t0 + ((t - t0) / kRealPeriod + 1) * kRealPeriod; };
+        int64_t now = t0 + 4'000'000;
+        int64_t busy_until = 0;
+        double sum = 0.0;
+        late = 0;
+        constexpr int kFrames = 6000, kWarm = 1000;
+        for (int i = 0; i < kFrames; ++i) {
+            const int64_t submit = now;
+            const int64_t latch = (busy_until > submit) ? busy_until + 60'000 : submit + 200'000;
+            const int64_t shown = vblank_after(latch + cost);
+            busy_until = shown;
+            p.on_submit(submit);
+            const int64_t latch_cb = latch + 50'000 + (i * 7919) % 90'000;
+            int64_t probe_cb = INT64_MAX;
+            bool latched = false;
+            for (;;) {
+                const int64_t target = p.locked() ? p.next_submit(now) : submit + 40'000'000;
+                const int64_t next_ev = latched ? probe_cb : latch_cb;
+                if (next_ev >= target) {
+                    SS_CHECK(target >= now && target - now <= 3 * kPeriod + 40'000'000);
+                    now = target;
+                    break;
+                }
+                now = std::max(now, next_ev);
+                if (!latched) {
+                    latched = true;
+                    p.on_latch(now);
+                    if (p.wants_probe(now)) {
+                        probe_cb = shown + 80'000 + (i * 104729) % 200'000;
+                        busy_until = shown + kRealPeriod;
+                    }
+                } else {
+                    probe_cb = INT64_MAX;
+                    p.on_vblank(now);
+                }
+            }
+            if (stall_every > 0 && i % stall_every == stall_every - 1) now += 9'000'000;  // hitch
+            if (i >= kWarm) {
+                sum += static_cast<double>(shown - submit) * 1e-6;
+                late += (shown - submit > 9'000'000) ? 1 : 0;
+            }
+        }
+        mean_ms = sum / (kFrames - kWarm);
+        SS_CHECK(std::abs(p.period_ns() - kRealPeriod) < 2'000);
+        return p.margin_ns();
+    };
+    double ms = 0.0;
+    int n = 0;
+    // Fast frames: on screen a few ms after submission, with only rare probe or adaptation misses
+    int64_t margin = simulate(900'000, 0, ms, n);
+    SS_CHECK(ms < 2.8 && margin <= 2'600'000 && n < 50);
+    // Slow frames: the margin grows until they make their refresh
+    margin = simulate(4'000'000, 0, ms, n);
+    SS_CHECK(margin >= 3'500'000 && ms < 5.3 && n < 100);
+    // Hitches must not leave frames queued behind each other for good
+    simulate(900'000, 50, ms, n);
+    SS_CHECK(ms < 5.0 && n < 250);
+}
+
 }  // namespace
 
 int main() {
@@ -2336,6 +2405,7 @@ int main() {
     test_hud_state_and_audio();
     test_optimizations_and_autotool();
     test_sky_tiles();
+    test_vblank_pacer();
     std::printf("All SlipperSteve M1-M7 tests passed.\n");
     return 0;
 }

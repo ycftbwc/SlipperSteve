@@ -110,7 +110,7 @@ struct Config {
     int fps_limit = 0;                         // Optional focused FPS cap (0 = uncapped, 1..1000)
     bool low_latency = false;                  // Minimize GPU queue depth (max_in_flight=1, disable glthread buffering)
     int max_in_flight = 0;                     // 0 = auto (2 uncapped, 1 on --vsync or --low-latency), or explicit 1..3
-    bool vsync_pace = true;                    // Reflex-style JIT VSync frame pacer (--no-vsync-pace to disable)
+    bool vsync_pace = true;                    // Submit just before each refresh under --vsync (--no-vsync-pace to disable)
     OutputModeSpec output_mode{};              // Opt-in wlr-output-management mode (--output-mode WxH[@Hz]|list)
 
     uint32_t effective_max_in_flight() const {
@@ -326,7 +326,7 @@ inline CliParseStatus parse_cli(int argc, char** argv, Config& cfg) {
                 "  --chunks N              Chunk radius 0..16 (--render-distance, default 8)\n"
                 "  --fov DEG               Static FOV in degrees (default 89.0)\n"
                 "  --sens F                Mouse sensitivity 0.0..2.0 (--sensitivity, default 1.0)\n"
-                "  --vsync / --no-vsync    Enable or disable VSync\n"
+                "  --vsync / --no-vsync    One frame per refresh, submitted just before it: lowest latency without tearing\n"
                 "  --tearing / --no-tearing Wayland async tearing hint (default on)\n"
                 "  --glthread / --no-glthread Toggle mesa_glthread before EGL init\n"
                 "  --hit-delay-fix         Enable 1.7-style hit delay fix (default off)\n"
@@ -357,7 +357,7 @@ inline CliParseStatus parse_cli(int argc, char** argv, Config& cfg) {
                 "  --fps-limit N           Optional focused FPS cap 0..1000 (default 0 = uncapped)\n"
                 "  --low-latency           Minimize GPU queue depth (max-in-flight=1, no-glthread)\n"
                 "  --max-in-flight N       Explicit GPU frames-in-flight 1..3 (default auto)\n"
-                "  --vsync-pace / --no-vsync-pace Toggle JIT VSync input pacing (default on)\n"
+                "  --no-vsync-pace         Plain EGL vsync instead of refresh-timed submission\n"
                 "  --output-mode WxH[@Hz]|list Switch display mode for run and restore on exit\n"
                 "  --cmd STRING            Send chat/command after joining (repeatable)\n"
                 "  --auto-quit N           Exit cleanly after N seconds\n"
