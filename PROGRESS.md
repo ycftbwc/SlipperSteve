@@ -2,7 +2,7 @@
 
 Last updated: 2026-12-30  
 Repository: https://github.com/ycftbwc/SlipperSteve  
-Current Milestone: **Vanilla Ladders, Reach & Shapes, Big Lobbies** (`61377cb`)
+Current Milestone: **Game-Only FPS Pass** (`38b5976`)
 
 ---
 
@@ -460,6 +460,20 @@ Current Milestone: **Vanilla Ladders, Reach & Shapes, Big Lobbies** (`61377cb`)
   - Same-frame GPU occlusion tests (conditional rendering on section cover boxes). 58% of drawn quads are in fully hidden sections, but skipping them gave erratic FPS (`584-832` vs a steady `615`) and 97% of groups had to be drawn while walking.
   - Meshing each slice in both directions: 1% fewer quads for twice the work.
 - Not targetable: paintings (`S10` is not parsed).
+
+### Game-Only FPS Pass (`38b5976`)
+- **Entities first** (`begin_world_pass(..., draw_first)`): they occlude the world instead of being painted over it. Also fixes players behind glass missing its tint.
+- **One-layer HUD**: hotbar panel and slots premixed (`mix_over`), drop shadows baked into 9x9 glyphs (`push_text_shadowed`).
+- **View reuse** (`--no-view-reuse`): visibility, sort, sky marks and draw keys are kept while camera and world are unchanged.
+- **Simplified distant colors** (`--simple-terrain N`, default 64, 0 = off): second mesh per section with colors averaged over 4x4 faces. Same silhouette. Changed 0.7% of the pixels in the lobby view.
+- **RGB565 framebuffer** (`--no-color16`): earlier it lost to 24-bit because clears were slow without CCS. Sky reuse removed those clears.
+- **Results** (medians; GPU ~`200-225 MHz`):
+  - Close-up server view: `1089 -> 1223 FPS` (+12%); `1170` without RGB565, `1181` without view reuse.
+  - `--chunks 8`: `1469 -> 1632` (+11%), all of it from RGB565. `--hud`: `1411 -> 1582`.
+  - 120-player lobby, undisturbed runs: standing ~`524 -> 630`, walking ~`550 -> 650`. Distant colors are 4-9% of that.
+  - Pika join lobby: unchanged within noise.
+- **The close-up "gap" is explained**: the same scene rendered off screen costs `0.77 ms` against `0.80 ms` on screen, so it is the cost of the scene, not of scanout.
+- `--verify-sky`: 0 bad pixels in lobby (standing, walking) and all mock E2E runs.
 
 ---
 
