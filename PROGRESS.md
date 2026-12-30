@@ -472,6 +472,7 @@ Current Milestone: **Game-Only FPS Pass** (`38b5976`)
   - `--chunks 8`: `1469 -> 1632` (+11%), all of it from RGB565. `--hud`: `1411 -> 1582`.
   - 120-player lobby, undisturbed runs: standing ~`524 -> 630`, walking ~`550 -> 650`. Distant colors are 4-9% of that.
   - Pika join lobby: unchanged within noise.
+- **`--vsync` pacer fix** (`23578e4`): one of six runs measured `11 ms` submit-to-screen instead of `2.5`. A late probe answer skewed the learned refresh period and the prediction drifted. Reproduced in the compositor model (`1.8 -> 7.6 ms`, or stuck for good) and fixed there; the test now covers delayed probes. CPU bursts did not reproduce it on the real display. Normal runs: `2.4-2.5 ms` in 5 of 5.
 - **The close-up "gap" is explained**: the same scene rendered off screen costs `0.77 ms` against `0.80 ms` on screen, so it is the cost of the scene, not of scanout.
 - `--verify-sky`: 0 bad pixels in lobby (standing, walking) and all mock E2E runs.
 
