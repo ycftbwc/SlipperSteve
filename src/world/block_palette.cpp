@@ -127,7 +127,7 @@ void BlockPalette::init_defaults(bool remove_ground_foliage) {
 
     // Unconditionally cull all ground foliage/crops/vines that do not impede movement
     (void)remove_ground_foliage;
-    for (int id : {31, 32, 37, 38, 39, 40, 59, 83, 104, 105, 106, 115, 141, 142, 175}) {
+    for (int id : {31, 32, 37, 38, 39, 40, 59, 83, 104, 105, 115, 141, 142, 175}) {
         set_all_meta(id, 0u, BLK_KIND_AIR);
     }
 
@@ -225,6 +225,7 @@ void BlockPalette::init_defaults(bool remove_ground_foliage) {
     for (const WoodVariant& we : kWoodExtras) {
         set_all_meta(we.id, kWoodColors[we.wood_idx]);
     }
+    set_all_meta(106, rgba(58, 118, 44, 150), BLK_KIND_TRANSLUCENT);  // vine (climbable)
     set_all_meta(108, rgba(152, 78, 62));  // brick_stairs
     set_all_meta(109, rgba(122, 122, 124));// stone_brick_stairs
     set_all_meta(110, rgba(110, 96, 116)); // mycelium
@@ -327,7 +328,7 @@ void BlockPalette::load_from_local_packs(const std::string& pack_dir, const std:
         uint64_t key;
     };
     constexpr uint32_t kPalMagic = 0x53535032u;
-    uint64_t cache_key = fnv1a_str("SS_PAL_V2", 14695981039346656037ULL);
+    uint64_t cache_key = fnv1a_str("SS_PAL_V3", 14695981039346656037ULL);
     const uint8_t rgf_byte = remove_ground_foliage ? 1u : 0u;
     cache_key = fnv1a_64(&rgf_byte, 1u, cache_key);
     cache_key = fingerprint_files(cache_key, candidate_paths);

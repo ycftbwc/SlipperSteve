@@ -139,6 +139,30 @@ void test_frustum() {
     const ss::Mat4 proj = ss::mat4_perspective_reversed_z(90.0f * kDegToRad, 1.0f, 0.1f, 500.0f);
     const ss::Mat4 view = ss::mat4_look_mc({0.0f, 0.0f, 0.0f}, 0.0f, 0.0f);  // Looking +Z
     const ss::Frustum f = ss::Frustum::from_view_proj(ss::mat4_mul(proj, view));
+    // The 4-wide tests agree with the plane-by-plane definition
+    uint32_t rs = 7u;
+    auto rf = [&](float lo, float hi) {
+        rs = rs * 1664525u + 1013904223u;
+        return lo + (hi - lo) * (static_cast<float>(rs >> 8) / 16777216.0f);
+    };
+    int classes[3]{};
+    for (int i = 0; i < 20000; ++i) {
+        const float c[3] = {rf(-90, 90), rf(-20, 140), rf(-90, 90)};
+        const float e[3] = {rf(0, 9), rf(0, 9), rf(0, 9)};
+        int want = 2;
+        for (const ss::Plane& p : f.planes) {
+            const float d = p.a * c[0] + p.b * c[1] + p.c * c[2] + p.d;
+            const float r = p.abs_a * e[0] + p.abs_b * e[1] + p.abs_c * e[2];
+            if (d + r < -1e-3f) want = 0;
+            else if (d + r < 1e-3f || std::abs(d - r) < 1e-3f) { want = -1; break; }  // too close to call
+            else if (d - r < 0.0f && want == 2) want = 1;
+            if (want == 0) break;
+        }
+        if (want < 0) continue;
+        SS_CHECK(f.classify_aabb_center_extent(c[0], c[1], c[2], e[0], e[1], e[2]) == want);
+        ++classes[want];
+    }
+    SS_CHECK(classes[0] > 100 && classes[1] > 100 && classes[2] > 100);
 
     SS_CHECK(f.aabb_visible(-1.0f, -1.0f, 10.0f, 1.0f, 1.0f, 12.0f));
     SS_CHECK(!f.aabb_visible(-1.0f, -1.0f, -20.0f, 1.0f, 1.0f, -10.0f));
@@ -607,7 +631,7 @@ void test_physics_and_collisions() {
     p.reset_spawn(8.5, 64.0, 14.2, 0.0f, 0.0f);
     p.on_ground = true;
     for (int t = 0; t < 15; ++t) p.tick(in, world);
-    SS_CHECK(p.pos_z < 15.0 && p.pos_y < 64.1);
+    SS_CHECK(std::abs(p.pos_z - (15.375 - 0.3)) < 1e-6 && p.pos_y < 64.1);  // post only: fences do not join slabs
 
     // 4. Sneak edge-clamp prevents falling off chunk edge at z=16
     p.reset_spawn(8.5, 64.0, 15.5, 0.0f, 0.0f);
@@ -1159,14 +1183,14 @@ void test_entities_and_combat() {
     SS_CHECK(mgr.handle_packet(0x0C, sp_neg.buf.data(), sp_neg.buf.size()));
     SS_CHECK(std::abs(mgr.find(203)->pitch - (-90.0f)) < 1e-4f);
 
-    // Cobweb (30) & ladder (65) targetable by raycast_world_block while non-collidable in physics
+    // Cobweb (30) is targetable but not solid; ladder (65) is both, as a 0.125 plate
     SS_CHECK(pillar_w.set_block_state(0, 65, 2, 30 << 4));
     SS_CHECK(pillar_w.set_block_state(0, 66, 2, (65 << 4) | 2));
     ss::SmallBoxList phys_empty;
     ss::get_block_collision_boxes_fast(0, 65, 2, 30 << 4, &pillar_w, phys_empty);
     SS_CHECK(phys_empty.empty());
     ss::get_block_collision_boxes_fast(0, 66, 2, (65 << 4) | 2, &pillar_w, phys_empty);
-    SS_CHECK(phys_empty.empty());
+    SS_CHECK(phys_empty.count == 1u && std::abs(phys_empty.data[0].min_z - 2.875) < 1e-9);
     ss::RaycastResult web_hit{}, lad_hit{};
     SS_CHECK(ss::raycast_world_block(ss::Vec3{0.5f, 65.5f, 0.0f}, ss::Vec3{0.0f, 0.0f, 1.0f}, 4.5, pillar_w, web_hit));
     SS_CHECK(web_hit.kind == ss::RaycastResult::Kind::BLOCK && web_hit.bx == 0 && web_hit.by == 65 && web_hit.bz == 2);
@@ -2389,6 +2413,225 @@ void test_vblank_pacer() {
     SS_CHECK(ms < 5.0 && n < 250);
 }
 
+// One empty chunk at (0, 0) whose section y=48..63 has a stone floor at y=63
+void load_flat_chunk(ss::ChunkWorld& w) {
+    ss::ByteWriter b;
+    b.write_i32(0);
+    b.write_i32(0);
+    b.write_bool(true);
+    b.write_u16(1u << 3);
+    b.write_varint(8192 + 2048 + 2048 + 256);
+    std::vector<uint8_t> sec(8192, 0);
+    for (size_t i = 0; i < 256u; ++i) sec[(15u * 256u + i) * 2u] = 1u << 4;
+    b.write_bytes(sec.data(), sec.size());
+    b.buf.resize(b.buf.size() + 2048 + 2048 + 256, 0xFFu);
+    SS_CHECK(w.apply_map_chunk(b.buf.data(), b.buf.size()));
+}
+
+void test_ladders_and_shapes() {
+    auto st = [](int id, int meta = 0) { return static_cast<uint16_t>((id << 4) | meta); };
+    constexpr double kMaxZ = 8.875 - 0.3;  // ladder plate front minus half a player
+
+    // Climbing: wall at z=9 from y=64..69, ladders on its north face (meta 2)
+    for (const int climbable : {65, 106}) {
+        ss::ChunkWorld w;
+        load_flat_chunk(w);
+        for (int y = 64; y < 70; ++y) {
+            SS_CHECK(w.set_block_state(8, y, 9, st(1)));
+            SS_CHECK(w.set_block_state(8, y, 8, climbable == 65 ? st(65, 2) : st(106, 1)));
+        }
+        const double stop_z = (climbable == 65) ? kMaxZ : 8.7;  // vines are not solid, the wall behind is
+        ss::PlayerPhysics p;
+        p.reset_spawn(8.5, 64.0, 7.5, 0.0f, 0.0f);
+        p.on_ground = true;
+        ss::PlayerInput in{};
+        in.forward = true;
+        for (int t = 0; t < 20; ++t) p.tick(in, w);
+        SS_CHECK(std::abs(p.pos_z - stop_z) < 1e-9);
+        SS_CHECK(p.pos_y > 64.5);
+        // Steady vanilla climb speed: (0.2 - 0.08) * 0.98
+        const double y0 = p.pos_y;
+        for (int t = 0; t < 10; ++t) p.tick(in, w);
+        SS_CHECK(std::abs((p.pos_y - y0) / 10.0 - 0.1176) < 1e-4);
+
+        // Sneaking holds still, letting go slides down at no more than 0.15 per tick
+        in = ss::PlayerInput{};
+        in.sneak = true;
+        for (int t = 0; t < 3; ++t) p.tick(in, w);
+        const double held = p.pos_y;
+        for (int t = 0; t < 10; ++t) p.tick(in, w);
+        SS_CHECK(std::abs(p.pos_y - held) < 1e-9);
+        in.sneak = false;
+        for (int t = 0; t < 8; ++t) {
+            const double before = p.pos_y;
+            p.tick(in, w);
+            SS_CHECK(before - p.pos_y <= 0.15 + 1e-9);
+        }
+        SS_CHECK(p.pos_y < held - 0.5);
+
+        // All the way up and onto the wall
+        in.forward = true;
+        for (int t = 0; t < 120 && !(p.on_ground && p.pos_y >= 70.0); ++t) p.tick(in, w);
+        SS_CHECK(p.pos_y >= 70.0 && p.on_ground);
+    }
+
+    // Only the block at the feet counts: a ladder at head height does not stop a fall
+    {
+        ss::ChunkWorld w;
+        load_flat_chunk(w);
+        SS_CHECK(w.set_block_state(8, 70, 8, st(65, 2)));
+        ss::PlayerPhysics p;
+        p.reset_spawn(8.5, 69.0, 8.3, 0.0f, 0.0f);
+        p.motion_y = -0.5;
+        p.tick(ss::PlayerInput{}, w);
+        SS_CHECK(p.pos_y < 68.6);
+    }
+
+    // Solid shapes
+    ss::ChunkWorld w;
+    load_flat_chunk(w);
+    ss::SmallBoxList b;
+    auto boxes_of = [&](int id, int meta) {
+        SS_CHECK(w.set_block_state(5, 64, 5, st(id, meta)));
+        ss::get_block_collision_boxes_fast(5, 64, 5, st(id, meta), &w, b);
+        return b.count;
+    };
+    SS_CHECK(boxes_of(60, 7) == 1 && b.data[0].max_y == 65.0);     // farmland is a full cube to walk on
+    SS_CHECK(boxes_of(154, 0) == 5);                                // hopper has walls
+    SS_CHECK(boxes_of(140, 0) == 1 && b.data[0].max_y == 64.375);   // flower pot
+    SS_CHECK(boxes_of(144, 3) == 1 && b.data[0].max_z == 5.5);      // skull on a wall
+    SS_CHECK(boxes_of(34, 1) == 2);                                 // piston head and arm
+    SS_CHECK(boxes_of(77, 1) == 0 && boxes_of(68, 2) == 0 && boxes_of(106, 1) == 0);
+
+    // Fences join cubes, gates and their own kind, not chests, glass, ladders or the other fence material
+    auto fence_width = [&](int neighbor) {
+        SS_CHECK(w.set_block_state(6, 64, 5, neighbor < 0 ? uint16_t{0} : st(neighbor)));
+        boxes_of(85, 0);
+        return b.data[b.count - 1u].max_x;
+    };
+    for (const int joins : {1, 5, 85, 107, 188, 52, 165}) SS_CHECK(fence_width(joins) == 6.0);
+    for (const int apart : {-1, 20, 54, 65, 44, 53, 86, 113, 139, 166, 18}) SS_CHECK(fence_width(apart) == 5.625);
+    // Wall between two walls is one 1.5 tall box
+    SS_CHECK(w.set_block_state(6, 64, 5, st(139)) && w.set_block_state(4, 64, 5, st(139)));
+    SS_CHECK(boxes_of(139, 0) == 1 && b.data[0].min_x == 5.0 && b.data[0].max_x == 6.0 &&
+             b.data[0].min_z == 5.3125 && b.data[0].max_y == 65.5);
+    // Pane with one neighbor reaches exactly to the middle
+    SS_CHECK(w.set_block_state(4, 64, 5, 0));
+    SS_CHECK(w.set_block_state(6, 64, 5, st(1)));
+    SS_CHECK(boxes_of(102, 0) == 1 && b.data[0].min_x == 5.5 && b.data[0].max_x == 6.0);
+    // Stairs: straight, outer corner (step shrinks to a quarter), inner corner (extra quarter)
+    SS_CHECK(w.set_block_state(6, 64, 5, 0));
+    SS_CHECK(boxes_of(53, 0) == 2 && b.data[1].min_x == 5.5 && b.data[1].max_z == 6.0);
+    SS_CHECK(w.set_block_state(6, 64, 5, st(53, 3)));  // north-facing stair ahead of an east-facing one
+    SS_CHECK(boxes_of(53, 0) == 2 && b.data[1].min_x == 5.5 && b.data[1].max_z == 5.5);
+    SS_CHECK(w.set_block_state(6, 64, 5, 0) && w.set_block_state(4, 64, 5, st(53, 3)));
+    SS_CHECK(boxes_of(53, 0) == 3 && b.data[2].max_x == 5.5 && b.data[2].max_z == 5.5);
+}
+
+void test_reach() {
+    auto st = [](int id, int meta = 0) { return static_cast<uint16_t>((id << 4) | meta); };
+    ss::ChunkWorld w;
+    load_flat_chunk(w);
+
+    // Every targetable block has a selection shape the ray through its center line can hit, inside its own cell
+    for (int id = 1; id < 198; ++id) {
+        const bool never = (id >= 8 && id <= 11) || id == 36 || id == 51;
+        for (int meta = 0; meta < 16; ++meta) {
+            SS_CHECK(w.set_block_state(5, 65, 5, st(id, meta)));
+            ss::SmallBoxList b;
+            ss::get_block_selection_boxes(5, 65, 5, st(id, meta), &w, b);
+            if (never) {
+                SS_CHECK(b.empty());
+                continue;
+            }
+            if (id == 106 && meta == 0) continue;  // vine attached to nothing
+            if (id == 92 && meta > 6) continue;    // cakes have six bites
+            SS_CHECK(!b.empty());
+            for (const ss::AABB& box : b) {
+                SS_CHECK(box.min_x >= 5.0 && box.max_x <= 6.0 && box.min_y >= 65.0 && box.max_y <= 66.0 &&
+                         box.min_z >= 5.0 && box.max_z <= 6.0);
+                SS_CHECK(box.min_x < box.max_x && box.min_y < box.max_y && box.min_z < box.max_z);
+                // Aim straight down at the middle of each box
+                const double cx = (box.min_x + box.max_x) * 0.5, cz = (box.min_z + box.max_z) * 0.5;
+                ss::RaycastResult r{};
+                SS_CHECK(ss::raycast_world_block_d(cx, 68.0, cz, 0.0, -1.0, 0.0, 4.5, w, r));
+                SS_CHECK(r.bx == 5 && r.by == 65 && r.bz == 5 && r.face == 1);
+            }
+        }
+    }
+    SS_CHECK(w.set_block_state(5, 65, 5, 0));
+
+    // Button on a wall: hit when aimed at, and the wall beside it otherwise
+    SS_CHECK(w.set_block_state(5, 65, 6, st(1)) && w.set_block_state(5, 65, 5, st(77, 4)));
+    ss::RaycastResult r{};
+    SS_CHECK(ss::raycast_world_block_d(5.5, 65.5, 2.0, 0.0, 0.0, 1.0, 4.5, w, r) && r.bz == 5 && r.face == 2);
+    SS_CHECK(ss::raycast_world_block_d(5.1, 65.5, 2.0, 0.0, 0.0, 1.0, 4.5, w, r) && r.bz == 6);
+    // From inside a shape the ray hits its far side
+    SS_CHECK(w.set_block_state(5, 65, 5, st(30)));
+    SS_CHECK(ss::raycast_world_block_d(5.5, 65.5, 5.25, 0.0, 0.0, 1.0, 4.5, w, r));
+    SS_CHECK(r.bz == 5 && r.face == 3 && std::abs(r.dist - 0.75) < 1e-9);
+    // 4.5 block reach is inclusive to the last bit and not beyond
+    SS_CHECK(w.set_block_state(5, 65, 5, 0));
+    SS_CHECK(ss::raycast_world_block_d(5.5, 65.5, 1.501, 0.0, 0.0, 1.0, 4.5, w, r) && r.bz == 6);
+    SS_CHECK(!ss::raycast_world_block_d(5.5, 65.5, 1.499, 0.0, 0.0, 1.0, 4.5, w, r));
+
+    // A miss blocks clicks only while the button stays down
+    ss::CombatTracker ct;
+    ct.on_miss(false);
+    ct.end_tick(true);
+    SS_CHECK(!ct.can_left_click(false));
+    ct.end_tick(false);
+    SS_CHECK(ct.can_left_click(false));
+
+    // Objects: what can be targeted, with vanilla sizes
+    ss::ChunkWorld air;
+    ss::EntityManager mgr;
+    auto spawn_object = [&](int32_t eid, int8_t type, double z, int32_t data = 0) {
+        ss::ByteWriter o;
+        o.write_varint(eid);
+        o.write_i8(type);
+        o.write_i32(16);
+        o.write_i32(64 * 32);
+        o.write_i32(static_cast<int32_t>(z * 32.0));
+        o.write_i8(0);
+        o.write_i8(0);
+        o.write_i32(data);
+        if (data != 0) { o.write_i16(0); o.write_i16(0); o.write_i16(0); }
+        SS_CHECK(mgr.handle_packet(0x0E, o.buf.data(), o.buf.size()));
+    };
+    auto look = [&](double eye_y, double reach_e = 3.0) {
+        return ss::raycast_combat_d(0.5, eye_y, 0.0, 0.0f, 0.0f, reach_e > 3.0 ? 5.0 : 4.5, reach_e, 1, air, mgr);
+    };
+    for (const int8_t type : {int8_t{1}, int8_t{10}, int8_t{50}, int8_t{51}, int8_t{63}, int8_t{70}}) {
+        mgr.clear();
+        spawn_object(7, type, 2.5);
+        SS_CHECK(look(64.3).entity_id == 7);
+    }
+    for (const int8_t type : {int8_t{2}, int8_t{60}, int8_t{61}, int8_t{64}, int8_t{65}, int8_t{66}}) {
+        mgr.clear();
+        spawn_object(7, type, 2.0);
+        SS_CHECK(look(64.1).kind == ss::RaycastResult::Kind::MISS);
+    }
+    // Item frame in block z=2 hanging on the south wall, facing north: plate at z=2.9375..3.0
+    mgr.clear();
+    spawn_object(8, 71, 2.0, 2);
+    const ss::AABB fb = mgr.find(8)->bounding_box();
+    SS_CHECK(std::abs(fb.min_z - 2.9375) < 1e-6 && std::abs(fb.max_z - 3.0) < 1e-6);
+    SS_CHECK(std::abs(fb.min_y - 64.125) < 1e-6 && std::abs(fb.max_x - 0.875) < 1e-6);
+    SS_CHECK(look(64.5).entity_id == 8 && look(64.05).kind == ss::RaycastResult::Kind::MISS);
+
+    // Entity reach: 3.0 in survival, 6.0 in creative
+    mgr.clear();
+    ss::ByteWriter sp;
+    sp.write_varint(9);
+    for (int i = 0; i < 16; ++i) sp.write_u8(9);
+    sp.write_i32(16); sp.write_i32(64 * 32); sp.write_i32(5 * 32);
+    sp.write_i8(0); sp.write_i8(0); sp.write_i16(-1); sp.write_u8(0x7F);
+    SS_CHECK(mgr.handle_packet(0x0C, sp.buf.data(), sp.buf.size()));
+    SS_CHECK(look(65.0).kind == ss::RaycastResult::Kind::MISS);
+    SS_CHECK(look(65.0, 6.0).entity_id == 9);
+}
+
 }  // namespace
 
 int main() {
@@ -2406,6 +2649,8 @@ int main() {
     test_optimizations_and_autotool();
     test_sky_tiles();
     test_vblank_pacer();
+    test_ladders_and_shapes();
+    test_reach();
     std::printf("All SlipperSteve M1-M7 tests passed.\n");
     return 0;
 }

@@ -24,39 +24,40 @@ float mc_pitch_deg(int8_t raw) {
 void mob_dimensions(uint8_t type, float& hw, float& h) {
     switch (type) {
         case 30: hw = 0.25f; h = 1.975f; break;  // ArmorStand
-        case 50: hw = 0.3f; h = 1.7f; break;     // Creeper
-        case 51: hw = 0.3f; h = 1.95f; break;    // Skeleton
         case 52: hw = 0.7f; h = 0.9f; break;     // Spider
         case 53: hw = 1.8f; h = 10.8f; break;    // Giant
         case 54:
         case 57:
-        case 66:
-        case 120: hw = 0.3f; h = 1.95f; break;   // Zombie / PigZombie / Witch / Villager
+        case 66: hw = 0.3f; h = 1.95f; break;    // Zombie / PigZombie / Witch
         case 55:
-        case 62: hw = 0.5f; h = 1.0f; break;     // Slime / MagmaCube
+        case 62: hw = 0.255f; h = 0.51f; break;  // Slime / MagmaCube, scaled by metadata
         case 56: hw = 2.0f; h = 4.0f; break;     // Ghast
         case 58: hw = 0.3f; h = 2.9f; break;     // Enderman
         case 59: hw = 0.35f; h = 0.5f; break;    // CaveSpider
         case 60:
-        case 65:
-        case 67:
-        case 93:
-        case 101: hw = 0.25f; h = 0.7f; break;   // Silverfish / Bat / Chicken / Rabbit
-        case 61: hw = 0.3f; h = 1.8f; break;     // Blaze
+        case 67: hw = 0.2f; h = 0.3f; break;     // Silverfish / Endermite
         case 64: hw = 0.45f; h = 3.5f; break;    // Wither
+        case 65: hw = 0.25f; h = 0.9f; break;    // Bat
         case 68: hw = 0.425f; h = 0.85f; break;  // Guardian
-        case 90:
+        case 90: hw = 0.45f; h = 0.9f; break;    // Pig
         case 91:
-        case 95:
-        case 96:
-        case 98: hw = 0.45f; h = 0.9f; break;    // Pig / Sheep / Wolf / Ocelot
-        case 92: hw = 0.45f; h = 1.4f; break;    // Cow
+        case 92:
+        case 96: hw = 0.45f; h = 1.3f; break;    // Sheep / Cow / Mooshroom
+        case 93: hw = 0.2f; h = 0.7f; break;     // Chicken
         case 94: hw = 0.475f; h = 0.95f; break;  // Squid
+        case 95: hw = 0.3f; h = 0.8f; break;     // Wolf
         case 97: hw = 0.35f; h = 1.9f; break;    // SnowMan
+        case 98:
+        case 101: hw = 0.3f; h = 0.7f; break;    // Ocelot / Rabbit
         case 99: hw = 0.7f; h = 2.9f; break;     // IronGolem
         case 100: hw = 0.7f; h = 1.6f; break;    // Horse
-        default: hw = 0.35f; h = 1.4f; break;
+        default: hw = 0.3f; h = 1.8f; break;     // Creeper, Skeleton, Blaze, Villager and Entity's default
     }
+}
+
+bool is_ageable(uint8_t type) {
+    return (type >= 90 && type <= 93) || type == 95 || type == 96 || type == 98 ||
+           type == 100 || type == 101 || type == 120;
 }
 
 void init_entity_fixed_pos(Entity& e, int32_t sx, int32_t sy, int32_t sz) {
@@ -114,9 +115,12 @@ bool parse_entity_metadata(ByteReader& r, Entity& e) {
                     if (idx == 12 && (e.mob_type == 54 || e.mob_type == 57)) {
                         if (b != 0) { e.half_width = 0.15f; e.height = 0.975f; }
                         else        { e.half_width = 0.30f; e.height = 1.95f; }
+                    } else if (idx == 12 && is_ageable(e.mob_type)) {
+                        mob_dimensions(e.mob_type, e.half_width, e.height);
+                        if (b < 0) { e.half_width *= 0.5f; e.height *= 0.5f; }
                     } else if (idx == 13 && e.mob_type == 51) {
                         if (b == 1) { e.half_width = 0.36f; e.height = 2.535f; }
-                        else        { e.half_width = 0.30f; e.height = 1.95f; }
+                        else        { e.half_width = 0.30f; e.height = 1.80f; }
                     } else if (idx == 16 && (e.mob_type == 55 || e.mob_type == 62)) {
                         const int sz = std::clamp(static_cast<int>(static_cast<uint8_t>(b)), 1, 16);
                         e.half_width = 0.255f * static_cast<float>(sz);
@@ -250,7 +254,6 @@ bool EntityManager::handle_packet(int32_t id, const uint8_t* data, size_t size) 
                 !r.read_i8(pitch_b) || !r.read_i8(yaw_b) || !r.read_i32(obj_data)) {
                 return true;
             }
-            (void)obj_data;
             Entity& e = entities[eid];
             e = Entity{};
             e.id = eid;
@@ -286,10 +289,34 @@ bool EntityManager::handle_packet(int32_t id, const uint8_t* data, size_t size) 
                 e.kind = Entity::Kind::OTHER;
                 e.half_width = 1.0f;
                 e.height = 2.0f;
+                e.pickable = true;
+            } else if (type == 71) {
+                // Item frame: 12x12 px plate centered on the block, 1/32 off the wall behind it
+                constexpr int kFrontX[4] = {0, -1, 0, 1};  // S W N E
+                constexpr int kFrontZ[4] = {1, 0, -1, 0};
+                const int f = obj_data & 3;
+                const bool z_axis = (kFrontZ[f] != 0);
+                e.kind = Entity::Kind::OTHER;
+                e.half_width = z_axis ? 0.375f : 0.03125f;
+                e.half_depth = z_axis ? 0.03125f : 0.375f;
+                e.height = 0.75f;
+                e.pickable = true;
+                e.pos_x = std::floor(e.pos_x) + 0.5 - kFrontX[f] * 0.46875;
+                e.pos_y = std::floor(e.pos_y) + 0.125;
+                e.pos_z = std::floor(e.pos_z) + 0.5 - kFrontZ[f] * 0.46875;
+                e.prev_x = e.target_x = e.pos_x;
+                e.prev_y = e.target_y = e.pos_y;
+                e.prev_z = e.target_z = e.pos_z;
             } else {
                 e.kind = Entity::Kind::OTHER;
-                e.half_width = 0.35f;
-                e.height = 0.7f;
+                e.pickable = true;
+                switch (type) {
+                    case 1:  e.half_width = 0.75f; e.height = 0.6f; break;   // boat
+                    case 10: e.half_width = 0.49f; e.height = 0.7f; break;   // minecart
+                    case 50:
+                    case 70: e.half_width = 0.49f; e.height = 0.98f; break;  // primed TNT, falling block
+                    default: e.half_width = 0.125f; e.height = 0.25f; e.pickable = false; break;
+                }
             }
             return true;
         }

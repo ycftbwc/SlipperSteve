@@ -130,6 +130,7 @@ private:
 
     uint32_t generation_ = 1;
     uint32_t edit_version_ = 1;
+    uint32_t clean_version_ = 0;  // edit_version_ at which no section was waiting to be meshed
     std::unordered_map<ChunkCoord, ChunkColumn16, ChunkCoordHash> chunks_;
     mutable ChunkCacheSlot chunk_cache_[4]{};
     std::vector<SectionKey> unloaded_sections_;

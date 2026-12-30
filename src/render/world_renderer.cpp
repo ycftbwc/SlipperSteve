@@ -438,6 +438,7 @@ bool WorldRenderer::init(uint32_t win_w, uint32_t win_h, float render_scale, uin
     translucent_keys_.reserve(max_sections_);
     sections_.reserve(streaming_pool_ ? 4096u : max_sections_);
     cull_hot_.reserve(streaming_pool_ ? 4096u : max_sections_);
+    links_.reserve(streaming_pool_ ? 4096u : max_sections_);
     return true;
 }
 
@@ -463,6 +464,7 @@ void WorldRenderer::upload_static_world(const std::vector<PackedQuad>& quads, co
 
     sections_.resize(sections.size());
     cull_hot_.assign(sections.size(), {});
+    links_.assign(sections.size(), {});
     for (size_t i = 0; i < sections.size(); ++i) {
         SectionRecord& r = sections_[i];
         r.origin_x = sections[i].origin_x;
@@ -505,26 +507,26 @@ void WorldRenderer::upload_static_world(const std::vector<PackedQuad>& quads, co
 }
 
 void WorldRenderer::link_neighbors(uint32_t slot) {
-    SectionRecord& r = sections_[slot];
+    const SectionKey key = sections_[slot].key;
     for (int d = 0; d < 6; ++d) {
-        const SectionKey nk{r.key.cx + kDirDx[d], r.key.sy + kDirDy[d], r.key.cz + kDirDz[d]};
+        const SectionKey nk{key.cx + kDirDx[d], key.sy + kDirDy[d], key.cz + kDirDz[d]};
         auto it = section_map_.find(nk);
         if (it != section_map_.end()) {
             const uint32_t nb = it->second;
-            r.neighbors[d] = static_cast<int32_t>(nb);
-            sections_[nb].neighbors[d ^ 1] = static_cast<int32_t>(slot);
+            links_[slot].neighbors[d] = static_cast<int32_t>(nb);
+            links_[nb].neighbors[d ^ 1] = static_cast<int32_t>(slot);
         } else {
-            r.neighbors[d] = -1;
+            links_[slot].neighbors[d] = -1;
         }
     }
 }
 
 void WorldRenderer::unlink_neighbors(uint32_t slot) {
-    SectionRecord& r = sections_[slot];
     for (int d = 0; d < 6; ++d) {
-        if (r.neighbors[d] >= 0) {
-            sections_[static_cast<size_t>(r.neighbors[d])].neighbors[d ^ 1] = -1;
-            r.neighbors[d] = -1;
+        int32_t& nb = links_[slot].neighbors[d];
+        if (nb >= 0) {
+            links_[static_cast<size_t>(nb)].neighbors[d ^ 1] = -1;
+            nb = -1;
         }
     }
 }
@@ -541,10 +543,12 @@ uint32_t WorldRenderer::get_or_alloc_section_slot(const SectionKey& key) {
         slot = static_cast<uint32_t>(sections_.size());
         sections_.emplace_back();
         cull_hot_.emplace_back();
+        links_.emplace_back();
     }
 
     SectionRecord& r = sections_[slot];
     r = SectionRecord{};
+    links_[slot] = {};
     r.key = key;
     r.origin_x = key.cx * 16;
     r.origin_y = key.sy * 16;
@@ -572,7 +576,7 @@ void WorldRenderer::upsert_section(
 
     const uint32_t slot = get_or_alloc_section_slot(key);
     SectionRecord& r = sections_[slot];
-    r.vis_mask = vis_mask;
+    links_[slot].vis_mask = vis_mask;
 
     total_quads_ -= (r.opaque_quad_count + r.translucent_quad_count);
 
@@ -650,7 +654,7 @@ void WorldRenderer::upsert_empty_air_section(const SectionKey& key) {
     if (!streaming_pool_) return;
     if (section_map_.find(key) != section_map_.end()) return;
     const uint32_t slot = get_or_alloc_section_slot(key);
-    sections_[slot].vis_mask = 0xFFFFFFFFFULL;
+    links_[slot].vis_mask = 0xFFFFFFFFFULL;
 }
 
 void WorldRenderer::remove_section(const SectionKey& key) {
@@ -697,6 +701,7 @@ void WorldRenderer::clear_sections() {
     world_gl_bound_ = false;
     sections_.clear();
     cull_hot_.clear();
+    links_.clear();
     free_section_slots_.clear();
     section_map_.clear();
     active_sections_ = 0;
@@ -801,7 +806,7 @@ RenderFrameMetrics WorldRenderer::begin_world_pass(
                 size_t qh = 0;
                 while (qh < bfs_queue_.size()) {
                     const BfsNode cur = bfs_queue_[qh++];
-                    const SectionRecord& s = sections_[cur.sec_idx];
+                    const SectionLinks& link = links_[cur.sec_idx];
                     const SectionCullHot& ch = cull_hot_[cur.sec_idx];
 
                     bool vis_op = false;
@@ -812,6 +817,7 @@ RenderFrameMetrics WorldRenderer::begin_world_pass(
                         vis_op = (cls != 0);
                         op_straddle = static_cast<uint8_t>(cls == 1);
                     } else if (ch.flags != 0u) {
+                        const SectionRecord& s = sections_[cur.sec_idx];
                         if (s.opaque_quad_count > 0u) {
                             const int cls = frustum.classify_aabb_center_extent(
                                 (s.op_buckets.min_x + s.op_buckets.max_x) * 0.5f,
@@ -844,15 +850,13 @@ RenderFrameMetrics WorldRenderer::begin_world_pass(
                     for (uint8_t d = 0; d < 6u; ++d) {
                         if ((cur.forbid_mask & (1u << d)) != 0u) continue;
                         if (cur.enter_face != 0xFFu &&
-                            ((s.vis_mask >> (cur.enter_face * 6u + d)) & 1ULL) == 0ULL) {
+                            ((link.vis_mask >> (cur.enter_face * 6u + d)) & 1ULL) == 0ULL) {
                             continue;
                         }
-                        const int32_t nb_i = s.neighbors[d];
+                        const int32_t nb_i = link.neighbors[d];
                         if (nb_i < 0) continue;
                         const uint32_t nb = static_cast<uint32_t>(nb_i);
                         if (bfs_visited_[nb]) continue;
-                        const SectionRecord& ns = sections_[nb];
-                        if (!ns.active) continue;
                         const SectionCullHot& nch = cull_hot_[nb];
                         if (use_sphere_cull) {
                             const float hdx = nch.cx - eye.x;
@@ -862,10 +866,7 @@ RenderFrameMetrics WorldRenderer::begin_world_pass(
                                 continue;
                             }
                         }
-                        const float mx = static_cast<float>(ns.origin_x);
-                        const float my = static_cast<float>(ns.origin_y);
-                        const float mz = static_cast<float>(ns.origin_z);
-                        if (!frustum.section16_visible(mx, my, mz)) {
+                        if (!frustum.section16_visible(nch.cx - 8.0f, nch.cy - 8.0f, nch.cz - 8.0f)) {
                             continue;
                         }
                         bfs_visited_[nb] = 1u;
@@ -957,14 +958,22 @@ RenderFrameMetrics WorldRenderer::begin_world_pass(
     bool reuse_sky = false;
     sky_tracked_ = sky_reuse_ && fbo_ == 0;
     if (sky_tracked_) {
+        mark_frame_.resize(sections_.size(), UINT32_MAX);
         auto mark_section = [&](uint32_t idx) {
+            mark_frame_[idx] = frame_index_;
             const SectionRecord& s = sections_[idx];
             const SectionCullHot& c = cull_hot_[idx];
             sky_.mark_section(static_cast<float>(s.origin_x), static_cast<float>(s.origin_y), static_cast<float>(s.origin_z),
                               s.cover, c.bx, c.by, c.bz, c.ex, c.ey, c.ez);
         };
-        for (uint32_t i = 0; i < op_vis; ++i) mark_section(visible_sorted_[i].sec_idx);
-        for (uint32_t i = 0; i < tr_vis; ++i) mark_section(static_cast<uint32_t>(translucent_keys_[i] & 0xFFFFFFFFu));
+        for (uint32_t i = 0; i < op_vis; ++i) {
+            prefetch_section(i + 4u);
+            mark_section(visible_sorted_[i].sec_idx);
+        }
+        for (uint32_t i = 0; i < tr_vis; ++i) {
+            const uint32_t idx = static_cast<uint32_t>(translucent_keys_[i] & 0xFFFFFFFFu);
+            if (mark_frame_[idx] != frame_index_) mark_section(idx);  // cover boxes include both layers
+        }
         reuse_sky = sky_.stale_tiles(backbuffer_age_, sky_mask);
     }
     if (reuse_sky) {

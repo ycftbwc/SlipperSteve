@@ -15,35 +15,45 @@ namespace {
 
 constexpr float kDegToRad = 3.14159265358979323846f / 180.0f;
 
+// At most three faces of a box can face the camera. The vertex index picks an axis and a corner, and the side of
+// that axis comes from where the eye is, so hidden faces never reach the rasterizer.
 const char* kEntityVS = R"GLSL(
 #version 460 core
 layout(location = 0) in vec3 aPos;
 layout(location = 1) in uint aCs;
 layout(location = 2) in vec3 aScale;
 layout(location = 3) in vec4 aColorShape;
-layout(location = 4) in vec3 aVertPos;
-layout(location = 5) in vec3 aVertNorm;
 uniform mat4 uViewProj;
+uniform vec3 uEye;
 
 layout(location = 0) out vec3 vLocalPos;
 layout(location = 1) flat out vec4 vColorShape;
 
 void main() {
-    vec3 scaled = aVertPos * aScale;
     vec2 cs = unpackSnorm2x16(aCs);
     float c = cs.x;
     float s = cs.y;
-    vec3 wp = vec3(
-        scaled.x * c - scaled.z * s,
-        scaled.y,
-        scaled.x * s + scaled.z * c
-    ) + aPos;
+
+    vec3 d = uEye - aPos;
+    vec3 eye_local = vec3(d.x * c + d.z * s, d.y, d.z * c - d.x * s);
+
+    int axis = gl_VertexID >> 2;
+    float side = (eye_local[axis] >= 0.0) ? 0.5 : -0.5;
+    float u = ((gl_VertexID & 1) != 0) ? 0.5 : -0.5;
+    float v = ((gl_VertexID & 2) != 0) ? 0.5 : -0.5;
+    u *= side * 2.0;  // keeps the winding outward on the negative side
+    vec3 lp = (axis == 0) ? vec3(side, u, v) : (axis == 1) ? vec3(v, side, u) : vec3(u, v, side);
+    vec3 n = vec3(0.0);
+    n[axis] = side * 2.0;
+
+    vec3 scaled = lp * aScale;
+    vec3 wp = vec3(scaled.x * c - scaled.z * s, scaled.y, scaled.x * s + scaled.z * c) + aPos;
 
     const vec3 kLightDir = vec3(0.35777088, 0.89442719, 0.26832816);
-    vec3 wn = vec3(aVertNorm.x * c - aVertNorm.z * s, aVertNorm.y, aVertNorm.x * s + aVertNorm.z * c);
+    vec3 wn = vec3(n.x * c - n.z * s, n.y, n.x * s + n.z * c);
     float dir_light = 0.72 + 0.28 * max(dot(wn, kLightDir), 0.0);
 
-    vLocalPos = aVertPos;
+    vLocalPos = lp;
     vColorShape = vec4(aColorShape.rgb * dir_light, aColorShape.a);
     gl_Position = uViewProj * vec4(wp, 1.0);
 }
@@ -67,39 +77,10 @@ void main() {
 }
 )GLSL";
 
-struct CubeVert {
-    float px, py, pz;
-    float nx, ny, nz;
-};
-
-constexpr CubeVert kCubeVerts[24] = {
-    // +Z
-    {-0.5f,-0.5f, 0.5f,  0, 0, 1}, { 0.5f,-0.5f, 0.5f,  0, 0, 1},
-    { 0.5f, 0.5f, 0.5f,  0, 0, 1}, {-0.5f, 0.5f, 0.5f,  0, 0, 1},
-    // -Z
-    { 0.5f,-0.5f,-0.5f,  0, 0,-1}, {-0.5f,-0.5f,-0.5f,  0, 0,-1},
-    {-0.5f, 0.5f,-0.5f,  0, 0,-1}, { 0.5f, 0.5f,-0.5f,  0, 0,-1},
-    // +X
-    { 0.5f,-0.5f, 0.5f,  1, 0, 0}, { 0.5f,-0.5f,-0.5f,  1, 0, 0},
-    { 0.5f, 0.5f,-0.5f,  1, 0, 0}, { 0.5f, 0.5f, 0.5f,  1, 0, 0},
-    // -X
-    {-0.5f,-0.5f,-0.5f, -1, 0, 0}, {-0.5f,-0.5f, 0.5f, -1, 0, 0},
-    {-0.5f, 0.5f, 0.5f, -1, 0, 0}, {-0.5f, 0.5f,-0.5f, -1, 0, 0},
-    // +Y
-    {-0.5f, 0.5f, 0.5f,  0, 1, 0}, { 0.5f, 0.5f, 0.5f,  0, 1, 0},
-    { 0.5f, 0.5f,-0.5f,  0, 1, 0}, {-0.5f, 0.5f,-0.5f,  0, 1, 0},
-    // -Y
-    {-0.5f,-0.5f,-0.5f,  0,-1, 0}, { 0.5f,-0.5f,-0.5f,  0,-1, 0},
-    { 0.5f,-0.5f, 0.5f,  0,-1, 0}, {-0.5f,-0.5f, 0.5f,  0,-1, 0},
-};
-
-constexpr uint8_t kCubeIndices[36] = {
-     0, 1, 2,   0, 2, 3,
-     4, 5, 6,   4, 6, 7,
-     8, 9,10,   8,10,11,
-    12,13,14,  12,14,15,
-    16,17,18,  16,18,19,
-    20,21,22,  20,22,23
+constexpr uint8_t kBoxIndices[18] = {
+    0, 1, 2,   2, 1, 3,
+    4, 5, 6,   6, 5, 7,
+    8, 9, 10,  10, 9, 11
 };
 
 void unpack_rgba_f(uint32_t rgba, float& r, float& g, float& b, float& a) {
@@ -189,9 +170,10 @@ EntityRenderer::~EntityRenderer() {
 }
 
 bool EntityRenderer::init() {
-    program_ = gl::build_or_load_cached_program("entity_v2", kEntityVS, kEntityFS);
+    program_ = gl::build_or_load_cached_program("entity_v3", kEntityVS, kEntityFS);
     if (!program_) return false;
     u_view_proj_loc_ = gl::glGetUniformLocation(program_, "uViewProj");
+    u_eye_loc_ = gl::glGetUniformLocation(program_, "uEye");
 
     const GLbitfield flags = GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT | GL_MAP_COHERENT_BIT;
     const GLsizeiptr bytes = static_cast<GLsizeiptr>(kInFlight * kMaxBoxes * sizeof(EntityBoxGPU));
@@ -200,10 +182,8 @@ bool EntityRenderer::init() {
     ring_ptr_ = static_cast<EntityBoxGPU*>(gl::glMapNamedBufferRange(ring_vbo_, 0, bytes, flags));
     if (!ring_ptr_) return false;
 
-    gl::glCreateBuffers(1, &cube_vbo_);
-    gl::glNamedBufferStorage(cube_vbo_, sizeof(kCubeVerts), kCubeVerts, 0);
     gl::glCreateBuffers(1, &cube_ebo_);
-    gl::glNamedBufferStorage(cube_ebo_, sizeof(kCubeIndices), kCubeIndices, 0);
+    gl::glNamedBufferStorage(cube_ebo_, sizeof(kBoxIndices), kBoxIndices, 0);
 
     gl::glCreateVertexArrays(1, &vao_);
     gl::glVertexArrayElementBuffer(vao_, cube_ebo_);
@@ -221,15 +201,6 @@ bool EntityRenderer::init() {
     gl::glVertexArrayAttribFormat(vao_, 3, 4, GL_UNSIGNED_BYTE, GL_TRUE, 28);
     gl::glVertexArrayAttribBinding(vao_, 3, 0);
     gl::glVertexArrayBindingDivisor(vao_, 0, 1);
-
-    gl::glVertexArrayVertexBuffer(vao_, 1, cube_vbo_, 0, static_cast<GLsizei>(sizeof(CubeVert)));
-    gl::glEnableVertexArrayAttrib(vao_, 4);
-    gl::glVertexArrayAttribFormat(vao_, 4, 3, GL_FLOAT, GL_FALSE, 0);
-    gl::glVertexArrayAttribBinding(vao_, 4, 1);
-    gl::glEnableVertexArrayAttrib(vao_, 5);
-    gl::glVertexArrayAttribFormat(vao_, 5, 3, GL_FLOAT, GL_FALSE, 12);
-    gl::glVertexArrayAttribBinding(vao_, 5, 1);
-    gl::glVertexArrayBindingDivisor(vao_, 1, 0);
 
     staging_.reserve(256u);
     visible_nametags_.reserve(48u);
@@ -249,10 +220,6 @@ void EntityRenderer::destroy() {
         gl::glDeleteBuffers(1, &cube_ebo_);
         cube_ebo_ = 0;
     }
-    if (cube_vbo_) {
-        gl::glDeleteBuffers(1, &cube_vbo_);
-        cube_vbo_ = 0;
-    }
     if (vao_) {
         gl::glDeleteVertexArrays(1, &vao_);
         vao_ = 0;
@@ -268,10 +235,13 @@ void EntityRenderer::render(
     EntityManager& entities, double alpha, bool blobbies,
     int32_t self_eid, uint32_t frame_slot,
     const ChunkWorld* world, const BlockPalette* pal,
-    bool entity_culling, int render_distance, SkyTiles* sky) {
+    bool entity_culling, int render_distance, SkyTiles* sky,
+    const AABB* outline) {
     last_box_count_ = 0;
     staging_.clear();
     visible_nametags_.clear();
+    tag_candidates_.clear();
+    entity_ends_.clear();
     if (!ring_ptr_) return;
 
     const uint32_t slot = frame_slot % kInFlight;
@@ -297,7 +267,6 @@ void EntityRenderer::render(
         const float d2 = dx * dx + dy * dy + dz * dz;
 
         const bool may_tag =
-            (visible_nametags_.size() < 48u) &&
             ((is_player && !e.invisible && d2 <= kTagPlayerD2) ||
              (is_stand && !e.name.empty() && d2 <= kTagOtherD2) ||
              (is_mob && !e.invisible && !e.name.empty() && d2 <= kTagOtherD2));
@@ -310,7 +279,7 @@ void EntityRenderer::render(
                                          p.x + pad, p.y + e.height + 0.5f, p.z + pad) &&
                     (!entity_culling || !world || !pal ||
                      check_entity_occluded_cached(e, eye, alpha, *world, *pal))) {
-                    visible_nametags_.push_back(&e);
+                    tag_candidates_.push_back({d2, &e});
                 }
             }
             continue;
@@ -334,9 +303,7 @@ void EntityRenderer::render(
             continue;
         }
 
-        if (may_tag) {
-            visible_nametags_.push_back(&e);
-        }
+        if (may_tag) tag_candidates_.push_back({d2, &e});
 
         const float hurt = std::clamp(static_cast<float>(e.hurt_ticks) / 10.0f, 0.0f, 1.0f);
         const float yaw_rad = e.interpolated_yaw(alpha) * kDegToRad;
@@ -458,16 +425,69 @@ void EntityRenderer::render(
             staging_.push_back(make_box(p.x, p.y + e.height * 0.5f, p.z, kZeroCs,
                                         e.half_width * 2.0f, e.height, e.half_width * 2.0f, false,
                                         is_proj ? 0.30f : 1.00f, is_proj ? 0.90f : 0.82f, is_proj ? 1.00f : 0.24f, 0.0f));
+        } else if (e.kind == Entity::Kind::OTHER && e.pickable) {
+            float r = 0.56f, g = 0.50f, b = 0.44f;                               // falling block
+            if (e.mob_type == 50)      { r = 0.86f; g = 0.22f; b = 0.18f; }      // primed TNT
+            else if (e.mob_type == 1)  { r = 0.52f; g = 0.36f; b = 0.20f; }      // boat
+            else if (e.mob_type == 10) { r = 0.48f; g = 0.50f; b = 0.54f; }      // minecart
+            else if (e.mob_type == 51) { r = 0.78f; g = 0.42f; b = 0.90f; }      // ender crystal
+            else if (e.mob_type == 71) { r = 0.66f; g = 0.48f; b = 0.30f; }      // item frame
+            staging_.push_back(make_box(p.x, p.y + e.height * 0.5f, p.z, kZeroCs,
+                                        e.half_width * 2.0f, e.height, static_cast<float>(e.half_z() * 2.0), false,
+                                        r, g, b, 0.0f));
         }
+        entity_ends_.push_back(staging_.size());
+    }
+
+    // Nearest first, so a crowd never costs the players next to you their tags
+    const size_t tags = std::min<size_t>(tag_candidates_.size(), kMaxNametags);
+    std::partial_sort(tag_candidates_.begin(), tag_candidates_.begin() + static_cast<ptrdiff_t>(tags), tag_candidates_.end(),
+                      [](const auto& a, const auto& b) { return a.first < b.first; });
+    for (size_t i = 0; i < tags; ++i) visible_nametags_.push_back(tag_candidates_[i].second);
+
+    if (outline && staging_.size() + 12u <= kMaxBoxes) {
+        const float x0 = static_cast<float>(outline->min_x) - 0.004f, x1 = static_cast<float>(outline->max_x) + 0.004f;
+        const float y0 = static_cast<float>(outline->min_y) - 0.004f, y1 = static_cast<float>(outline->max_y) + 0.004f;
+        const float z0 = static_cast<float>(outline->min_z) - 0.004f, z1 = static_cast<float>(outline->max_z) + 0.004f;
+        const float cx = (x0 + x1) * 0.5f, cy = (y0 + y1) * 0.5f, cz = (z0 + z1) * 0.5f;
+        const float dist = std::sqrt((cx - eye.x) * (cx - eye.x) + (cy - eye.y) * (cy - eye.y) + (cz - eye.z) * (cz - eye.z));
+        const float t = std::clamp(dist * 0.005f, 0.006f, 0.025f);  // about two pixels at any distance
+        auto edge = [&](float px, float py, float pz, float sx, float sy, float sz) {
+            staging_.push_back(make_box(px, py, pz, kZeroCs, sx, sy, sz, false, 0.05f, 0.05f, 0.05f, 0.0f));
+        };
+        for (const float y : {y0, y1}) {
+            for (const float z : {z0, z1}) edge(cx, y, z, x1 - x0 + t, t, t);
+            for (const float x : {x0, x1}) edge(x, y, cz, t, t, z1 - z0 + t);
+        }
+        for (const float x : {x0, x1}) {
+            for (const float z : {z0, z1}) edge(x, cy, z, t, y1 - y0 + t, t);
+        }
+        entity_ends_.push_back(staging_.size());
     }
 
     const uint32_t count = static_cast<uint32_t>(staging_.size());
     if (count == 0u) return;
     last_box_count_ = count;
     if (sky) {
-        for (const EntityBoxGPU& b : staging_) {
-            const float r = 0.5f * std::hypot(b.sx, b.sz);  // covers any yaw
-            sky->mark_box(b.px, b.py, b.pz, r, 0.5f * b.sy, r);
+        // One mark per run of boxes belonging to the same entity
+        size_t first = 0;
+        for (const size_t end : entity_ends_) {
+            if (end == first) continue;
+            float lo[3] = {1e30f, 1e30f, 1e30f};
+            float hi[3] = {-1e30f, -1e30f, -1e30f};
+            for (size_t i = first; i < end; ++i) {
+                const EntityBoxGPU& b = staging_[i];
+                const float r = 0.5f * (b.sx + b.sz);  // covers any yaw
+                const float c[3] = {b.px, b.py, b.pz};
+                const float e[3] = {r, 0.5f * b.sy, r};
+                for (int a = 0; a < 3; ++a) {
+                    lo[a] = std::min(lo[a], c[a] - e[a]);
+                    hi[a] = std::max(hi[a], c[a] + e[a]);
+                }
+            }
+            sky->mark_box(0.5f * (lo[0] + hi[0]), 0.5f * (lo[1] + hi[1]), 0.5f * (lo[2] + hi[2]),
+                          0.5f * (hi[0] - lo[0]), 0.5f * (hi[1] - lo[1]), 0.5f * (hi[2] - lo[2]));
+            first = end;
         }
     }
     std::memcpy(ring_ptr_ + static_cast<size_t>(slot) * kMaxBoxes,
@@ -476,9 +496,10 @@ void EntityRenderer::render(
 
     gl::glUseProgram(program_);
     gl::glUniformMatrix4fv(u_view_proj_loc_, 1, GL_FALSE, view_proj.m);
+    gl::glUniform3f(u_eye_loc_, eye.x, eye.y, eye.z);
     gl::glBindVertexArray(vao_);
     gl::glDrawElementsInstancedBaseInstance(
-        GL_TRIANGLES, 36, GL_UNSIGNED_BYTE, nullptr,
+        GL_TRIANGLES, 18, GL_UNSIGNED_BYTE, nullptr,
         static_cast<GLsizei>(count),
         slot * kMaxBoxes);
 }

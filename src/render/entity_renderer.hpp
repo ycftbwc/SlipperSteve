@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <utility>
 #include <vector>
 
 namespace ss {
@@ -49,7 +50,8 @@ public:
         EntityManager& entities, double alpha, bool blobbies,
         int32_t self_eid, uint32_t frame_slot,
         const ChunkWorld* world = nullptr, const BlockPalette* pal = nullptr,
-        bool entity_culling = true, int render_distance = 8, SkyTiles* sky = nullptr);
+        bool entity_culling = true, int render_distance = 8, SkyTiles* sky = nullptr,
+        const AABB* outline = nullptr);
 
     uint32_t last_box_count() const { return last_box_count_; }
     const std::vector<const Entity*>& visible_nametags() const { return visible_nametags_; }
@@ -57,16 +59,19 @@ public:
 private:
     static constexpr uint32_t kInFlight = 3;
     static constexpr uint32_t kMaxBoxes = 4096;
+    static constexpr size_t kMaxNametags = 48;
 
     uint32_t program_ = 0;
     int32_t u_view_proj_loc_ = -1;
+    int32_t u_eye_loc_ = -1;
     uint32_t vao_ = 0;
-    uint32_t cube_vbo_ = 0;
     uint32_t cube_ebo_ = 0;
     uint32_t ring_vbo_ = 0;
     EntityBoxGPU* ring_ptr_ = nullptr;
     std::vector<EntityBoxGPU> staging_;
+    std::vector<size_t> entity_ends_;  // end index in staging_ of each drawn entity
     std::vector<const Entity*> visible_nametags_;
+    std::vector<std::pair<float, const Entity*>> tag_candidates_;  // squared distance
     uint32_t last_box_count_ = 0;
 };
 

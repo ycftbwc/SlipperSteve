@@ -71,6 +71,32 @@ bool intersect_ray_aabb(
     return true;
 }
 
+// Block.collisionRayTrace: like intersect_ray_aabb, but a ray starting inside the box hits its far side
+bool intersect_block_box(
+    double ox, double oy, double oz,
+    double dx, double dy, double dz,
+    const AABB& b, double max_t,
+    double& out_t, int8_t& out_face) {
+    const bool inside = ox > b.min_x && ox < b.max_x && oy > b.min_y && oy < b.max_y && oz > b.min_z && oz < b.max_z;
+    if (!inside) return intersect_ray_aabb(ox, oy, oz, dx, dy, dz, b, max_t, out_t, out_face);
+    double t = max_t;
+    bool hit = false;
+    auto exit = [&](double o, double d, double lo, double hi, int8_t lo_face, int8_t hi_face) {
+        if (std::abs(d) < 1e-9) return;
+        const double te = ((d > 0.0 ? hi : lo) - o) / d;
+        if (te <= t) {
+            t = te;
+            out_face = (d > 0.0) ? hi_face : lo_face;
+            hit = true;
+        }
+    };
+    exit(ox, dx, b.min_x, b.max_x, 4, 5);
+    exit(oy, dy, b.min_y, b.max_y, 0, 1);
+    exit(oz, dz, b.min_z, b.max_z, 2, 3);
+    out_t = t;
+    return hit;
+}
+
 int count_recent_clicks(const std::deque<uint64_t>& q, uint64_t now_ns) {
     int cnt = 0;
     for (auto it = q.rbegin(); it != q.rend(); ++it) {
@@ -147,31 +173,14 @@ bool raycast_world_block_d(
                 return true;
             }
         } else if (bid != 0 && !(bid >= 8 && bid <= 11)) {
-            if (bid == 30u) {
-                boxes.clear();
-                boxes.push_back({static_cast<double>(bx), static_cast<double>(by), static_cast<double>(bz),
-                                 static_cast<double>(bx + 1), static_cast<double>(by + 1), static_cast<double>(bz + 1)});
-            } else if (bid == 65u) {
-                boxes.clear();
-                const uint16_t meta = st & 0xFu;
-                if (meta == 2u)      boxes.push_back({bx + 0.0,   by + 0.0, bz + 0.875, bx + 1.0,   by + 1.0, bz + 1.0});
-                else if (meta == 3u) boxes.push_back({bx + 0.0,   by + 0.0, bz + 0.0,   bx + 1.0,   by + 1.0, bz + 0.125});
-                else if (meta == 4u) boxes.push_back({bx + 0.875, by + 0.0, bz + 0.0,   bx + 1.0,   by + 1.0, bz + 1.0});
-                else                 boxes.push_back({bx + 0.0,   by + 0.0, bz + 0.0,   bx + 0.125, by + 1.0, bz + 1.0});
-            } else {
-                get_block_collision_boxes_fast(bx, by, bz, st, &world, boxes);
-            }
+            get_block_selection_boxes(bx, by, bz, st, &world, boxes);
             double best_t = max_dist + 1.0;
             int8_t best_face = 1;
             bool hit = false;
             for (const AABB& b : boxes) {
-                // Vanilla 1.8.9 selection bounds cap fence/wall/gate height at 1.0 (not 1.5 movement box)
-                AABB sel = b;
-                const double block_top = static_cast<double>(by + 1);
-                if (sel.max_y > block_top) sel.max_y = block_top;
                 double ht = 0.0;
                 int8_t hf = 1;
-                if (intersect_ray_aabb(ox, oy, oz, dx, dy, dz, sel, max_dist, ht, hf) && ht < best_t) {
+                if (intersect_block_box(ox, oy, oz, dx, dy, dz, b, max_dist, ht, hf) && ht < best_t) {
                     best_t = ht;
                     best_face = hf;
                     hit = true;
@@ -245,14 +254,8 @@ RaycastResult raycast_combat_d(
     double best_invis_stand_dist = block_limit;
 
     for (const auto& [eid, e] : entities.entities) {
-        if (eid == self_eid || e.dead || e.spectator || e.armor_stand_marker) continue;
-        const bool is_fireball = (e.kind == Entity::Kind::PROJECTILE && (e.mob_type == 63 || e.mob_type == 64));
-        const bool is_crystal = (e.kind == Entity::Kind::OTHER && e.mob_type == 51);
+        if (eid == self_eid || e.dead || e.spectator || !e.can_be_targeted()) continue;
         const bool is_armor_stand = (e.kind == Entity::Kind::ARMOR_STAND);
-        if (e.kind != Entity::Kind::PLAYER && e.kind != Entity::Kind::MOB &&
-            !is_armor_stand && !is_fireball && !is_crystal) {
-            continue;
-        }
 
         // Fast coarse AABB range reject (Accelerated Recoiling style)
         const double rpad = block_limit + static_cast<double>(std::max(e.half_width, e.height)) + 2.0;
@@ -270,8 +273,8 @@ RaycastResult raycast_combat_d(
         bool& dst_found = is_invis_stand ? found_invis_stand : found_primary;
         double& dst_best = is_invis_stand ? best_invis_stand_dist : best_primary_dist;
 
-        // Vanilla 1.8.9 getCollisionBorderSize(): +0.1f for living/players/stands/crystals, +1.0f for EntityFireball
-        const double border = (e.kind == Entity::Kind::PROJECTILE) ? 1.0 : 0.1;
+        // getCollisionBorderSize(): large fireballs +1.0, item frames none, everything else +0.1
+        const double border = (e.kind == Entity::Kind::PROJECTILE) ? 1.0 : (e.is_item_frame() ? 0.0 : 0.1);
         const AABB box = e.bounding_box_at(alpha).expand(border, border, border);
         const bool inside = (ex >= box.min_x && ex <= box.max_x &&
                              ey >= box.min_y && ey <= box.max_y &&
@@ -308,19 +311,11 @@ RaycastResult raycast_combat_d(
         }
     }
 
-    if (found_primary) {
-        if (best_primary_dist <= entity_reach) {
-            return primary_hit;
-        }
-        // Vanilla EntityRenderer.getMouseOver: entity at 3.0..4.5 blocks turns block behind into MISS
-        return RaycastResult{};
-    }
-    if (found_invis_stand) {
-        if (best_invis_stand_dist <= entity_reach) {
-            return invis_stand_hit;
-        }
-        return RaycastResult{};
-    }
+    // Invisible armor stands carry lobby holograms in front of NPCs, so anything visible within reach wins
+    if (found_primary && best_primary_dist <= entity_reach) return primary_hit;
+    if (found_invis_stand && best_invis_stand_dist <= entity_reach) return invis_stand_hit;
+    // Vanilla getMouseOver: an entity beyond reach but in front of the block turns the hit into a miss
+    if (found_primary || found_invis_stand) return RaycastResult{};
     return has_block ? block_hit : RaycastResult{};
 }
 
@@ -775,6 +770,8 @@ uint16_t predicted_placed_state(
         if (face == 0 || (face != 1 && hit_cy > 0.5f)) {
             meta |= 4u;
         }
+    } else if (item_id == 65 && face >= 2) {
+        meta = static_cast<uint16_t>(face);  // ladder hangs from the clicked wall
     } else if (item_id == 17 || item_id == 162) {
         meta &= 3u;
         if (face == 4 || face == 5) meta |= 4u;

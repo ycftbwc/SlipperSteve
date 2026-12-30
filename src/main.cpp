@@ -1022,19 +1022,6 @@ int main(int argc, char** argv) {
         }
 
         const double frame_alpha = online_mode ? session.tick_alpha() : 0.0;
-        if (online_mode) {
-            entity_renderer.render(
-                vp, renderer.last_frustum(), eye, session.entities, frame_alpha,
-                cfg.blobbies, session.entity_id, renderer.current_slot(),
-                &world, &palette, cfg.entity_culling, cfg.render_distance,
-                &renderer.sky_tiles());
-            if (entity_renderer.last_box_count() > 0u) {
-                renderer.invalidate_gl_state();
-            }
-        }
-        const bool draw_hud = (!offline_bench || cfg.show_hud_in_bench || online_mode || switcher_open);
-        const bool hud_2d_state = renderer.end_world_pass(rm, world_pass_t0, draw_hud);
-
         ss::RaycastResult hover_hit{};
         if (online_mode && session.has_spawned && !switcher_open && !session.inv.any_window_open()) {
             const uint64_t cur_edit_ver = world.edit_version();
@@ -1044,8 +1031,8 @@ int main(int argc, char** argv) {
                 cur_tick != last_hover_tick ||
                 std::fabs(yaw_deg - last_hover_yaw) > 0.05f ||
                 std::fabs(pitch_deg - last_hover_pitch) > 0.05f) {
-                const double hb = (session.gamemode == 1) ? 5.0 : 4.5;
-                const double he = (session.gamemode == 1) ? 4.5 : 3.0;
+                const double hb = session.block_reach();
+                const double he = session.entity_reach();
                 double hx = 0.0, hy = 0.0, hz = 0.0;
                 session.interpolated_eye_d(frame_alpha, hx, hy, hz);
                 cached_hover_hit = ss::raycast_combat_d(
@@ -1060,6 +1047,44 @@ int main(int argc, char** argv) {
         } else {
             last_hover_ns = 0;
         }
+
+        // Outline the targeted block, so small or hidden shapes show what a click will hit
+        ss::AABB outline{};
+        bool has_outline = false;
+        if (hover_hit.kind == ss::RaycastResult::Kind::BLOCK) {
+            const uint16_t st = world.get_block_state(hover_hit.bx, hover_hit.by, hover_hit.bz);
+            ss::SmallBoxList shape;
+            if (palette.kind_for_state(st) != ss::BLK_KIND_AIR) {
+                // Drawn as a full cube
+                shape.push_back({static_cast<double>(hover_hit.bx), static_cast<double>(hover_hit.by),
+                                 static_cast<double>(hover_hit.bz), hover_hit.bx + 1.0, hover_hit.by + 1.0,
+                                 hover_hit.bz + 1.0});
+            } else {
+                ss::get_block_selection_boxes(hover_hit.bx, hover_hit.by, hover_hit.bz, st, &world, shape);
+            }
+            for (const ss::AABB& b : shape) {
+                if (!has_outline) {
+                    outline = b;
+                    has_outline = true;
+                    continue;
+                }
+                outline = {std::min(outline.min_x, b.min_x), std::min(outline.min_y, b.min_y), std::min(outline.min_z, b.min_z),
+                           std::max(outline.max_x, b.max_x), std::max(outline.max_y, b.max_y), std::max(outline.max_z, b.max_z)};
+            }
+        }
+        if (online_mode) {
+            entity_renderer.render(
+                vp, renderer.last_frustum(), eye, session.entities, frame_alpha,
+                cfg.blobbies, session.entity_id, renderer.current_slot(),
+                &world, &palette, cfg.entity_culling, cfg.render_distance,
+                &renderer.sky_tiles(),
+                has_outline ? &outline : nullptr);
+            if (entity_renderer.last_box_count() > 0u) {
+                renderer.invalidate_gl_state();
+            }
+        }
+        const bool draw_hud = (!offline_bench || cfg.show_hud_in_bench || online_mode || switcher_open);
+        const bool hud_2d_state = renderer.end_world_pass(rm, world_pass_t0, draw_hud);
 
         if (draw_hud) {
             hud.begin_frame(renderer.current_slot());

@@ -435,13 +435,14 @@ ItemUseKind item_use_kind(int16_t id, int16_t damage) {
 
 bool is_interactive_block(uint16_t bid) {
     switch (bid) {
-        case 23: case 25: case 26: case 54: case 58: case 61: case 62: case 64:
+        case 23: case 25: case 26: case 54: case 58: case 61: case 62: case 63: case 64: case 68:
+        case 85: case 92: case 113: case 118: case 122: case 151: case 178:
         case 69: case 71: case 77: case 84: case 93: case 94: case 96: case 107:
         case 116: case 117: case 130: case 138: case 143: case 145: case 146:
         case 149: case 150: case 154: case 158: case 167:
             return true;
         default:
-            return (bid >= 183 && bid <= 187) || (bid >= 193 && bid <= 197);
+            return (bid >= 183 && bid <= 197);
     }
 }
 

@@ -73,6 +73,10 @@ public:
     NetStats net_stats() const { return net_.stats(); }
     NetState net_state() const { return net_.state(); }
     int32_t net_tcp_rtt_ms() const { return net_.tcp_rtt_ms(); }
+    /// PlayerControllerMP.getBlockReachDistance and EntityRenderer.getMouseOver
+    double block_reach() const { return (gamemode == 1) ? 5.0 : 4.5; }
+    double entity_reach() const { return (gamemode == 1) ? 6.0 : 3.0; }
+
     double tick_alpha() const {
         const double a = static_cast<double>(tick_accum_ns_) / 50000000.0;
         return (a < 0.0) ? 0.0 : (a > 1.0 ? 1.0 : a);

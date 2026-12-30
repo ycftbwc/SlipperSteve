@@ -382,8 +382,8 @@ RaycastResult GameSession::perform_left_click_impl(
     const double alpha = (override_alpha >= 0.0) ? override_alpha : tick_alpha();
     double ex = 0.0, ey = 0.0, ez = 0.0;
     interpolated_eye_d(alpha, ex, ey, ez);
-    const double reach_b = (gamemode == 1) ? 5.0 : 4.5;
-    const double reach_e = (gamemode == 1) ? 4.5 : 3.0;
+    const double reach_b = block_reach();
+    const double reach_e = entity_reach();
     const RaycastResult primary = raycast_combat_d(
         ex, ey, ez, physics.yaw, physics.pitch, reach_b, reach_e, entity_id, world, entities, alpha);
     RaycastResult hit = primary;
@@ -438,7 +438,7 @@ RaycastResult GameSession::perform_left_click_impl(
     } else {
         net_.send_packet(p47::build_animation());
         ++swings_sent;
-        combat.on_miss(cfg.hit_delay_fix);
+        if (gamemode != 1) combat.on_miss(cfg.hit_delay_fix);
         if (!defer_abort_dig && is_digging) {
             abort_digging();
         }
@@ -462,8 +462,8 @@ RaycastResult GameSession::perform_right_click(
     const double alpha = (override_alpha >= 0.0) ? override_alpha : tick_alpha();
     double ex = 0.0, ey = 0.0, ez = 0.0;
     interpolated_eye_d(alpha, ex, ey, ez);
-    const double reach_b = (gamemode == 1) ? 5.0 : 4.5;
-    const double reach_e = (gamemode == 1) ? 4.5 : 3.0;
+    const double reach_b = block_reach();
+    const double reach_e = entity_reach();
     const RaycastResult hit = raycast_combat_d(
         ex, ey, ez, physics.yaw, physics.pitch, reach_b, reach_e, entity_id, world, entities, alpha);
 
@@ -501,7 +501,7 @@ RaycastResult GameSession::perform_right_click(
         : 0;
 
     if (hit.kind == RaycastResult::Kind::BLOCK) {
-        const bool open_or_toggle = !physics.is_sneaking && is_interactive_block(bid);
+        const bool open_or_toggle = (!physics.is_sneaking || held.empty()) && is_interactive_block(bid);
         const bool is_block_item = !held.empty() && held.id >= 1 && held.id < 256;
         const bool placeable = is_block_item || (!held.empty() && uk == ItemUseKind::PLACEABLE_ITEM);
         if (open_or_toggle) {
@@ -576,6 +576,16 @@ RaycastResult GameSession::perform_right_click(
             }
             return hit;
         }
+        // Vanilla reports every right-clicked block, then goes on to use the held item. Signs, NPC skulls and
+        // server-side menus depend on it.
+        p47::SmallBytes hw;
+        held.encode_wire_into(hw);
+        net_.send_packet(p47::build_block_placement(
+            hit.bx, hit.by, hit.bz, hit.face, hw.data(), hw.size(),
+            static_cast<int8_t>(std::clamp(static_cast<int>(hit.hit_cx * 16.0f), 0, 16)),
+            static_cast<int8_t>(std::clamp(static_cast<int>(hit.hit_cy * 16.0f), 0, 16)),
+            static_cast<int8_t>(std::clamp(static_cast<int>(hit.hit_cz * 16.0f), 0, 16))));
+        right_click_delay_ticks = 4;
     }
 
     if (held.empty()) return hit;
@@ -606,7 +616,7 @@ RaycastResult GameSession::perform_right_click(
         use_held_item();
         right_click_delay_ticks = 4;
         const Vec3 dir = normalize(mc_look_vector(physics.yaw, physics.pitch));
-        const double reach = (gamemode == 1) ? 5.0 : 4.5;
+        const double reach = block_reach();
         RaycastResult bhit{};
         if (held.id == 325) {
             if (raycast_world_block_d(ex, ey, ez, dir.x, dir.y, dir.z, reach, world, bhit, true)) {
@@ -1223,14 +1233,15 @@ void GameSession::update(uint64_t now_ns_val, const Config& cfg, const PlayerInp
                     restore_autotool_slot();
                 }
             }
+            combat.end_tick(input.lmb_held);
             if (!lmb_fired_this_tick) {
                 if (is_digging) {
                     if (!input.lmb_held || !world || is_using_item()) {
                         abort_digging();
                         restore_autotool_slot();
                     } else {
-                        const double reach_b = (gamemode == 1) ? 5.0 : 4.5;
-                        const double reach_e = (gamemode == 1) ? 4.5 : 3.0;
+                        const double reach_b = block_reach();
+                        const double reach_e = entity_reach();
                         const RaycastResult cur = raycast_combat_d(
                             physics.pos_x, physics.pos_y + static_cast<double>(physics.eye_height()), physics.pos_z,
                             physics.yaw, physics.pitch, reach_b, reach_e, entity_id, *world, entities, 1.0);
@@ -1265,9 +1276,10 @@ void GameSession::update(uint64_t now_ns_val, const Config& cfg, const PlayerInp
                             }
                         }
                     }
-                } else if (input.lmb_held && dig_delay_ticks == 0 && !is_using_item() && world) {
-                    const double reach_b = (gamemode == 1) ? 5.0 : 4.5;
-                    const double reach_e = (gamemode == 1) ? 4.5 : 3.0;
+                } else if (input.lmb_held && dig_delay_ticks == 0 && !is_using_item() && world &&
+                           combat.can_left_click(cfg.hit_delay_fix)) {
+                    const double reach_b = block_reach();
+                    const double reach_e = entity_reach();
                     const RaycastResult cur = raycast_combat_d(
                         physics.pos_x, physics.pos_y + static_cast<double>(physics.eye_height()), physics.pos_z,
                         physics.yaw, physics.pitch, reach_b, reach_e, entity_id, *world, entities, 1.0);
@@ -1282,8 +1294,8 @@ void GameSession::update(uint64_t now_ns_val, const Config& cfg, const PlayerInp
                 if (!input.lmb_held || !world || is_using_item()) {
                     restore_autotool_slot();
                 } else if (dig_delay_ticks > 0 || !lmb_fired_this_tick) {
-                    const double reach_b = (gamemode == 1) ? 5.0 : 4.5;
-                    const double reach_e = (gamemode == 1) ? 4.5 : 3.0;
+                    const double reach_b = block_reach();
+                    const double reach_e = entity_reach();
                     const RaycastResult cur = raycast_combat_d(
                         physics.pos_x, physics.pos_y + static_cast<double>(physics.eye_height()), physics.pos_z,
                         physics.yaw, physics.pitch, reach_b, reach_e, entity_id, *world, entities, 1.0);

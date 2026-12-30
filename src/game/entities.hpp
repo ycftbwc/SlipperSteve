@@ -54,6 +54,8 @@ struct Entity {
 
     float half_width = 0.3f;
     float height = 1.8f;
+    float half_depth = 0.0f;  // half extent on Z when it differs from half_width (item frames)
+    bool pickable = false;    // OTHER kinds the crosshair can target
 
     int hurt_ticks = 0;
     int swing_ticks = 0;
@@ -82,6 +84,22 @@ struct Entity {
     int32_t occ_ent_bz = INT32_MIN;
     uint32_t occ_world_ver = 0;
     bool occ_visible = true;
+
+    bool is_item_frame() const { return kind == Kind::OTHER && mob_type == 71; }
+
+    /// Entity.canBeCollidedWith: what the crosshair can target. Dragons only through parts, never items or arrows.
+    bool can_be_targeted() const {
+        switch (kind) {
+            case Kind::PLAYER: return true;
+            case Kind::MOB: return mob_type != 63;
+            case Kind::ARMOR_STAND: return !armor_stand_marker;
+            case Kind::PROJECTILE: return mob_type == 63;
+            case Kind::OTHER: return pickable;
+            default: return false;
+        }
+    }
+
+    double half_z() const { return static_cast<double>(half_depth > 0.0f ? half_depth : half_width); }
 
     Vec3 interpolated_pos(double alpha) const {
         return {
@@ -112,10 +130,10 @@ struct Entity {
         return {
             pos_x - static_cast<double>(half_width),
             pos_y,
-            pos_z - static_cast<double>(half_width),
+            pos_z - half_z(),
             pos_x + static_cast<double>(half_width),
             pos_y + static_cast<double>(height),
-            pos_z + static_cast<double>(half_width),
+            pos_z + half_z(),
         };
     }
 
@@ -127,10 +145,10 @@ struct Entity {
         return {
             ix - static_cast<double>(half_width),
             iy,
-            iz - static_cast<double>(half_width),
+            iz - half_z(),
             ix + static_cast<double>(half_width),
             iy + static_cast<double>(height),
-            iz + static_cast<double>(half_width),
+            iz + half_z(),
         };
     }
 };

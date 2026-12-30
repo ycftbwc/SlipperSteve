@@ -389,7 +389,7 @@ void ChunkWorld::pop_dirty_snapshots(
     size_t max_jobs, std::vector<DirtySnapshot>& out,
     int32_t cam_cx, int32_t cam_sy, int32_t cam_cz) {
     out.clear();
-    if (max_jobs == 0u) return;
+    if (max_jobs == 0u || clean_version_ == edit_version_) return;
 
     dirty_candidates_.clear();
     for (auto& [coord, col] : chunks_) {
@@ -416,6 +416,7 @@ void ChunkWorld::pop_dirty_snapshots(
             dirty_candidates_.push_back({key, &col, sy});
         }
     }
+    if (dirty_candidates_.size() <= max_jobs) clean_version_ = edit_version_;
     if (dirty_candidates_.empty()) return;
 
     const size_t take = std::min(max_jobs, dirty_candidates_.size());

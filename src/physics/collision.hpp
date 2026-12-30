@@ -108,6 +108,13 @@ void get_block_collision_boxes_fast(
     const ChunkWorld* world,
     SmallBoxList& out);
 
+/// Shapes the crosshair can target (Block.collisionRayTrace), which often differ from the solid shape.
+void get_block_selection_boxes(
+    int wx, int wy, int wz,
+    uint16_t state,
+    const ChunkWorld* world,
+    SmallBoxList& out);
+
 void get_block_collision_boxes(
     int wx, int wy, int wz,
     uint16_t state,

@@ -161,6 +161,11 @@ struct CombatTracker {
         return hit_delay_fix || left_click_counter <= 0;
     }
 
+    /// Vanilla Minecraft.sendClickBlockToController: the miss penalty ends once the button is up at the end of a tick.
+    void end_tick(bool attack_held) {
+        if (!attack_held) left_click_counter = 0;
+    }
+
     void on_miss(bool hit_delay_fix) {
         if (!hit_delay_fix) left_click_counter = 10;
     }

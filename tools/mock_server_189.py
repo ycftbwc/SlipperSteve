@@ -154,6 +154,63 @@ def build_pvp_chunk_section(cx: int, cz: int, sy: int) -> bytearray:
     return blocks
 
 
+def lobby_column(cx: int, cz: int) -> dict:
+    """Dense decorated hub: rolling patterned ground, houses, pillars and trees. Returns {section_y: 8192 bytes}."""
+    secs = {}
+
+    def put(lx, wy, lz, bid, meta=0):
+        sec = secs.setdefault(wy >> 4, bytearray(8192))
+        struct.pack_into("<H", sec, (((wy & 15) << 8) | (lz << 4) | lx) * 2, (bid << 4) | meta)
+
+    for lz in range(16):
+        for lx in range(16):
+            wx, wz = cx * 16 + lx, cz * 16 + lz
+            h = 62 + int(2.2 * math.sin(wx * 0.11) + 2.2 * math.cos(wz * 0.13))
+            if abs(wx) < 10 and abs(wz) < 10:
+                h = 62
+            for wy in range(48, h):
+                put(lx, wy, lz, 1 if wy < h - 3 else 3)
+            n = (wx * 73856093 ^ wz * 19349663) & 0xFFFF
+            put(lx, h, lz, *((98, 0) if (wx % 12 < 3 or wz % 12 < 3) else (2, 0) if n % 5 else (159, n % 16)))
+            bx, bz = wx % 24, wz % 24
+            if (wx // 24 + wz // 24) % 2 and 6 <= bx <= 17 and 6 <= bz <= 17 and not (abs(wx) < 14 and abs(wz) < 14):
+                wall = bx in (6, 17) or bz in (6, 17)
+                for wy in range(h + 1, 78):
+                    if wall:
+                        glass = (wy % 5 in (2, 3)) and ((bx + bz) % 4 in (1, 2))
+                        put(lx, wy, lz, *((20, 0) if glass else (35, (wx // 24 * 5 + wz // 24 * 3) % 16) if (wy + bx + bz) % 7 else (155, 0)))
+                put(lx, 78 + min(bx - 6, 17 - bx, 3), lz, 45)
+            elif n % 97 == 0 and not (abs(wx) < 12 and abs(wz) < 12):
+                for wy in range(h + 1, h + 6):
+                    put(lx, wy, lz, 17)
+                for dy in range(3):
+                    put(lx, h + 6 + dy, lz, 18)
+            elif n % 23 == 1:
+                put(lx, h + 1, lz, 31, 1)
+    return {k: bytes(v) for k, v in secs.items()}
+
+
+def build_lobby_payloads(radius: int) -> list:
+    """S26 payloads of a few rows each, so no packet exceeds the protocol limit."""
+    out = []
+    for cz in range(-radius, radius + 1):
+        cols, data = [], bytearray()
+        for cx in range(-radius, radius + 1):
+            secs = lobby_column(cx, cz)
+            mask = 0
+            for sy in sorted(secs):
+                mask |= 1 << sy
+                data.extend(secs[sy])
+            data.extend(b"\xFF" * (len(secs) * 4096))
+            data.extend(b"\x01" * 256)
+            cols.append((cx, cz, mask))
+        head = bytearray(b"\x01" + pack_varint(len(cols)))
+        for c in cols:
+            head.extend(struct.pack(">iiH", *c))
+        out.append(bytes(head) + bytes(data))
+    return out
+
+
 def build_map_chunk_bulk_payload(radius: int) -> bytes:
     cols = []
     data_buf = bytearray()
@@ -189,8 +246,10 @@ def build_map_chunk_bulk_payload(radius: int) -> bytes:
 
 
 class ClientSession:
-    def __init__(self, conn: socket.socket, radius: int):
+    def __init__(self, conn: socket.socket, radius: int, lobby_players: int = -1, lobby_chunks=None):
         self.conn = conn
+        self.lobby_players = lobby_players
+        self.lobby_chunks = lobby_chunks
         self.radius = radius
         self.thr = -1
         self.tx_lock = threading.Lock()
@@ -234,6 +293,40 @@ class ClientSession:
         js = json.dumps({"text": text})
         self.send_packet(0x02, pack_str(js) + b"\x00")
 
+    def spawn_crowd(self):
+        """Lobby players that never stop walking in circles around the hub, 20 updates per second."""
+        n = self.lobby_players
+        pos = {}
+        for i in range(n):
+            r, a = 3.0 + (i * 7 % 40), i * 2.399
+            x, z = int(r * math.cos(a) * 32), int(r * math.sin(a) * 32)
+            eid = 1000 + i
+            uid = b"\x00" * 12 + struct.pack(">I", eid)
+            self.send_packet(0x38, pack_varint(0) + pack_varint(1) + uid + pack_str(f"Lobby{i}") + pack_varint(0) +
+                             pack_varint(0) + pack_varint(20) + b"\x00")
+            self.send_packet(0x0C, pack_varint(eid) + uid + struct.pack(">iiibb", x, 63 * 32, z, i % 127, 0) +
+                             struct.pack(">h", 276 if i % 2 else 0) + b"\x7f")
+            for slot, item in ((1, 309), (2, 308), (3, 307), (4, 306)):
+                if i % 3:
+                    self.send_packet(0x04, pack_varint(eid) + struct.pack(">h", slot) + pack_slot(item, 1, 0))
+            pos[eid] = a
+
+        def walk():
+            tick = 0
+            while self.alive:
+                time.sleep(0.05)
+                tick += 1
+                try:
+                    for eid, a in pos.items():
+                        t = a + tick * 0.08
+                        self.send_packet(0x17, pack_varint(eid) + struct.pack(
+                            ">bbbbb?", int(5 * math.cos(t)), 0, int(5 * math.sin(t)),
+                            (int(t * 40.7) + 128) % 256 - 128, 0, True))
+                except Exception:
+                    return
+
+        threading.Thread(target=walk, daemon=True).start()
+
     def run(self):
         try:
             pid, pl = self.read_packet()  # Handshake
@@ -263,9 +356,15 @@ class ClientSession:
             # JoinGame
             self.send_packet(0x01, struct.pack(">iBbBB", 1, 0, 0, 1, 20) + pack_str("default") + b"\x00")
             # Stream PvP arena chunks (S26 MapChunkBulk)
-            self.send_packet(0x26, build_map_chunk_bulk_payload(self.radius))
-            # PosLook (spawn overlooking mid)
-            self.send_packet(0x08, struct.pack(">dddffB", 0.5, 66.0, -24.5, 0.0, 12.0, 0))
+            if self.lobby_chunks:
+                for pl_chunk in self.lobby_chunks:
+                    self.send_packet(0x26, pl_chunk)
+                self.send_packet(0x08, struct.pack(">dddffB", 0.5, 63.0, -8.5, 0.0, 5.0, 0))
+                self.spawn_crowd()
+            else:
+                self.send_packet(0x26, build_map_chunk_bulk_payload(self.radius))
+                # PosLook (spawn overlooking mid)
+                self.send_packet(0x08, struct.pack(">dddffB", 0.5, 66.0, -24.5, 0.0, 12.0, 0))
             # Send S32 ConfirmTransaction (unaccepted -> client must reply C0F)
             self.send_packet(0x32, struct.pack(">bhB", 0, 101, 0))
             # Send hotbar items (Compass "Game Selector" in slot 36, Diamond Sword 37, Gapples 38)
@@ -411,7 +510,10 @@ def main():
     ap.add_argument("--port", type=int, default=25569)
     ap.add_argument("--chunks", type=int, default=8)
     ap.add_argument("--once", action="store_true")
+    ap.add_argument("--lobby", type=int, default=-1, metavar="PLAYERS",
+                    help="serve a dense decorated hub with this many walking players")
     args = ap.parse_args()
+    lobby = build_lobby_payloads(args.chunks) if args.lobby >= 0 else None
 
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -421,7 +523,7 @@ def main():
 
     while True:
         conn, _ = srv.accept()
-        sess = ClientSession(conn, args.chunks)
+        sess = ClientSession(conn, args.chunks, args.lobby, lobby)
         if args.once:
             sess.run()
             break

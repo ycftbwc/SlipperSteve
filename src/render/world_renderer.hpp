@@ -102,20 +102,26 @@ private:
     };
 
     struct SectionRecord {
-        SectionKey key{};
+        // Read for every visible section each frame
         int32_t origin_x = 0;
         int32_t origin_y = 0;
         int32_t origin_z = 0;
-        uint64_t vis_mask = 0xFFFFFFFFFULL;
-        std::vector<GpuQuad> op_quads;
         uint32_t opaque_quad_count = 0;
         FaceBuckets op_buckets{};
-        std::vector<GpuQuad> tr_quads;
+        SectionCover cover{};
+        std::vector<GpuQuad> op_quads;
+        // Rest
         uint32_t translucent_quad_count = 0;
         FaceBuckets tr_buckets{};
-        SectionCover cover{};
-        int32_t neighbors[6]{-1, -1, -1, -1, -1, -1};
+        std::vector<GpuQuad> tr_quads;
+        SectionKey key{};
         bool active = false;
+    };
+
+    // Everything the visibility search reads about a section besides its bounds
+    struct alignas(32) SectionLinks {
+        int32_t neighbors[6]{-1, -1, -1, -1, -1, -1};
+        uint64_t vis_mask = 0xFFFFFFFFFULL;
     };
 
     struct SectionCullHot {
@@ -150,6 +156,13 @@ private:
     bool create_render_scale_fbo();
     void destroy_render_scale_fbo();
     uint32_t get_or_alloc_section_slot(const SectionKey& key);
+    void prefetch_section(size_t sorted_i) const {
+        if (sorted_i >= visible_sorted_.size()) return;
+        const char* p = reinterpret_cast<const char*>(&sections_[visible_sorted_[sorted_i].sec_idx]);
+        __builtin_prefetch(p);
+        __builtin_prefetch(p + 64);
+        __builtin_prefetch(p + 128);
+    }
     void link_neighbors(uint32_t slot);
     void unlink_neighbors(uint32_t slot);
 
@@ -217,6 +230,7 @@ private:
 
     std::vector<SectionRecord> sections_;
     std::vector<SectionCullHot> cull_hot_;
+    std::vector<SectionLinks> links_;
     std::vector<uint32_t> free_section_slots_;
     std::unordered_map<SectionKey, uint32_t, SectionKeyHash> section_map_;
 
@@ -226,6 +240,7 @@ private:
     std::vector<uint64_t> translucent_keys_;
     std::vector<uint8_t> bfs_visited_;
     std::vector<BfsNode> bfs_queue_;
+    std::vector<uint32_t> mark_frame_;  // frame each section last marked its sky tiles
 };
 
 }  // namespace ss

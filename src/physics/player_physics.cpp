@@ -136,11 +136,9 @@ void PlayerPhysics::move_flying(float strafe, float forward, float friction) {
 }
 
 bool PlayerPhysics::is_on_ladder(const ChunkWorld& world) const {
-    const int x = mc_floor_double(pos_x);
-    const int y = mc_floor_double(pos_y);
-    const int z = mc_floor_double(pos_z);
-    return is_block_ladder(world.get_block_state(x, y, z)) ||
-           is_block_ladder(world.get_block_state(x, y + 1, z));
+    // Vanilla checks only the block at the feet
+    return is_block_ladder(world.get_block_state(
+        mc_floor_double(pos_x), mc_floor_double(pos_y), mc_floor_double(pos_z)));
 }
 
 void PlayerPhysics::update_fluid_flags(const ChunkWorld& world) {
@@ -312,9 +310,23 @@ void PlayerPhysics::move_entity(double dx, double dy, double dz, const ChunkWorl
         const double saved_dz = dz;
         const AABB saved_bb = bb;
 
+        collect_colliding_boxes(world, start_bb.add_coord(orig_x, kStepHeight, orig_z), box_scratch_);
+
+        // Vanilla tries two rises: one limited by everything along the path, one only by what is overhead now
+        AABB swept_bb = start_bb;
+        double swept_dy = kStepHeight;
+        const AABB path_bb = start_bb.add_coord(orig_x, 0.0, orig_z);
+        for (const AABB& b : box_scratch_) swept_dy = b.calculate_y_offset(path_bb, swept_dy);
+        swept_bb = swept_bb.offset(0.0, swept_dy, 0.0);
+        double swept_dx = orig_x;
+        for (const AABB& b : box_scratch_) swept_dx = b.calculate_x_offset(swept_bb, swept_dx);
+        swept_bb = swept_bb.offset(swept_dx, 0.0, 0.0);
+        double swept_dz = orig_z;
+        for (const AABB& b : box_scratch_) swept_dz = b.calculate_z_offset(swept_bb, swept_dz);
+        swept_bb = swept_bb.offset(0.0, 0.0, swept_dz);
+
         AABB step_bb = start_bb;
         double step_dy = kStepHeight;
-        collect_colliding_boxes(world, start_bb.add_coord(orig_x, step_dy, orig_z), box_scratch_);
         for (const AABB& b : box_scratch_) step_dy = b.calculate_y_offset(step_bb, step_dy);
         step_bb = step_bb.offset(0.0, step_dy, 0.0);
 
@@ -326,6 +338,13 @@ void PlayerPhysics::move_entity(double dx, double dy, double dz, const ChunkWorl
         for (const AABB& b : box_scratch_) step_dz = b.calculate_z_offset(step_bb, step_dz);
         step_bb = step_bb.offset(0.0, 0.0, step_dz);
 
+        if (swept_dx * swept_dx + swept_dz * swept_dz > step_dx * step_dx + step_dz * step_dz) {
+            step_bb = swept_bb;
+            step_dx = swept_dx;
+            step_dy = swept_dy;
+            step_dz = swept_dz;
+        }
+
         double down_dy = -step_dy;
         for (const AABB& b : box_scratch_) down_dy = b.calculate_y_offset(step_bb, down_dy);
         step_bb = step_bb.offset(0.0, down_dy, 0.0);
@@ -333,7 +352,7 @@ void PlayerPhysics::move_entity(double dx, double dy, double dz, const ChunkWorl
         if (saved_dx * saved_dx + saved_dz * saved_dz < step_dx * step_dx + step_dz * step_dz) {
             bb = step_bb;
             dx = step_dx;
-            dy = step_dy + down_dy;
+            dy = down_dy;  // vanilla compares only the way back down with the requested motion
             dz = step_dz;
         } else {
             bb = saved_bb;
@@ -362,6 +381,15 @@ void PlayerPhysics::move_entity(double dx, double dy, double dz, const ChunkWorl
         } else {
             motion_y = 0.0;
         }
+    }
+
+    // BlockSlime.onEntityCollidedWithBlock
+    if (on_ground && !is_sneaking && std::abs(motion_y) < 0.1 &&
+        (world.get_block_state(mc_floor_double(pos_x), mc_floor_double(pos_y - 0.20000000298023224),
+                               mc_floor_double(pos_z)) >> 4) == 165u) {
+        const double k = 0.4 + std::abs(motion_y) * 0.2;
+        motion_x *= k;
+        motion_z *= k;
     }
 
     // Soul sand slow-down (Entity.doBlockCollisions: contract(0.001) -> BlockSoulSand.onEntityCollidedWithBlock)
