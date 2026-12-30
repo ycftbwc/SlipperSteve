@@ -2,7 +2,7 @@
 
 Last updated: 2026-12-30  
 Repository: https://github.com/ycftbwc/SlipperSteve  
-Current Milestone: **Sky Reuse & Hidden-Face Quad Merging** (`16aa0ad`)
+Current Milestone: **Refresh-Timed VSync** (`6014bca`)
 
 ---
 
@@ -433,6 +433,16 @@ Current Milestone: **Sky Reuse & Hidden-Face Quad Merging** (`16aa0ad`)
   - `--verify-sky`: 0 bad pixels in 4 bench configurations, 4 mock E2E runs and live Pika.
 - **Ruled out**: `mesa_glthread` on/off (identical), CPU pinning to 0 or 2 (identical), RGB565 (+3%), D16 (+4%, would z-fight at range), `noccs`/`norbc`/forced SIMD32 (equal or slower), expanded or SSBO-pulled vertices (equal), 16-bit fragment output (Mesa emits the same payload), depth bias for HiZ (no change).
 - **Largest remaining lever is power, not code**: i915 requests `750 MHz` constantly but the chip delivers `~210 MHz`. Each busy CPU core lowers it further (`208 -> 140 -> 100 MHz` with 1 and 2 busy cores, temperature flat at `40 C`). `/home/user/,,` pins all cores to 2.7 GHz and the kernel command line has `intel_idle.max_cstate=1`, so idle cores never power down. Lowering the CPU clock while playing is untested because it needs root.
+
+### Refresh-Timed `--vsync` & the Tearing Finding (`6014bca`)
+- **Tearing has never worked on this setup.** `tearing=1 (active=1)` only means the hint was sent. A timestamping Wayland proxy shows buffers stay on screen for whole refreshes in every mode. Two independent causes, confirmed in source:
+  - i915 rejects async flips of `Y_TILED_CCS` buffers on Gen9/GLK (`skl_plane_can_async_flip`), and Mesa picks that modifier.
+  - wlroots `atomic_connector_add()` puts the cursor plane in every commit, even when hidden. i915 rejects async flips that contain any other plane (`intel_async_flip_check_uapi`). `INTEL_DEBUG=noccs` alone therefore does not help (and costs ~20% FPS).
+- **Consequence**: `dwlnext` latches the first frame after a refresh and shows it one refresh later. Submit-to-screen was `13.6 ms` uncapped (at any FPS), `14.1 ms` with `--low-latency` and `26.1 ms` with the previous paced `--vsync`, which submitted just after the refresh.
+- **Fix** (`src/core/vblank_pacer.hpp`): `--vsync` now submits one frame just before each refresh. Refresh times come from rare probes (a frame callback on an empty commit; frequent probes make the compositor repaint and block the next frame). The period is learned, because the LG W1943 really runs at ~`76.7 Hz` while advertising `76.94`. A late pickup means a missed refresh: the margin grows and one refresh is skipped.
+- **Measured submit-to-screen p50 on the real display**: `26.1 -> 2.6 ms` (p90 `3.0`), `--hud` `2.2 ms`, `--chunks 12` `3.4 ms`. Uncapped is unchanged at `13.6 ms`.
+- **Ruled out for close-up fill cost**: packed `R32UI`/`R32F` render targets (same speed as RGBA8), overdraw (painted = visible = `73.1%` in the server scene).
+- **Open**: real tearing needs a small wlroots patch (leave the cursor plane out of async commits when it is hidden) plus non-CCS buffers in the client. Not applied, it touches the user's compositor.
 
 ---
 
