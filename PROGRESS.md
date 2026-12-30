@@ -2,7 +2,7 @@
 
 Last updated: 2026-12-30  
 Repository: https://github.com/ycftbwc/SlipperSteve  
-Current Milestone: **Refresh-Timed VSync** (`6014bca`)
+Current Milestone: **Vanilla Ladders, Reach & Shapes, Big Lobbies** (`61377cb`)
 
 ---
 
@@ -443,6 +443,23 @@ Current Milestone: **Refresh-Timed VSync** (`6014bca`)
 - **Measured submit-to-screen p50 on the real display**: `26.1 -> 2.6 ms` (p90 `3.0`), `--hud` `2.2 ms`, `--chunks 12` `3.4 ms`. Uncapped is unchanged at `13.6 ms`.
 - **Ruled out for close-up fill cost**: packed `R32UI`/`R32F` render targets (same speed as RGBA8), overdraw (painted = visible = `73.1%` in the server scene).
 - **Open**: real tearing needs a small wlroots patch (leave the cursor plane out of async commits when it is hidden) plus non-CCS buffers in the client. Not applied, it touches the user's compositor.
+
+### Vanilla Ladders, Reach & Shapes, Big Lobbies (`61377cb`)
+- **Method**: compared collision, selection, `getMouseOver`, `clickMouse`, `rightClickMouse` and `moveEntity` with decompiled 1.8.9 (reference only).
+- **Ladders**: were not solid and counted at head height. Now a `0.125` plate, feet block only. Tests climb, hold with sneak, slide and step off the top, for ladders and vines. Steady climb `0.1176` blocks/tick.
+- **Reach**:
+  - One missed swing blocked every click for 10 ticks. Vanilla clears that as soon as the button is up at the end of a tick (`sendClickBlockToController(false)`).
+  - The crosshair used solid shapes, so buttons, levers, signs, plates, torches, rails, vines and plants could not be targeted. `get_block_selection_boxes()` now has every vanilla shape, tested for all ids and metas.
+  - Boats, minecarts, primed TNT, falling blocks and item frames can be targeted and are drawn. Small fireballs cannot (vanilla). Mob sizes corrected. Creative entity reach is `6.0`.
+  - Right-clicking any block sends its C08 before the held item is used. Join signs and skull menus need it.
+  - The targeted block is outlined.
+  - **Vanilla side effects**: tall grass and flowers are hidden by our renderer but block hits as in vanilla (the outline shows them); right-clicking a fence swings instead of sword-blocking.
+- **Shapes**: farmland, hopper, wall, pane, corner stairs, cocoa, flower pot, skull, piston head, slime walking, fence/pane attachment rules, and the second step-up attempt.
+- **Big lobbies** (`tools/mock_server_189.py --lobby 120`: `94,101` quads, 120 walking players, GPU at `200 MHz`): `510 -> 526 FPS`, CPU per frame `0.71 -> 0.58 ms`, p99 `2.21 -> 2.11 ms`. World pass CPU `241 -> 175 us` without players. Under `--vsync` it holds `76-77 FPS`.
+- **Tried and removed**:
+  - Same-frame GPU occlusion tests (conditional rendering on section cover boxes). 58% of drawn quads are in fully hidden sections, but skipping them gave erratic FPS (`584-832` vs a steady `615`) and 97% of groups had to be drawn while walking.
+  - Meshing each slice in both directions: 1% fewer quads for twice the work.
+- Not targetable: paintings (`S10` is not parsed).
 
 ---
 
